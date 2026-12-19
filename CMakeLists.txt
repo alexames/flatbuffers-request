@@ -17,7 +17,7 @@ option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL}
 # ---------------------------------------------------------------------------
 # Build helpers (Bazel-style targets library) + dependencies
 # ---------------------------------------------------------------------------
-find_package(Targets CONFIG REQUIRED)
+find_package(Targets 0.14.0 CONFIG REQUIRED)
 include(Targets)
 
 find_package(flatbuffers CONFIG REQUIRED)
@@ -45,13 +45,19 @@ cpp_library(
     SOURCE_DIR "src"
     HEADER_DIR "include"
     SOURCES
-        "FlatbufferRequestApply.cpp"
-        "FlatbufferRequestParse.cpp"
-        "PayloadValue.cpp"
-        "StringScan.cpp"
-        "TableCopy.cpp"
-    HEADERS
-        "fbrequest/FlatbufferRequest.hpp"
+        PUBLIC
+            fbrequest/FlatbufferRequest.hpp
+        PRIVATE
+            ElementIndex.hpp
+            FlatbufferRequestApply.cpp
+            FlatbufferRequestParse.cpp
+            PayloadValue.cpp
+            PayloadValue.hpp
+            RequestApply.hpp
+            StringScan.cpp
+            StringScan.hpp
+            TableCopy.cpp
+            TableCopy.hpp
     DEPENDENCIES
         PUBLIC
             RequestSchemas
@@ -104,22 +110,24 @@ if(FBREQUEST_BUILD_TESTS)
 
   cpp_test(
       TARGET FlatbufferRequestTest
-      SOURCE_DIR "test"
       SOURCES
-          "FlatbufferRequestTest.cpp"
-          "TableCopyTest.cpp"
-          "matchers/FlatbufferMatcher.cpp"
-          "matchers/FlexbufferMatcher.cpp"
-          "matchers/MatcherInternal.cpp"
+          # Share only the declaration for the growth-limit test.
+          src/RequestApply.hpp
+          test/FlatbufferRequestTest.cpp
+          test/TableCopyTest.cpp
+          test/matchers/FlatbufferMatcher.cpp
+          test/matchers/FlexbufferMatcher.cpp
+          test/matchers/MatcherInternal.cpp
+          test/matchers/testing/FlatbufferMatcher.hpp
+          test/matchers/testing/FlexbufferMatcher.hpp
+          test/matchers/testing/MatcherInternal.hpp
       INCLUDES
           PRIVATE
               "${CMAKE_CURRENT_SOURCE_DIR}/test/matchers"
-              # The library's internal entry points, which the tests reach
-              # past the public headers.
-              "${CMAKE_CURRENT_SOURCE_DIR}/src"
       DEPENDENCIES
           PRIVATE
               FlatbuffersRequest
+              RequestSchemas
               TestSchemas
               flatbuffers::flatbuffers
               GTest::gmock_main

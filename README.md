@@ -104,7 +104,7 @@ It takes the binary reflection schema (`.bfbs`) as `--schema`. See
 
 ## Building from source
 
-Requires a C++23 compiler, CMake ≥ 3.21, and vcpkg (for the `flatbuffers` and `targets` dependencies).
+Requires a C++23 compiler, CMake ≥ 3.21, Python 3 for Targets 0.14 input checks, and vcpkg (for the `flatbuffers` and `targets` dependencies).
 
 ```bash
 cmake --preset default            # Ninja + vcpkg toolchain
