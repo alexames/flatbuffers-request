@@ -10,7 +10,7 @@
       "name": "flatbuffers",
       "version>=": "25.12.19"
     },
-    "targets"
+    { "name": "targets", "version>=": "0.14.0" }
   ],
   "features": {
     "tests": {
