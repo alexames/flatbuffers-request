@@ -17,7 +17,7 @@ option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL}
 # ---------------------------------------------------------------------------
 # Build helpers (Bazel-style targets library) + dependencies
 # ---------------------------------------------------------------------------
-find_package(Targets 0.14.0 CONFIG REQUIRED)
+find_package(Targets 0.15.0 CONFIG REQUIRED)
 include(Targets)
 
 find_package(flatbuffers CONFIG REQUIRED)
