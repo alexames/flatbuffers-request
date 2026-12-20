@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "dependencies": [
     "flatbuffers",
-    { "name": "targets", "version>=": "0.14.0" },
+    { "name": "targets", "version>=": "0.15.0" },
     {
       "name": "vcpkg-cmake",
       "host": true
