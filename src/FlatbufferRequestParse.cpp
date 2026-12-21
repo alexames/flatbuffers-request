@@ -31,12 +31,24 @@ using serialized::Put;
 
 namespace {
 
+struct ParseContext {
+  const char* begin;
+  fbrequest::Error error{fbrequest::ErrorCode::InvalidRequest,
+                         "invalid request"};
+  void at(std::string_view rest, fbrequest::ErrorCode code,
+          const char* message) {
+    error.position = static_cast<size_t>(rest.data() - begin);
+    error.code = code;
+    error.message = message;
+  }
+};
+
 // Forward declarations for the mutual recursion between patch parsing and the
 // generic operation parser (a patch's updates are themselves operations).
 std::optional<Offset<void>> parseFlatbufferOperation(
     FlatBufferBuilder& fbb, std::string_view* requestString,
     Operation operation, const reflection::Schema* schema,
-    const reflection::Object* startObject = nullptr);
+    ParseContext& context, const reflection::Object* startObject = nullptr);
 std::optional<Operation> parseFlatbufferOperationEnum(
     std::string_view* requestString);
 
@@ -342,8 +354,8 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParsePrimitive(
 
 std::optional<Offset<Put>> parseFlatbufferPut(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema,
-    const reflection::Object* startObject = nullptr) {
+    const reflection::Schema* schema, const reflection::Object* startObject,
+    ParseContext& context) {
   const reflection::Type* type = nullptr;
   const reflection::Object* typeObject = nullptr;
   bool elementInVector = false;
@@ -354,6 +366,11 @@ std::optional<Offset<Put>> parseFlatbufferPut(
       || requestString->find_first_of(" \t\r\n") != 0) {
     return std::nullopt;
   }
+  auto value = *requestString;
+  value.remove_prefix(
+      std::min(value.find_first_not_of(" \t\r\n"), value.size()));
+  context.at(value, fbrequest::ErrorCode::InvalidValue,
+             "value does not match the field type or range");
   assert(not elementInVector or type->base_type() == reflection::Vector
          or type->base_type() == reflection::Array);
 
@@ -386,7 +403,7 @@ std::optional<Offset<Put>> parseFlatbufferPut(
 // immediately) patches the base object directly.
 std::optional<Offset<Patch>> parseFlatbufferPatch(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema,
+    const reflection::Schema* schema, ParseContext& context,
     const reflection::Object* startObject = nullptr) {
   const auto* baseObject =
       (startObject != nullptr) ? startObject : schema->root_table();
@@ -426,15 +443,21 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
   if (not requestString->starts_with("}")) {
     do {
       advanceOver(*requestString, " ");
+      context.error.operations.push_back(types.size());
+      context.at(*requestString, fbrequest::ErrorCode::UnknownOperation,
+                 "expected put, patch or delete");
       auto operation = parseFlatbufferOperationEnum(requestString);
       if (not operation) {
         return std::nullopt;
       }
       auto value = parseFlatbufferOperation(fbb, requestString, *operation,
-                                            schema, targetObject);
+                                            schema, context, targetObject);
       if (not value) {
         return std::nullopt;
       }
+      context.error.operations.pop_back();
+      context.at(*requestString, fbrequest::ErrorCode::InvalidRequest,
+                 "expected a semicolon or closing brace");
       types.push_back(*operation);
       values.push_back(*value);
       advanceOver(*requestString, " ");
@@ -471,18 +494,25 @@ std::optional<Offset<Delete>> parseFlatbufferDelete(
 std::optional<Offset<void>> parseFlatbufferOperation(
     FlatBufferBuilder& fbb, std::string_view* requestString,
     Operation operation, const reflection::Schema* schema,
-    const reflection::Object* startObject) {
+    ParseContext& context, const reflection::Object* startObject) {
+  auto path = *requestString;
+  path.remove_prefix(std::min(path.find_first_not_of(" \t\r\n"), path.size()));
+  path = path.substr(0, path.find_first_of(" \t\r\n{;}"));
+  context.error.path = path;
+  context.at(path, fbrequest::ErrorCode::InvalidPath,
+             "path is missing or unsupported by the schema");
   switch (operation) {
     case Operation::Put: {
-      auto result = parseFlatbufferPut(fbb, requestString, schema, startObject);
+      auto result =
+          parseFlatbufferPut(fbb, requestString, schema, startObject, context);
       if (not result) {
         return std::nullopt;
       }
       return result->Union();
     }
     case Operation::Patch: {
-      auto result =
-          parseFlatbufferPatch(fbb, requestString, schema, startObject);
+      auto result = parseFlatbufferPatch(fbb, requestString, schema, context,
+                                         startObject);
       if (not result) {
         return std::nullopt;
       }
@@ -555,32 +585,37 @@ std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
   return RequestParts{*operation, path, text};
 }
 
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
-    const reflection::Schema* schema, std::string_view requestString) {
-  if (!schema || !schema->root_table() || schema->root_table()->is_struct()
-      || requestString.find('\0') != std::string_view::npos)
-    return std::nullopt;
+std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
+    const reflection::Schema& schema, std::string_view requestString) {
+  if (!schema.root_table() || schema.root_table()->is_struct())
+    return std::unexpected(
+        Error{ErrorCode::InvalidSchema, "schema needs a root table"});
+  if (const auto n = requestString.find('\0'); n != std::string_view::npos)
+    return std::unexpected(Error{ErrorCode::InvalidRequest, "embedded NUL", n});
   // The flatbuffers JSON parser takes a C string and reads to its
   // terminator, which a view does not promise; this copy supplies one.
   const auto terminated = std::string{requestString};
   requestString = terminated;
+  ParseContext context{terminated.data()};
   auto operation = parseFlatbufferOperationEnum(&requestString);
   if (not operation) {
-    return std::nullopt;
+    return std::unexpected(
+        Error{ErrorCode::UnknownOperation, "expected put, patch or delete", 0});
   }
 
   auto fbb = FlatBufferBuilder{};
-  auto operationOffset =
-      parseFlatbufferOperation(fbb, &requestString, *operation, schema);
+  auto operationOffset = parseFlatbufferOperation(fbb, &requestString,
+                                                  *operation, &schema, context);
   if (not operationOffset) {
-    return std::nullopt;
+    return std::unexpected(std::move(context.error));
   }
   // Text after the operation would name an edit nobody makes.
   requestString.remove_prefix(std::min(
       requestString.find_first_not_of(" \t\r\n"), requestString.size()));
   if (not requestString.empty()) {
-    return std::nullopt;
+    return std::unexpected(Error{ErrorCode::TrailingInput,
+                                 "unexpected trailing input",
+                                 terminated.size() - requestString.size()});
   }
   auto requestOffset = CreateRequest(fbb, *operation, *operationOffset);
 
@@ -588,5 +623,17 @@ std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
   auto* buffer = fbb.GetBufferPointer();
   auto size = fbb.GetSize();
 
-  return ByteBuffer{buffer, buffer + size};
+  auto result = Request::fromBytes(ByteBuffer(buffer, buffer + size));
+  if (!result)
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "invalid request envelope"});
+  return std::move(*result);
+}
+
+std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
+    const reflection::Schema* schema, std::string_view text) {
+  if (!schema) return std::nullopt;
+  auto request = parse(*schema, text);
+  if (!request) return std::nullopt;
+  return std::move(*request).release();
 }
