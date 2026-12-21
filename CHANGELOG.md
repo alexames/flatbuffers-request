@@ -68,6 +68,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, out-of-range integers and finite floats that overflow. It
   retains declared enum names, explicit infinities and the sign of NaNs.
 
+- Table JSON now stores every supplied scalar, including defaults and
+  `-0.0`. Omitted fields stay absent. This changes serialized bytes and
+  `exists` for explicit defaults, which `describe` can now round-trip.
+  With `flatc` 25.12.19 the BFBS can lose large `ulong` defaults for
+  omitted fields. See [producer checks](docs/api.md#scalar-defaults).
+
 - In table JSON, supply `nested_flatbuffer` and `flexbuffer` as serialized
   byte arrays. Object shorthand is no longer accepted. With `--bfbs-builtins`,
   invalid embedded bytes fail construction. Description preserves the bytes.
