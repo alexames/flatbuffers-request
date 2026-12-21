@@ -5,6 +5,38 @@ The [installed example](../examples/installed/main.cpp) runs without project
 sources or test utilities. Configure examples/installed separately with
 CMAKE_PREFIX_PATH pointing at the installation and FlatBuffers.
 
+## Choose a header
+
+Include individual headers under `fbrequest/` for new code. For example,
+`#include <fbrequest/Edit.hpp>` provides checked text and request edits
+without importing the compatibility namespace.
+
+| Header | API |
+| --- | --- |
+| `RequestTypes.hpp` | Owned requests, borrowed views, replay envelopes and wire types |
+| `Error.hpp` | Error codes and diagnostics |
+| `Parse.hpp` | Parsing, splitting and limits |
+| `Edit.hpp` | Checked edits and edit options |
+| `Buffer.hpp` | Buffer verification, faithful copying and finishing |
+| `Builder.hpp` | Typed values, puts, removes and patch construction |
+| `Path.hpp`, `Inspect.hpp` | Path resolution and checked reads |
+| `Tokens.hpp` | Tokenization |
+| `Apply.hpp` | Low-level application with trusted pointers |
+| `Legacy.hpp` | Deprecated parse, apply and copy functions |
+
+`tryApplyRequest` and legacy `applyRequest` require a trusted schema, a
+verified source table and a verified wire request. Legacy `copyTable`
+requires trusted source bytes. Use the checked span APIs for external
+buffers. The caller always supplies a valid, live reflection schema.
+
+For 0.6 compatibility, `Request.hpp` wraps `RequestTypes.hpp` and makes
+`fbrequest::wire` available through the global `serialized` namespace.
+`Legacy.hpp` and the umbrella `FlatbufferRequest.hpp` include that wrapper.
+Define `FBREQUEST_NO_LEGACY_NAMES` before the first library include to
+disable the alias, or switch to the focused headers. Existing code that
+relied on an indirect import from `Builder.hpp` can include `Request.hpp`
+explicitly during migration.
+
 ## Choose an entry point
 
 | Input | Function | Result |

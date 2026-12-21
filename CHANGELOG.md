@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `Builder.hpp` no longer imports the global `serialized` namespace.
+  Callers that relied on this indirect import must include
+  `fbrequest/Request.hpp` explicitly or switch to `fbrequest::wire`.
+  The umbrella header retains the compatibility names by default.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added
