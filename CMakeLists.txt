@@ -122,6 +122,8 @@ cpp_library(
             RequestApply.hpp
             Inspect.cpp
             SchemaBuffer.cpp
+            SchemaPath.cpp
+            SchemaPath.hpp
             StringScan.cpp
             StringScan.hpp
             ReflectionLayout.hpp

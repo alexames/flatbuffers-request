@@ -9,27 +9,6 @@ namespace fbrequest::detail {
 // classified Applied.
 // ---------------------------------------------------------------------------
 
-// The field of `objectDef` at vtable offset (or, in a struct, byte offset)
-// `offset`, or null where it declares none.
-const reflection::Field* fieldAtOffset(const reflection::Object* objectDef,
-                                       uint32_t offset) {
-  for (const auto* fieldDef : *objectDef->fields()) {
-    if (fieldDef->offset() == offset) {
-      return fieldDef;
-    }
-  }
-  return nullptr;
-}
-
-// A union's discriminator, or a vector of unions' vector of them, which is
-// written only with the union beside it.
-bool isDiscriminator(const reflection::Field* fieldDef) {
-  const auto* type = fieldDef->type();
-  return type->base_type() == reflection::UType
-         or (type->base_type() == reflection::Vector
-             and type->element() == reflection::UType);
-}
-
 // Whether `table` stores the field `fieldDef` names; false for a null `table`.
 static bool storesField(const Table* table, const reflection::Field* fieldDef) {
   return table != nullptr and table->CheckField(fieldDef->offset());
@@ -260,7 +239,7 @@ ApplyOutcome classifyDelete(const reflection::Schema* schema,
     return ApplyOutcome::Refused;
   }
   const auto* fieldDef = fieldAtOffset(tableDef, path.front());
-  if (fieldDef == nullptr or isDiscriminator(fieldDef)) {
+  if (fieldDef == nullptr or layout::isDiscriminant(fieldDef)) {
     return ApplyOutcome::Refused;
   }
   return refusedUnlessFaithful(
@@ -539,7 +518,7 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
         tablePayloadFits(schema, tableDef, payload.bytes, budget.perVector));
   }
   const auto* fieldDef = fieldAtOffset(tableDef, path.front());
-  if (fieldDef == nullptr or isDiscriminator(fieldDef)) {
+  if (fieldDef == nullptr or layout::isDiscriminant(fieldDef)) {
     return ApplyOutcome::Refused;
   }
   if (!table && payload.inserting) return ApplyOutcome::NotStored;
@@ -564,107 +543,6 @@ std::span<const uint8_t> operationPayload(const Put* put) {
 // ---------------------------------------------------------------------------
 // Request shape
 //
-// Check the same schema-only rules for parsed, typed and replayed paths.
-// Presence, padding, the remaining growth budget and payload validity are
-// decided separately against the running source during classification.
-std::expected<const reflection::Object*, Error> validatePath(
-    const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
-    std::string* spelling) {
-  const auto invalid = [] {
-    return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
-  };
-  const bool removing = operation == Operation::Delete;
-  if (path.empty() && (removing || operation == Operation::Insert))
-    return invalid();
-  while (!path.empty()) {
-    if (removing && scope->is_struct()) return invalid();
-    const auto* field = fieldAtOffset(scope, path.front());
-    if (!field || isDiscriminator(field)) {
-      if (spelling)
-        *spelling += "<offset " + std::to_string(path.front()) + ">";
-      return invalid();
-    }
-    if (spelling) {
-      if (!spelling->empty()) *spelling += '.';
-      *spelling += field->name()->string_view();
-    }
-    path = path.subspan(1);
-    if (removing && path.empty() && field->required())
-      return std::unexpected(
-          Error{ErrorCode::RequiredField, "cannot delete required field"});
-
-    const auto* type = field->type();
-    auto kind = type->base_type();
-    if (operation == Operation::Insert) {
-      if (kind == reflection::Array || path.empty()
-          || (kind == reflection::Union && path.size() == 1))
-        return invalid();
-    }
-    if (kind == reflection::Vector64) {
-      if (!removing || !path.empty()) return invalid();
-      return nullptr;
-    }
-    if (kind == reflection::Vector || kind == reflection::Array) {
-      const bool array = kind == reflection::Array;
-      kind = type->element();
-      if (array && kind == reflection::Obj) return invalid();
-      if (path.empty()) {
-        if (operation == Operation::Patch
-            || (!removing && kind == reflection::Union))
-          return invalid();
-        return nullptr;
-      }
-      const auto index = path.front();
-      if (spelling) *spelling += "[" + std::to_string(index) + "]";
-      path = path.subspan(1);
-      if (array) {
-        if (index >= type->fixed_length()) return invalid();
-      } else {
-        if (isWideOffsetField(field)) return invalid();
-        if (!removing) {
-          const auto* def = kind == reflection::Obj
-                                ? schema->objects()->Get(type->index())
-                                : nullptr;
-          if (!(def && def->is_struct() ? structVectorCanGrowTo(def, index)
-                                        : vectorCanGrowTo(kind, index)))
-            return invalid();
-        }
-      }
-    }
-    if (kind == reflection::Union) {
-      if (path.empty()) {
-        if (removing) return nullptr;
-        return invalid();
-      }
-      scope = getUnionTableDefFromEnumIndex(schema, field, path.front());
-      if (!scope) return invalid();
-      if (spelling) {
-        const auto* entry = schema->enums()
-                                ->Get(type->index())
-                                ->values()
-                                ->LookupByKey(path.front());
-        *spelling += '.';
-        *spelling += entry->name()->string_view();
-      }
-      path = path.subspan(1);
-      // Removing the selected member clears a scalar union. For a vector
-      // of unions it only removes one element, leaving the field stored.
-      if (removing && path.empty() && type->base_type() == reflection::Union
-          && field->required())
-        return std::unexpected(
-            Error{ErrorCode::RequiredField, "cannot delete required field"});
-    } else if (kind == reflection::Obj) {
-      scope = schema->objects()->Get(type->index());
-    } else {
-      if (!path.empty() || operation == Operation::Patch) return invalid();
-      return nullptr;
-    }
-    if (tableDepth && !scope->is_struct()) ++*tableDepth;
-  }
-  return scope;
-}
-
 // Replay the failing branch only. Limit diagnostic
 // work even if the request failed the path-length check itself.
 void locateError(const reflection::Schema& schema, RequestView request,

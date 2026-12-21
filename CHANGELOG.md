@@ -69,6 +69,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and update two-element structured bindings to bind all three fields
   or access members by name.
 
+- Read paths can now select string and struct union alternatives and
+  descend into struct members. Writes through these selectors are refused.
+
 - `PatchBuilder::append` now accepts deep put paths at construction, like
   `put` and the parser. At application, `tryApplyRequest` returns `Refused`
   without writing if the path exceeds the verifier limit of 64 tables

@@ -10,6 +10,7 @@
 
 #include "ElementIndex.hpp"
 #include "PayloadValue.hpp"
+#include "ReflectionLayout.hpp"
 #include "RequestApply.hpp"
 #include "TableCopy.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -145,13 +146,11 @@ inline uint8_t storedUnionMember(const reflection::Object* tableDef,
 inline const reflection::Object* getUnionMemberDef(
     const reflection::Schema* schema, const reflection::Field* fieldDef,
     uint32_t enumIndex) {
-  const auto* enumDef = schema->enums()->Get(fieldDef->type()->index());
-  const auto* enumValue = enumDef->values()->LookupByKey(enumIndex);
-  if (enumValue == nullptr or enumValue->union_type() == nullptr
-      or enumValue->union_type()->base_type() != reflection::Obj) {
-    return nullptr;
-  }
-  return schema->objects()->Get(enumValue->union_type()->index());
+  const auto* member =
+      layout::unionMemberType(schema, fieldDef->type()->index(), enumIndex);
+  return member && member->base_type() == reflection::Obj
+             ? layout::objectOf(schema, member)
+             : nullptr;
 }
 
 // The table the member with discriminant `enumIndex` holds, as
@@ -274,9 +273,7 @@ void applyRequestPut_BuildTableField(
     const Table* sourceTable, std::span<const uint8_t> payload,
     std::span<const uint32_t> path,
     const std::vector<flatbuffers::uoffset_t>& offsets, size_t& offsetIndex);
-const reflection::Field* fieldAtOffset(const reflection::Object* objectDef,
-                                       uint32_t offset);
-bool isDiscriminator(const reflection::Field* fieldDef);
+using layout::fieldAtOffset;
 ApplyOutcome classifyDelete(const reflection::Schema* schema,
                             const reflection::Object* tableDef,
                             const Table* table, std::span<const uint32_t> path);
