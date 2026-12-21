@@ -928,6 +928,78 @@ TEST(PatchComposition, CopiesRootRequestsAndRebasesOnlyTheOuterScope) {
   EXPECT_EQ(destination.GetSize(), 0U);
 }
 
+TEST(PatchComposition, ReplaceScopeFromParentAndKeepWireReplay) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { x:int; child:Root; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{child:{child:{x:1}}}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto putChild = parse(schema, "put child.child {x:7}");
+  auto removeChild = remove(schema, "child.child");
+  ASSERT_TRUE(putChild && removeChild);
+  for (auto op : {putChild->view(), removeChild->view()}) {
+    auto bad = PatchBuilder(schema, "child.child")
+                   .put("x", 2)
+                   .append(op)
+                   .put("x", 8)
+                   .finish();
+    ASSERT_FALSE(bad);
+    EXPECT_EQ(bad.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(bad.error().path, "child.child");
+    EXPECT_EQ(bad.error().operations, (std::vector<size_t>{1}));
+  }
+
+  PatchBuilder child(schema, "child.child");
+  child.put("x", 8);
+  auto patch = PatchBuilder(schema, "child")
+                   .append(putChild->view())
+                   .append(child)
+                   .finish();
+  ASSERT_TRUE(patch);
+  auto description = describe(schema, patch->view());
+  ASSERT_TRUE(description);
+  auto result = edit(schema, input, description->format());
+  ASSERT_TRUE(result);
+  auto expected = edit(schema, input, "put child.child {x:8}");
+  ASSERT_TRUE(expected);
+  EXPECT_EQ(*result, *expected);
+
+  // The old builder wrote a present, empty offsets vector.
+  wire::RequestT old;
+  putChild->view().serialized().UnPackTo(&old);
+  const auto* put = old.operation.AsPut();
+  flatbuffers::FlatBufferBuilder b;
+  const std::vector<uint32_t> empty;
+  const std::vector<Operation> types{Operation::Put};
+  const std::vector<flatbuffers::Offset<void>> ops{
+      wire::CreatePutDirect(b, &empty, &put->payload).Union()};
+  auto scope = wire::CreatePatchDirect(b, &put->offsets, &types, &ops);
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Patch, scope.Union()));
+  auto replay = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(replay);
+  for (auto scopeName : {"", "child", "child.child"}) {
+    auto rejected = PatchBuilder(schema, scopeName)
+                        .put("x", 1)
+                        .append(*replay)
+                        .put("x", 9)
+                        .finish();
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(rejected.error().operations, (std::vector<size_t>{1, 0}));
+  }
+  auto restored = edit(schema, input, *replay);
+  ASSERT_TRUE(restored) << restored.error().message;
+  auto replaced = edit(schema, input, putChild->view());
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(*restored, *replaced);
+}
+
 TEST(PatchComposition, RejectsInvalidChildrenAndRetainsFirstFailure) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
