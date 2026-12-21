@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdint>
+#include <future>
 #include <limits>
 #include <optional>
 #include <random>
@@ -425,6 +426,41 @@ TEST(TypedComposites, TableListsOwnAndVerifyEveryElementBeforeReplay) {
   for (auto path :
        {"by_id[0]", "object", "i32_vector", "aligned_vector", "by_name"})
     EXPECT_FALSE(put(schema, path, rows)) << path;
+}
+
+TEST(RequestProperties, ReusesTableSchemaOnlyWithinOneCall) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table A { x:int; }
+    table B { y:double; }
+    table Root { a:A; b:B; rows:[A]; child:Root; }
+    root_type Root;
+  )"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto exercise = [&] {
+    for (int i = 0; i < 8; ++i) {
+      auto bad =
+          parse(schema, "patch {put a {x:1}; patch child {put b {x:2}}}");
+      if (bad || bad.error().code != ErrorCode::InvalidValue
+          || bad.error().operations != std::vector<size_t>{1, 0})
+        return false;
+      auto mixed = parse(schema,
+                         "patch {put a {x:0}; patch child {put b {y:-0.0}; put "
+                         "rows [{x:4},{}]}; put b {y:1.25}}");
+      if (!mixed) return false;
+      auto description = describe(schema, mixed->view());
+      if (!description) return false;
+      auto replay = parse(schema, description->format());
+      if (!replay || !std::ranges::equal(replay->bytes(), mixed->bytes()))
+        return false;
+    }
+    return true;
+  };
+  auto concurrent = std::async(std::launch::async, exercise);
+  EXPECT_TRUE(exercise());
+  EXPECT_TRUE(concurrent.get());
 }
 
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {

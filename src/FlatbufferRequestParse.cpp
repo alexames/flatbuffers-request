@@ -12,6 +12,7 @@
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/reflection.h"
 
+using fbrequest::detail::TableParser;
 using fbrequest::wire::CreateDelete;
 using fbrequest::wire::CreatePatch;
 using fbrequest::wire::CreateRequest;
@@ -21,7 +22,6 @@ using fbrequest::wire::Operation;
 using fbrequest::wire::Patch;
 using flatbuffers::FlatBufferBuilder;
 using flatbuffers::Offset;
-using flatbuffers::Parser;
 using flatbuffers::Vector;
 
 namespace {
@@ -29,6 +29,7 @@ namespace {
 struct ParseContext {
   const char* begin;
   const fbrequest::Limits& limits;
+  TableParser tables;
   size_t operations = 0;
   fbrequest::Error error{fbrequest::ErrorCode::InvalidRequest,
                          "invalid request"};
@@ -74,25 +75,14 @@ std::optional<fbrequest::detail::SchemaPath> parseEditPath(
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseVector(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, const reflection::Object* typeObject) {
-  // Parsing a vector.
-  auto parser = Parser{};
-  parser.opts.require_json_eof = false;
-  if ((typeObject == nullptr)
-      or not fbrequest::detail::prepareTableParser(parser, *schema,
-                                                   *typeObject)) {
-    return std::nullopt;
-  }
-
+    TableParser& parser, const reflection::Object& root) {
   if (!advanceOver(*requestString, "[")) return std::nullopt;
   auto flexBuilder = flexbuffers::Builder{};
   auto start = flexBuilder.StartVector();
   const auto parsed = takeItems(*requestString, ']', [&] {
-    if (!fbrequest::detail::parseTableJson(parser, *schema, *typeObject,
-                                           *requestString))
-      return false;
-    requestString->remove_prefix(parser.BytesConsumed());
-    auto span = parser.builder_.GetBufferSpan();
+    if (!parser.parse(root, *requestString)) return false;
+    requestString->remove_prefix(parser.consumed());
+    auto span = parser.bytes();
     flexBuilder.Blob(span.data(), span.size());
     return true;
   });
@@ -104,22 +94,11 @@ std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseVector(
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseTable(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, const reflection::Object* typeObject) {
-  auto parser = Parser{};
-  // Allow trailing content so a caller (e.g. a patch's update list) can keep
-  // parsing after the payload.
-  parser.opts.require_json_eof = false;
-  if ((typeObject == nullptr)
-      or not fbrequest::detail::prepareTableParser(parser, *schema, *typeObject)
-      or not fbrequest::detail::parseTableJson(parser, *schema, *typeObject,
-                                               *requestString)) {
-    return std::nullopt;
-  }
-  // Advance past the parsed payload so a caller (e.g. a patch's update list)
-  // can continue parsing after it.
-  requestString->remove_prefix(parser.BytesConsumed());
-  return fbb.CreateVector(parser.builder_.GetBufferPointer(),
-                          parser.builder_.GetSize());
+    TableParser& parser, const reflection::Object& root) {
+  if (!parser.parse(root, *requestString)) return std::nullopt;
+  requestString->remove_prefix(parser.consumed());
+  auto bytes = parser.bytes();
+  return fbb.CreateVector(bytes.data(), bytes.size());
 }
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParsePrimitive(
@@ -184,11 +163,11 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
   std::optional<Offset<Vector<uint8_t>>> payload;
   if (typeObject && !typeObject->is_struct()) {
     if (type->base_type() == reflection::Vector && !elementInVector)
-      payload = parseFlatbufferPut_ParseVector(fbb, requestString, schema,
-                                               typeObject);
+      payload = parseFlatbufferPut_ParseVector(fbb, requestString,
+                                               context.tables, *typeObject);
     else
-      payload =
-          parseFlatbufferPut_ParseTable(fbb, requestString, schema, typeObject);
+      payload = parseFlatbufferPut_ParseTable(fbb, requestString,
+                                              context.tables, *typeObject);
   } else {
     payload = parseFlatbufferPut_ParsePrimitive(fbb, requestString, schema,
                                                 type, elementInVector,
@@ -391,7 +370,7 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   // terminator, which a view does not promise; this copy supplies one.
   const auto terminated = std::string{requestString};
   requestString = terminated;
-  ParseContext context{terminated.data(), limits};
+  ParseContext context{terminated.data(), limits, {schema, false}};
   auto operation = parseFlatbufferOperationEnum(&requestString);
   if (not operation) {
     return std::unexpected(Error{ErrorCode::UnknownOperation,

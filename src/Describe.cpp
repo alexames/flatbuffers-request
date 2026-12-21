@@ -226,19 +226,18 @@ ByteBuffer normalized(const reflection::Schema& schema,
   return {b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()};
 }
 
-bool tableText(const reflection::Schema& schema, const reflection::Object& def,
-               std::span<const uint8_t> bytes, std::string& out) {
+bool tableText(TableParser& parser, const reflection::Schema& schema,
+               const reflection::Object& def, std::span<const uint8_t> bytes,
+               std::string& out) {
   std::vector<PayloadWord> storage;
   bytes = alignPayload(bytes, storage);
   if (!verifyTableBuffer(&schema, &def, bytes, {})) return false;
-  Parser parser;
   std::string json;
-  if (!fbrequest::detail::prepareTableParser(parser, schema, def)
-      || !TableText{schema, json}.object(
+  if (!TableText{schema, json}.object(
           def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
-      || !fbrequest::detail::parseTableJson(parser, schema, def, json))
+      || !parser.parse(def, json))
     return false;
-  auto rebuilt = parser.builder_.GetBufferSpan();
+  auto rebuilt = parser.bytes();
   if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {})
       || normalized(schema, def, bytes.data())
              != normalized(schema, def, rebuilt.data()))
@@ -247,14 +246,14 @@ bool tableText(const reflection::Schema& schema, const reflection::Object& def,
   return true;
 }
 
-bool writeText(const Path& path, Operation type, const void* op,
-               std::string& out) {
+bool writeText(TableParser& parser, const Path& path, Operation type,
+               const void* op, std::string& out) {
   std::vector<PayloadWord> storage;
   const auto bytes = alignPayload(wireWrite(type, op).bytes(), storage);
   const auto* def = path.object();
   const bool table = def && !def->is_struct();
   if (table && path.type() != reflection::Vector)
-    return tableText(path.schema(), *def, bytes, out);
+    return tableText(parser, path.schema(), *def, bytes, out);
   if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
     return false;
   const auto value = payloadFlexRoot(bytes);
@@ -272,7 +271,8 @@ bool writeText(const Path& path, Operation type, const void* op,
     if (!list[i].IsBlob()) return false;
     const auto blob = list[i].AsBlob();
     if (i) out += ',';
-    if (!tableText(path.schema(), *def, {blob.data(), blob.size()}, out))
+    if (!tableText(parser, path.schema(), *def, {blob.data(), blob.size()},
+                   out))
       return false;
   }
   out += ']';
@@ -280,8 +280,9 @@ bool writeText(const Path& path, Operation type, const void* op,
 }
 
 std::expected<RequestDescription, Error> describeOperation(
-    const reflection::Schema& schema, const reflection::Object* scope,
-    std::string prefix, Operation type, const void* op) {
+    TableParser& parser, const reflection::Schema& schema,
+    const reflection::Object* scope, std::string prefix, Operation type,
+    const void* op) {
   RequestDescription result{type, {}, {}, {}};
   const auto node = decodeOperation(type, op);
   auto target = validatePath(&schema, scope, type, operationPath(node.offsets),
@@ -296,7 +297,7 @@ std::expected<RequestDescription, Error> describeOperation(
     if (!path || result.path.empty())
       return std::unexpected(
           Error{ErrorCode::InvalidPath, "put needs a named target"});
-    if (!writeText(*path, type, op, result.value)) {
+    if (!writeText(parser, *path, type, op, result.value)) {
       Error error{
           ErrorCode::InvalidValue,
           "invalid payload or value cannot be represented without loss"};
@@ -306,7 +307,7 @@ std::expected<RequestDescription, Error> describeOperation(
   } else if (type == Operation::Patch) {
     const auto* patch = node.patch;
     for (uoffset_t i = 0; i < patch->updates()->size(); ++i) {
-      auto child = describeOperation(schema, *target, prefix,
+      auto child = describeOperation(parser, schema, *target, prefix,
                                      patch->updates_type()->Get(i),
                                      patch->updates()->Get(i));
       if (!child) {
@@ -340,7 +341,9 @@ std::expected<RequestDescription, Error> describe(
     detail::locateError(schema, request, *error);
     return std::unexpected(std::move(*error));
   }
-  return describeOperation(schema, schema.root_table(), {}, request.operation(),
+  TableParser parser(schema, true);
+  return describeOperation(parser, schema, schema.root_table(), {},
+                           request.operation(),
                            request.serialized().operation());
 }
 }  // namespace fbrequest
