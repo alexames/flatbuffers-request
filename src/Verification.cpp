@@ -250,14 +250,20 @@ bool verifyVector(const Verification& check,
   const auto* oldOffsets =
       reinterpret_cast<const Vector<Offset<Table>>*>(original);
   const auto* edits = check.child(fieldDef->offset());
-  // Map all elements at once. One original() call per element is
-  // quadratic for a large vector after many inserts or deletes.
-  const bool shifted = oldOffsets && edits && !edits->shifts.empty();
-  const auto originals =
-      shifted ? edits->currentOriginals(offsets->size()) : std::vector<uint32_t>{};
+  // Map all elements at once after many shifts. One original() call per
+  // element is O(length * shifts), but cheaper than the bulk map's
+  // allocations when only a few shifts were recorded.
+  constexpr size_t kPerElementShifts = 16;
+  const bool shifted =
+      oldOffsets && edits && edits->shifts.size() > kPerElementShifts;
+  const auto originals = shifted ? edits->currentOriginals(offsets->size())
+                                 : std::vector<uint32_t>{};
   const auto oldElement = [&](uoffset_t i,
                               const Vector<uint8_t>* tags = nullptr,
                               uint8_t tag = 0) {
+    // A vector with no source has nothing to map. Its elements are still
+    // verified, with key order checked, as new data.
+    if (!oldOffsets) return check.withSource(nullptr, nullptr);
     std::optional<uint32_t> index = i;
     if (shifted && originals.size() == offsets->size())
       index = originals[i] == IndexChanges::kInserted
@@ -265,7 +271,7 @@ bool verifyVector(const Verification& check,
                   : std::optional<uint32_t>{originals[i]};
     else if (edits)
       index = edits->original(i);
-    if (!oldOffsets || !index || *index >= oldOffsets->size()
+    if (!index || *index >= oldOffsets->size()
         || (type->element() == reflection::Union
             && (!tags || *index >= tags->size() || tags->Get(*index) != tag)))
       return check.withSource(nullptr, nullptr);

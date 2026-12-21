@@ -250,11 +250,20 @@ TEST(KeyOrderUnion, FollowsShiftsAtMultipleLevelsAndComparesOriginalTags) {
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().code, ErrorCode::Refused);
 }
+void expectMatchesReplay(const IndexChanges& changes, uint32_t length) {
+  const auto mapped = changes.currentOriginals(length);
+  ASSERT_EQ(mapped.size(), length);
+  for (uint32_t i = 0; i < length; ++i) {
+    const auto expected = changes.original(i);
+    ASSERT_EQ(mapped[i], expected ? *expected : IndexChanges::kInserted) << i;
+  }
+}
+
 TEST(KeyOrderShifts, BulkMappingMatchesPerElementReplay) {
   std::mt19937 random(207);
   for (int trial = 0; trial < 500; ++trial) {
     IndexChanges changes;
-    // Cross the 512-element block size and split blocks on some trials.
+    // Long trials cross many blocks and split and empty some of them.
     uint32_t length = trial % 5 == 0 ? 1200 + random() % 600 : random() % 40;
     const int count = trial % 5 == 0 ? 1500 : static_cast<int>(random() % 60);
     for (int i = 0; i < count; ++i) {
@@ -264,17 +273,43 @@ TEST(KeyOrderShifts, BulkMappingMatchesPerElementReplay) {
       length += insert ? 1 : -1;
     }
     SCOPED_TRACE(trial);
-    const auto mapped = changes.currentOriginals(length);
-    ASSERT_EQ(mapped.size(), length);
-    for (uint32_t i = 0; i < length; ++i) {
-      const auto expected = changes.original(i);
-      ASSERT_EQ(mapped[i], expected ? *expected : IndexChanges::kInserted)
-          << i;
-    }
+    expectMatchesReplay(changes, length);
   }
   IndexChanges inconsistent;
   inconsistent.shifts.push_back({5, false});
   EXPECT_TRUE(inconsistent.currentOriginals(0).empty());
+}
+
+TEST(KeyOrderShifts, BulkMappingSplitsAndEmptiesBlocks) {
+  // 512 inserts at the front split the first block repeatedly. Deleting
+  // them again from the front empties and removes those blocks, and further
+  // deletes cross into the original blocks.
+  IndexChanges front;
+  for (int i = 0; i < 512; ++i) front.shifts.push_back({0, true});
+  expectMatchesReplay(front, 1024);
+  for (int i = 0; i < 600; ++i) front.shifts.push_back({0, false});
+  expectMatchesReplay(front, 424);
+
+  // Appends grow and split the last block, then deletes at the end empty
+  // it and continue across the boundary into original elements.
+  IndexChanges back;
+  uint32_t length = 512;
+  for (int i = 0; i < 700; ++i) back.shifts.push_back({length++, true});
+  expectMatchesReplay(back, length);
+  for (int i = 0; i < 800; ++i) back.shifts.push_back({--length, false});
+  expectMatchesReplay(back, length);
+
+  // Edits at an interior position stay at one block boundary as blocks
+  // split around it.
+  IndexChanges middle;
+  for (int i = 0; i < 300; ++i) middle.shifts.push_back({256, i % 3 != 2});
+  expectMatchesReplay(middle, 512 + 100);
+
+  // Every original element removed, then rebuilt entirely from inserts.
+  IndexChanges replaced;
+  for (int i = 0; i < 64; ++i) replaced.shifts.push_back({0, false});
+  for (uint32_t i = 0; i < 64; ++i) replaced.shifts.push_back({i, true});
+  expectMatchesReplay(replaced, 64);
 }
 
 }  // namespace
