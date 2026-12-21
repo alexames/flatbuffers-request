@@ -131,7 +131,7 @@ uoffset_t copyVector(FlatBufferBuilder& fbb, const reflection::Schema* schema,
     default:
       return 0;
   }
-  return fbb.CreateVector(elements).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 // The alignment a `force_align` attribute on `fieldDef` asks, or 1 where it

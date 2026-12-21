@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include "ElementIndex.hpp"
 #include "flatbuffers/flatbuffers.h"
@@ -33,6 +34,17 @@ bool isOffsetField(const reflection::Schema* schema,
 // attributes carries none of them, and its vectors align to their elements.
 size_t vectorAlignment(const reflection::Schema* schema,
                        const reflection::Field* fieldDef);
+
+// CreateVector knows the offset width but only the schema knows force_align.
+template <class T>
+flatbuffers::uoffset_t writeOffsetVector(
+    flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const reflection::Field* fieldDef,
+    const std::vector<flatbuffers::Offset<T>>& elements) {
+  fbb.ForceVectorAlignment(elements.size(), sizeof(flatbuffers::uoffset_t),
+                           vectorAlignment(schema, fieldDef));
+  return fbb.CreateVector(elements).o;
+}
 
 // Whether a copy of `table`, a table of `objectDef`, comes out as it went in,
 // every stored field but `exceptField` (which may be null) included. A copy

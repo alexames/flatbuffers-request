@@ -66,6 +66,7 @@ static uoffset_t deleteInlineVectorElement(FlatBufferBuilder& fbb,
 }
 
 static uoffset_t deleteStringVectorElement(FlatBufferBuilder& fbb,
+                                           const reflection::Schema* schema,
                                            const reflection::Field* fieldDef,
                                            const Table* sourceTable,
                                            size_t index,
@@ -79,7 +80,7 @@ static uoffset_t deleteStringVectorElement(FlatBufferBuilder& fbb,
     }
     elements.push_back(createString(fbb, vector->Get(i), useStringPooling));
   }
-  return fbb.CreateVector(elements).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 static uoffset_t deleteObjectVectorElement(
@@ -102,7 +103,7 @@ static uoffset_t deleteObjectVectorElement(
           fbb, schema, subDef, vector->Get(i), useStringPooling)));
     }
   }
-  return fbb.CreateVector(elements.data(), elements.size()).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 static uoffset_t deleteUnionVectorElement(
@@ -142,7 +143,7 @@ static uoffset_t deleteUnionVectorElement(
                           vector->Get(i), useStringPooling)));
     }
   }
-  return fbb.CreateVector(elements.data(), elements.size()).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 static uoffset_t applyRequestDelete_GenerateFieldOffset(
@@ -206,8 +207,8 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
         const auto deeperPath = path.subspan(2);
         switch (elementType) {
           case reflection::String:
-            return deleteStringVectorElement(fbb, fieldDef, sourceTable, index,
-                                             useStringPooling);
+            return deleteStringVectorElement(fbb, schema, fieldDef, sourceTable,
+                                             index, useStringPooling);
           case reflection::Obj: {
             const auto* subDef =
                 schema->objects()->Get(fieldDef->type()->index());

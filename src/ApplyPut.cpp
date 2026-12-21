@@ -149,7 +149,7 @@ static uoffset_t copyPayload(FlatBufferBuilder& fbb,
           strings[i] =
               createString(fbb, vector[i].AsString(), useStringPooling);
         }
-        return fbb.CreateVector(strings).o;
+        return writeOffsetVector(fbb, schema, fieldDef, strings);
       }
       if (fieldDef->type()->element() == reflection::Obj
           and schema->objects()->Get(fieldDef->type()->index())->is_struct()) {
@@ -171,7 +171,7 @@ static uoffset_t copyPayload(FlatBufferBuilder& fbb,
               copyTableDeep(fbb, schema, tableDef, &payloadTableRoot(element),
                             useStringPooling);
         }
-        return fbb.CreateVector(tables.data(), tables.size()).o;
+        return writeOffsetVector(fbb, schema, fieldDef, tables);
       }
       // Nor a vector of unions: the member each element is lives in a
       // parallel vector of discriminants that a JSON array cannot carry, and
@@ -315,7 +315,7 @@ static uoffset_t applyRequestPut_GenerateStringVectorOffset(
     elements[index] = copyPayload(fbb, schema, fieldDef, payload, path, true,
                                   useStringPooling);
   }
-  return fbb.CreateVector(elements).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 static uoffset_t applyRequestPut_GenerateObjectVectorOffset(
@@ -351,7 +351,7 @@ static uoffset_t applyRequestPut_GenerateObjectVectorOffset(
         applyRequestPut(fbb, schema, subtableDef, nullptr, payload,
                         updatePath(path), useStringPooling);
   }
-  return fbb.CreateVector(elements).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 // A nested put can create a table only if it supplies all mandatory fields.
@@ -454,7 +454,7 @@ static uoffset_t applyRequestPut_GenerateUnionVectorOffset(
   if (index >= existingSize) {
     elements[index] = writeRequested(nullptr);
   }
-  return fbb.CreateVector(elements).o;
+  return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
 
 using ApplyPutRequestFunc = uoffset_t (*)(
