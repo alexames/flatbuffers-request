@@ -81,8 +81,9 @@ copy. For documents or requests you do not control, pass
 `Limits::external()` to every `parse`, `edit`, `editInto` and `copyBuffer`
 call. To tune it, bound both halves: the request caps (`maxRequestBytes`,
 `maxOperations`, `maxPathDepth`, `maxPatchDepth`) apply when parsing and
-replaying, and the construction caps (`maxOutputBytes`, `maxVectorBytes`,
-`maxBuilderBytes`) apply when editing and copying.
+replaying. `maxOutputBytes` and `maxBuilderBytes` apply to checked edits
+and copies. `maxVectorBytes` additionally limits each new, replaced or
+grown vector during editing.
 
 ~~~cpp
 const auto limits = fbrequest::Limits::external();
