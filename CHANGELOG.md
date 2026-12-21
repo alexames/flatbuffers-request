@@ -14,6 +14,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
   and hard link behavior.
 
+- The CLI rejects extra positional arguments with exit status 2 before
+  opening any files. Scripts that supplied multiple input files previously
+  operated only on the first. Invoke the CLI once per file.
+
 - The CLI now prefixes edit failures on stderr with the error code
   (`fbrequest: <Code>: <message>`) and includes available path and
   patch operation details. Update scripts that parse these messages.

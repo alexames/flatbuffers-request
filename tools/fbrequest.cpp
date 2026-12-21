@@ -206,7 +206,8 @@ int main(int argc, char** argv) {
   }
   if (!args.unmatched().empty()) {
     std::cerr << "fbrequest: unexpected argument '" << args.unmatched().front()
-              << "' (expected REQUEST or PATH and at most one INPUT)\n";
+              << "' (expected one REQUEST or a PATH with --get/--exists, "
+                 "and at most one INPUT)\n";
     return kUsageError;
   }
   if (args.count("schema") == 0U) {
