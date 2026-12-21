@@ -76,7 +76,9 @@ static bool planStoredScalars(const reflection::Schema* schema,
                               const Vector<Operation>* types,
                               const Vector<flatbuffers::Offset<void>>* updates,
                               ScalarSlots& slots) {
-  if (updates->size() < 2 || updates->size() > slots.size()) return false;
+  if (updates->size() < 2 || updates->size() > slots.size()
+      || types->Get(0) != Operation::Put)
+    return false;
   const auto pathOf = [&](uoffset_t i) {
     return operationPath(static_cast<const Put*>(updates->Get(i))->offsets());
   };
