@@ -2,15 +2,15 @@
 
 Reflection-driven **put / patch / delete** requests for [FlatBuffers](https://github.com/google/flatbuffers) binaries.
 
-Given a FlatBuffers reflection schema (`.bfbs`) and an existing buffer, `flatbuffers-request` parses a small textual request language and applies it — producing a **new, valid buffer** with a field set, a subtree merged, or an element removed. It works entirely through the FlatBuffers reflection API, so it operates on *any* schema without generated per-type code.
+Given a FlatBuffers reflection schema (`.bfbs`) and an existing buffer, `flatbuffers-request` parses a small textual request language and applies it — producing a **new, valid buffer** with a field set, a subtree merged, or an element removed. It works entirely through the FlatBuffers reflection API, so it operates on reflected tables without generated per-type code. See the [grammar and supported types](docs/grammar.md) for restrictions.
 
 ```text
-put   player.stats.health 100
+put player.stats.health 100
 patch player { put name "Aria" ; delete title }
 delete inventory[3]
 ```
 
-> Status: **v0.5.0**, extracted from the [Composer](https://github.com/alexames) engine's editor. Tables, vectors, unions, strings, scalars, enums and structs are supported, including fixed-size arrays of scalars inside a struct and vectors of structs, edited by member, by element or whole (see [CHANGELOG.md](CHANGELOG.md)).
+> Status: **v0.6.0**, extracted from the [Composer](https://github.com/alexames) engine's editor. Tables, vectors, unions, strings, scalars, enums and structs are supported, including fixed-size arrays of scalars inside a struct and vectors of structs, edited by member, by element or whole (see [CHANGELOG.md](CHANGELOG.md)).
 
 ## Migrating from 0.5
 
@@ -55,6 +55,11 @@ target_link_libraries(my_app PRIVATE FlatbuffersRequest::FlatbuffersRequest)
 ```
 
 ## Usage
+
+Include `fbrequest/FlatbufferRequest.hpp`. The [complete C++ example](examples/installed/main.cpp)
+creates a schema and buffer, checks replay identity, then edits and reads the result.
+See the [API guide](docs/api.md) for ownership, failures and limits and
+the [benchmark notes](docs/benchmarks.md) for performance measurements.
 
 For an owned, finished buffer use the checked C++23 API.
 
@@ -117,6 +122,12 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 
 | Function | Purpose |
 |----------|---------|
+| parse, split, tokenize | Parse an owning request, inspect tokens or preserve partial text. |
+| edit, editInto | Verify and finish an edit into owned bytes or reusable scratch storage. |
+| put, remove, PatchBuilder | Build typed requests and ordered patches. |
+| resolvePath, get, exists | Inspect a reflected path, value and storage presence. |
+| verifyBuffer, tryCopyTable, copyBuffer | Verify or faithfully copy reflected data. |
+| bindSchema, readBound | Carry an application version with saved requests. |
 | `parseFlatbufferRequest(schema, text)` | Parse request text into a serialized `Request` buffer (`std::nullopt` if malformed). |
 | `tryApplyRequest(fbb, schema, source, request)` | Apply a parsed request to `source`, building the result into `fbb` only where every operation makes the edit it names. Answers `Applied`, `NotStored` (a delete of something the buffer does not store) or `Refused`. |
 | `applyRequest(fbb, schema, source, request)` | As `tryApplyRequest`, answering only the root: null where nothing was built. |

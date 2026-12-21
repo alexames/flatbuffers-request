@@ -21,7 +21,7 @@ discovery records the exe path of whichever configuration was built last, so
 
 ```bash
 cmake --build build --config Debug
-cd build/flatbuffers && ../Debug/FlatbufferRequestTest.exe
+cd build/flatbuffers && ../_tests/FlatbufferRequestTest/Debug/FlatbufferRequestTest.exe
 ```
 
 `build/flatbuffers` is the working directory the suite needs, because it loads
