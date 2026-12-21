@@ -52,6 +52,49 @@ TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
       parseFlatbufferRequest(schema, std::string_view("put x 1\0x", 9)));
 }
 
+TEST(RequestGrammar, SkipsWhitespaceInPatchesAndTableLists) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Child { x:int; } table Root { x:int; child:Child; "
+                   "items:[Child]; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto equivalent = [&](std::string_view compact,
+                              std::string_view spaced) {
+    SCOPED_TRACE(spaced);
+    auto expected = parse(schema, compact);
+    auto actual = parse(schema, spaced);
+    ASSERT_TRUE(expected);
+    ASSERT_TRUE(actual);
+    EXPECT_TRUE(std::ranges::equal(expected->bytes(), actual->bytes()));
+  };
+  equivalent("patch {put x 1}", "patch  {put x 1}");
+  equivalent("patch {}", "patch\t{\r\n  }");
+  equivalent("patch {put x 1; patch child {put x 2}}",
+             "patch \n{\n put x 1 \t ;   \npatch child{\tput x 2\r\n}\n}");
+  equivalent("put items []", "put items \t [ \n ]");
+  equivalent("put items [{x:1}]", "put items [{x:1}  ]");
+  equivalent("patch {put items [{x:1},{x:2}]; put x 3}",
+             "patch {\nput items  [ {x:1} ,\n {x:2},\t] ;  put x 3\n}");
+  for (auto text :
+       {"put items [,]", "put items [{x:1},,]", "put items [{x:1} {x:2}]",
+        "put items[0]{x:1}", "patch {put x 1; \n}"})
+    EXPECT_FALSE(parse(schema, text)) << text;
+
+  constexpr std::string_view unknown = "patch {\n put x 1;  \t move x 2 }";
+  auto failed = parse(schema, unknown);
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().code, ErrorCode::UnknownOperation);
+  EXPECT_EQ(failed.error().position, unknown.find("move"));
+  EXPECT_EQ(failed.error().operations, (std::vector<size_t>{1}));
+  constexpr std::string_view separator = "patch {put x 1  \r\n delete x}";
+  failed = parse(schema, separator);
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(failed.error().position, separator.find("delete"));
+}
+
 TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));

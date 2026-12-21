@@ -72,7 +72,7 @@ bool parseFlatbufferOffsetPath_ParseUnionName(
     return true;
   }
   const std::string_view unionName =
-      path->substr(0, findAnyOf(*path, ".[ \t\r\n;}"));
+      path->substr(0, findAnyOf(*path, ".[ \t\r\n{;}"));
   if (unionName.empty()) {
     return false;
   }
@@ -128,8 +128,7 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
   *outObject = (startObject != nullptr) ? startObject : schema->root_table();
   *outElementInVector = false;
 
-  path->remove_prefix(
-      std::min(path->find_first_not_of(" \t\r\n"), path->size()));
+  skipWhitespace(*path);
   if (path->empty()) {
     return std::nullopt;
   }
@@ -144,7 +143,7 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
       *outInsideStruct = true;
     }
 
-    const auto fieldName = path->substr(0, findAnyOf(*path, ".[ \t\r\n;}"));
+    const auto fieldName = path->substr(0, findAnyOf(*path, ".[ \t\r\n{;}"));
     path->remove_prefix(fieldName.size());
     auto field =
         std::ranges::find_if(*(*outObject)->fields(), [&fieldName](auto field) {
@@ -257,27 +256,17 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
     return std::nullopt;
   }
 
-  if (not advanceOver(*requestString, " ")
-      or not advanceOver(*requestString, "[")) {
-    return std::nullopt;
-  }
+  if (!advanceOver(*requestString, "[")) return std::nullopt;
   auto flexBuilder = flexbuffers::Builder{};
   auto start = flexBuilder.StartVector();
-  if (not requestString->starts_with("]")) {
-    do {
-      if (not parser.ParseJson(requestString->data())) {
-        return std::nullopt;
-      }
-      // Step over the text in the input json that was parsed.
-      requestString->remove_prefix(parser.BytesConsumed());
-
-      auto span = parser.builder_.GetBufferSpan();
-      flexBuilder.Blob(span.data(), span.size());
-    } while (advanceOver(*requestString, ","));
-  }
-  if (not advanceOver(*requestString, "]")) {
-    return std::nullopt;
-  }
+  const auto parsed = takeItems(*requestString, ']', [&] {
+    if (!parser.ParseJson(requestString->data())) return false;
+    requestString->remove_prefix(parser.BytesConsumed());
+    auto span = parser.builder_.GetBufferSpan();
+    flexBuilder.Blob(span.data(), span.size());
+    return true;
+  });
+  if (!parsed) return std::nullopt;
   flexBuilder.EndVector(start, false, false);
   flexBuilder.Finish();
   return CreatePut(fbb, offsets, fbb.CreateVector(flexBuilder.GetBuffer()));
@@ -341,10 +330,8 @@ std::optional<Offset<Put>> parseFlatbufferPut(
       || requestString->find_first_of(" \t\r\n") != 0) {
     return std::nullopt;
   }
-  auto value = *requestString;
-  value.remove_prefix(
-      std::min(value.find_first_not_of(" \t\r\n"), value.size()));
-  context.at(value, fbrequest::ErrorCode::InvalidValue,
+  skipWhitespace(*requestString);
+  context.at(*requestString, fbrequest::ErrorCode::InvalidValue,
              "value does not match the field type or range");
   assert(not elementInVector or type->base_type() == reflection::Vector
          or type->base_type() == reflection::Array);
@@ -383,7 +370,7 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
   const auto* baseObject =
       (startObject != nullptr) ? startObject : schema->root_table();
 
-  advanceOver(*requestString, " ");
+  skipWhitespace(*requestString);
 
   std::optional<Offset<Vector<uint32_t>>> offsets;
   const reflection::Object* targetObject = baseObject;
@@ -398,17 +385,17 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
     if (!offsets) return std::nullopt;
   }
 
-  advanceOver(*requestString, " ");
+  skipWhitespace(*requestString);
   if (not advanceOver(*requestString, "{")) {
     return std::nullopt;
   }
 
   auto types = std::vector<Operation>{};
   auto values = std::vector<Offset<void>>{};
-  advanceOver(*requestString, " ");
+  skipWhitespace(*requestString);
   if (not requestString->starts_with("}")) {
     do {
-      advanceOver(*requestString, " ");
+      skipWhitespace(*requestString);
       context.error.operations.push_back(types.size());
       context.at(*requestString, fbrequest::ErrorCode::UnknownOperation,
                  "expected put, patch or delete");
@@ -422,13 +409,12 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
         return std::nullopt;
       }
       context.error.operations.pop_back();
+      skipWhitespace(*requestString);
       context.at(*requestString, fbrequest::ErrorCode::InvalidRequest,
                  "expected a semicolon or closing brace");
       types.push_back(*operation);
       values.push_back(*value);
-      advanceOver(*requestString, " ");
     } while (advanceOver(*requestString, ";"));
-    advanceOver(*requestString, " ");
   }
   if (not advanceOver(*requestString, "}")) {
     return std::nullopt;
@@ -465,7 +451,7 @@ std::optional<Offset<void>> parseFlatbufferOperation(
     return std::nullopt;
   }
   auto path = *requestString;
-  path.remove_prefix(std::min(path.find_first_not_of(" \t\r\n"), path.size()));
+  skipWhitespace(path);
   path = path.substr(0, path.find_first_of(" \t\r\n{;}"));
   context.error.path = path;
   context.at(path, fbrequest::ErrorCode::InvalidPath,
@@ -526,7 +512,7 @@ std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
   const auto path = detail::takeWord(text, space, " \t\r\n{");
   if (*operation == Operation::Put && text.starts_with("{"))
     return std::nullopt;
-  text.remove_prefix(std::min(text.find_first_not_of(space), text.size()));
+  skipWhitespace(text);
   text = text.substr(0, text.find_last_not_of(space) + 1);
   if (*operation == Operation::Patch) {
     if (!text.starts_with("{") || !text.ends_with("}")) return std::nullopt;
@@ -581,8 +567,7 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
     return std::unexpected(std::move(context.error));
   }
   // Text after the operation would name an edit nobody makes.
-  requestString.remove_prefix(std::min(
-      requestString.find_first_not_of(" \t\r\n"), requestString.size()));
+  skipWhitespace(requestString);
   if (not requestString.empty()) {
     return std::unexpected(Error{ErrorCode::TrailingInput,
                                  "unexpected trailing input",
