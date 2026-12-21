@@ -39,10 +39,19 @@ alignment, field presence and the requested string pooling policy.
 Use `insert(schema, path, value)`, `insert(resolvedPath, value)` and
 `PatchBuilder::insert` for scalar, string and table elements. Use text
 for complete structs. The same path rules apply as for other builder
-writes. Parsing, typed construction
-and description must agree on the element, selector and index. Reject a
-partial typed or textual element identically. Formatting must reparse to
-the same effect.
+writes. For example, this request inserts a score, then updates the
+element that shifted to the right.
+
+```cpp
+auto request = fbrequest::PatchBuilder(schema, "player")
+    .insert("scores[1]", 20)
+    .put("scores[2]", 31)
+    .finish();
+```
+
+Check the result of `finish()` before borrowing its view. The stored
+request serializes each index exactly as supplied. Replay evaluates
+each index against the current document.
 
 Charge one operation, the full composed path and all request bytes.
 Check N + 1 for overflow before multiplication. Check the new element
