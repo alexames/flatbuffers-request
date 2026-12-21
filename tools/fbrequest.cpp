@@ -191,11 +191,13 @@ int main(int argc, char** argv) {
   if (inPlace || haveOutput) {
     const auto path = args[inPlace ? "input" : "output"].as<std::string>();
     std::error_code error;
-    const bool replace = inPlace
-                         || (haveInputFile
-                             && std::filesystem::equivalent(
-                                 args["input"].as<std::string>(), path, error));
-    if (error && error != std::errc::no_such_file_or_directory) {
+    // equivalent requires two existing paths on some standard libraries.
+    const bool replace =
+        inPlace
+        || (haveInputFile && std::filesystem::exists(path, error)
+            && std::filesystem::equivalent(args["input"].as<std::string>(),
+                                           path, error));
+    if (error) {
       std::cerr << "fbrequest: cannot check output file: " << error.message()
                 << '\n';
       return kRuntimeError;
