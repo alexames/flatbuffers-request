@@ -269,7 +269,7 @@ not total heap use or scratch memory. Text parsing caps nesting at 60.
 
 ```
 include/fbrequest/   public headers (FlatbufferRequest.hpp)
-src/                 apply + parse + StringScan (private scan helpers)
+src/                 parsing, planning, reflection, editing and execution
 schemas/fbrequest/   the Request schema
 test/                GoogleTest suite + vendored reflection matchers
 test/matchers/       schema-aware FlatBuffer/Flexbuffer equality matchers

@@ -6,6 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Added
+
+- Checked edits and faithful copies, diagnostics, typed construction and scoped patches.
+- Owning and borrowed requests, lossless token inspection, resolved paths,
+  presence queries, optional schema identities and configurable limits.
+- Installed consumer example, deterministic replay tests and an optional benchmark.
+
+### Changed
+
+- Generated declarations now use fbrequest::wire. Rebuild downstream C++
+  libraries. The umbrella header retains legacy names unless disabled.
+- Reject ambiguous tokens, absent required fields and invalid roots.
+  Finished copies and CLI output carry the schema file identifier.
+- Batch independent root scalar puts and preserve ordered semantics elsewhere.
+- Build with Targets 0.15.0. The C++ API requires C++23 including std::expected.
+
 ## [0.5.0] - 2026-11-06
 
 An apply now answers whether it made the edit a request names, and builds
@@ -454,7 +472,8 @@ Initial release, extracted from the Composer engine.
 
   (Both as of 0.1.0; see 0.4.0 for what arrays now accept.)
 
-[Unreleased]: https://github.com/alexames/flatbuffers-request/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/alexames/flatbuffers-request/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/alexames/flatbuffers-request/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/alexames/flatbuffers-request/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/alexames/flatbuffers-request/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/alexames/flatbuffers-request/compare/v0.3.1...v0.4.0

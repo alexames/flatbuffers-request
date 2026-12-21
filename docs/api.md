@@ -1,0 +1,61 @@
+# API guide
+
+Use C++23 and include fbrequest/FlatbufferRequest.hpp for the complete API.
+The [installed example](../examples/installed/main.cpp) runs without project
+sources or test utilities. Configure examples/installed separately with
+CMAKE_PREFIX_PATH pointing at the installation and FlatBuffers.
+
+## Choose an entry point
+
+| Input | Function | Result |
+| --- | --- | --- |
+| Incomplete editor text | tokenize | Borrowed words and exact value suffix |
+| Complete text without a schema | split | Optional operation, path and value slices |
+| Text and a schema | parse | Owned Request or Error |
+| Verified wire envelope | RequestView::fromBytes | Optional view borrowing aligned bytes |
+| Serialized bytes to retain | Request::fromBytes | Optional owner accepting a moved vector |
+| Schema and typed values | put, remove, PatchBuilder | Owned request or construction error |
+| Source span and text or view | edit | Finished byte vector or Error |
+| Reusable independent builder and view | editInto | Success or Error |
+| Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
+| Schema, source span and text path | get, exists | ReadResult or presence flag, or Error |
+
+## Lifetime and validation
+
+Verify an external reflection schema with reflection::VerifySchemaBuffer
+before calling reflection::GetSchema. Keep the schema storage alive for all
+paths and builders that reference it. Supply aligned, finished, ordinary
+FlatBuffers without a size prefix. verifyBuffer checks reflected structure
+and required fields. It does not authenticate the schema or enforce an
+input file identifier. finishBuffer uses the declared identifier on output.
+
+RequestView checks the Request envelope. It borrows unchanged bytes and
+application checks the schema-specific paths and payloads. Store raw requests
+only with a compatible schema. Use bindSchema and readBound when replay
+must check an application version. See [replay](design.md#replay-across-schema-revisions).
+
+Keep source and destination separate. editInto may clear its scratch builder.
+Only consume or swap the destination on success. tryApplyRequest leaves the
+builder untouched on refusal or absence. Finish only an Applied root.
+A delete of a missing field returns NotStored and cancels its entire patch.
+Callers may treat a lone missing delete as an idempotent success.
+
+## Diagnostics and budgets
+
+Use Error.code for control flow. Position is a byte offset, path is relative
+to its containing patch and operations holds child indices when parsing
+nested text. A source-dependent failure can lack a text location. Limits
+governs request size, patch depth, operation count, path length, growth
+and accepted output size. See [budget accounting](design.md#edit-budgets).
+
+## Inspecting and copying
+
+A resolved Path borrows the schema and owns its text. get returns stored
+and a variant containing a scalar, string view, object descriptor, sequence
+length or monostate. Strings borrow the source. An omitted scalar can carry
+its declared default while stored is false. A missing ancestor or element
+has no effective scalar value. exists reports physical storage.
+
+copyBuffer returns a finished faithful copy. tryCopyTable builds an unfinished
+root in the supplied builder. Both refuse layouts that would lose data.
+The legacy copyTable accepts trusted bytes, can be lossy and finishes the builder.

@@ -42,6 +42,16 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Build the standalone installed-package example
+        if: matrix.name == 'Linux GCC'
+        shell: bash
+        run: |
+          cmake --install build --prefix "$PWD/build/stage"
+          cmake -G Ninja -S examples/installed -B build/consumer \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage;$PWD/build/vcpkg_installed/x64-linux"
+          cmake --build build/consumer
+          ctest --test-dir build/consumer --output-on-failure --no-tests=error
 
   format:
     name: clang-format

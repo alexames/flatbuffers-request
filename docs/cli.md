@@ -61,7 +61,7 @@ cat player.bin | fbrequest -s player.bfbs 'patch { put i8 5 ; delete title }' > 
 | `2` | Usage error (bad or missing arguments). |
 
 The tool verifies both the schema and the input buffer before applying a
-request, and never writes partial output on failure.
+request, and checks the result before opening an output file. In-place writes are not atomic against I/O failures.
 
 ## Installing
 

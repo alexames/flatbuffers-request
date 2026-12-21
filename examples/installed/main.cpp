@@ -1,0 +1,36 @@
+#include <cstdint>
+#include <iostream>
+#include <span>
+#include <variant>
+
+#include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/idl.h"
+
+int main() {
+  flatbuffers::Parser parser;
+  if (!parser.Parse(
+          R"(table Player { health:int; } root_type Player; file_identifier "PLAY";)"))
+    return 1;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder initial;
+  const auto start = initial.StartTable();
+  initial.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(initial.EndTable(start)), "PLAY");
+  std::span<const uint8_t> input(initial.GetBufferPointer(), initial.GetSize());
+  auto request = fbrequest::put(schema, "health", 100);
+  if (!request) return 2;
+  auto saved = fbrequest::bindSchema(request->view(), "player/1");
+  if (!saved) return 3;
+  auto replay = fbrequest::readBound(*saved, "player/1");
+  if (!replay) return 4;
+  auto updated = fbrequest::edit(schema, input, *replay);
+  if (!updated) {
+    std::cerr << updated.error().message << '\n';
+    return 5;
+  }
+  auto health = fbrequest::get(schema, *updated, "health");
+  if (!health || !health->stored) return 6;
+  return std::get<int64_t>(health->value) == 100 ? 0 : 7;
+}
