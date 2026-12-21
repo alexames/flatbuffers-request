@@ -50,7 +50,9 @@ struct detail::ValueEncoder {
                         : !flatbuffers::IsScalar(type->element()))
               return false;
             const auto start = b.StartVector();
-            for (const auto& item : value) scalar(b, item);
+            // libc++ may expose a proxy even for a const vector<bool>.
+            for (const auto& item : value)
+              scalar<typename T::value_type>(b, item);
             b.EndVector(start, false, false);
           }
           return true;
