@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
                 << '\n';
       return kRuntimeError;
   }
-  fbb.Finish(applied.root);
+  fbrequest::finishBuffer(fbb, *schema, applied.root);
   const Bytes result(fbb.GetBufferPointer(),
                      fbb.GetBufferPointer() + fbb.GetSize());
 

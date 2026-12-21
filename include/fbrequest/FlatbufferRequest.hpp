@@ -13,6 +13,12 @@ namespace fbrequest {
 // Owned storage for a serialized flatbuffer.
 using ByteBuffer = std::vector<uint8_t>;
 
+// Finish an applied root using the schema's four-byte file identifier, if
+// declared. This also restores the identifier on previously untagged data.
+void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
+                  const reflection::Schema& schema,
+                  flatbuffers::Offset<const flatbuffers::Table*> root);
+
 // Deep-copies the table at `ptr` (interpreted against `schema`'s root type)
 // into `fbb`, finishing the buffer. Returns the offset of the copied root.
 // With `useStringPooling`, identical strings share one copy in the output.
