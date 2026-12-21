@@ -64,10 +64,17 @@ class PatchBuilder {
                         std::string_view scope = {});
   PatchBuilder& put(std::string_view path, const Value& value);
   PatchBuilder& remove(std::string_view path);
+  // Copy an existing root-relative operation under this scope. Its path must
+  // begin with the scope. Match raw requests to the same schema before use.
+  PatchBuilder& append(RequestView request);
+  // Snapshot another builder as one nested operation using the same schema.
+  PatchBuilder& append(const PatchBuilder& child);
   [[nodiscard]] std::expected<Request, Error> finish() const;
 
  private:
   PatchBuilder& add(std::string_view path, const Value* value);
+  PatchBuilder& appendRoot(wire::OperationUnion update);
+  PatchBuilder& fail(Error error);
   const reflection::Schema* schema_;
   std::string scope_;
   std::vector<uint32_t> prefix_;

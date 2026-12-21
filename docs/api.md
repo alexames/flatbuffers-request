@@ -109,6 +109,43 @@ integral code unit value. This keeps byte-sized integers usable on
 platforms where they alias character types. Use `"a"` for a string and
 `'a'` for a numeric code unit.
 
+## Compose a patch
+
+Use `PatchBuilder::append` to combine existing operations without joining
+request strings. The builder takes an immediate copy. It preserves an
+appended patch as one child, including its nested order and scope.
+
+```cpp
+auto replacement = fbrequest::parse(schema, "put item {n:1}");
+auto numbers = fbrequest::parse(schema, "put item.nums [2,3]");
+if (replacement && numbers) {
+  fbrequest::PatchBuilder child(schema, "item");
+  child.append(numbers->view()).put("nums[1]", 5);
+  fbrequest::PatchBuilder root(schema);
+  auto request = root.append(replacement->view()).append(child).finish();
+  // Check request before applying it. It owns all operation bytes.
+}
+```
+
+Typed `put` and `remove` paths are relative to the builder. Appended
+requests and builders already have root-relative paths. Their outer
+path must start with the destination scope. That prefix is removed once.
+A delete must target a descendant. To delete the scope itself, use its
+parent. Append a root patch to a root builder.
+
+Two builders must reference the same live schema instance. Wire requests
+carry no schema identity. Use `readBound` first when loading versioned
+data. Append checks operation shape and path permissions. Payload and
+source compatibility are checked at application. An invalid child poisons
+the builder and `finish()` returns the first construction error with the
+child index. On application failure the original buffer stays unchanged.
+
+For table and list replacements, append a parsed request so the schema
+determines the payload representation. Typed values remain scalars and
+strings. For an enum, pass its numeric value, for example
+`static_cast<int>(Status::Ready)` for an int-backed enum. Strings remain
+literal strings, so a name never silently selects an enum ordinal.
+
 ## Lifetime and validation
 
 Verify an external reflection schema with reflection::VerifySchemaBuffer

@@ -1,10 +1,11 @@
 #include "fbrequest/Builder.hpp"
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
+#include "ApplyInternal.hpp"
 #include "PayloadValue.hpp"
-#include "RequestApply.hpp"
 
 namespace fbrequest {
 struct detail::ValueEncoder {
@@ -89,6 +90,27 @@ std::expected<Request, Error> single(std::expected<Update, Error> update,
   flatbuffers::FlatBufferBuilder b;
   return finishRequest(b, update->type, update->Pack(b));
 }
+// The generated object packer omits empty vectors. The request contract
+// distinguishes a missing path/update list from a present empty one.
+flatbuffers::Offset<wire::Patch> packPatch(flatbuffers::FlatBufferBuilder& b,
+                                           const std::vector<uint32_t>& prefix,
+                                           const std::vector<Update>& updates) {
+  std::vector<Operation> types;
+  std::vector<flatbuffers::Offset<void>> operations;
+  for (const auto& update : updates) {
+    types.push_back(update.type);
+    if (const auto* patch = update.AsPatch())
+      operations.push_back(
+          packPatch(b, patch->offsets, patch->updates).Union());
+    else if (const auto* put = update.AsPut())
+      operations.push_back(
+          wire::CreatePutDirect(b, &put->offsets, &put->payload).Union());
+    else
+      operations.push_back(update.Pack(b));
+  }
+  return wire::CreatePatch(b, b.CreateVector(prefix), b.CreateVector(types),
+                           b.CreateVector(operations));
+}
 }  // namespace
 std::expected<Request, Error> put(const reflection::Schema& schema,
                                   std::string_view path, const Value& value) {
@@ -130,11 +152,10 @@ PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value) {
   full.append(path);
   auto op = makeUpdate(*schema_, full, value, prefix_.size());
   if (!op) {
-    error_ = std::move(op.error());
-    error_->path = path;
-    error_->operations.push_back(updates_.size());
-  } else
-    updates_.push_back(std::move(*op));
+    op.error().path = path;
+    return fail(std::move(op.error()));
+  }
+  updates_.push_back(std::move(*op));
   return *this;
 }
 PatchBuilder& PatchBuilder::put(std::string_view path, const Value& value) {
@@ -143,18 +164,57 @@ PatchBuilder& PatchBuilder::put(std::string_view path, const Value& value) {
 PatchBuilder& PatchBuilder::remove(std::string_view path) {
   return add(path, nullptr);
 }
+PatchBuilder& PatchBuilder::fail(Error error) {
+  error.operations.insert(error.operations.begin(), updates_.size());
+  error_ = std::move(error);
+  return *this;
+}
+
+PatchBuilder& PatchBuilder::appendRoot(Update update) {
+  auto& path = update.AsPatch() ? update.AsPatch()->offsets
+               : update.AsPut() ? update.AsPut()->offsets
+                                : update.AsDelete()->offsets;
+  if (path.size() < prefix_.size()
+      || !std::equal(prefix_.begin(), prefix_.end(), path.begin())
+      || (update.AsDelete() && path.size() == prefix_.size())) {
+    return fail({ErrorCode::InvalidPath,
+                 "operation must target the patch scope or a descendant"});
+  }
+  path.erase(path.begin(), path.begin() + prefix_.size());
+  updates_.push_back(std::move(update));
+  return *this;
+}
+
+PatchBuilder& PatchBuilder::append(RequestView request) {
+  if (error_) return *this;
+  const auto& wireRequest = request.serialized();
+  std::optional<Error> error;
+  if (!detail::wellFormed(schema_, schema_->root_table(), request.operation(),
+                          wireRequest.operation(), &error)) {
+    if (error) return fail(std::move(*error));
+    return fail(
+        {ErrorCode::InvalidRequest, "invalid operation in appended request"});
+  }
+  wire::RequestT child;
+  wireRequest.UnPackTo(&child);
+  return appendRoot(std::move(child.operation));
+}
+
+PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
+  if (error_) return *this;
+  if (schema_ != child.schema_)
+    return fail(
+        {ErrorCode::SchemaMismatch, "nested builder uses a different schema"});
+  if (child.error_) return fail(*child.error_);
+  auto request = child.finish();
+  if (!request) return fail(std::move(request.error()));
+  return append(request->view());
+}
+
 std::expected<Request, Error> PatchBuilder::finish() const {
   if (error_) return std::unexpected(*error_);
   flatbuffers::FlatBufferBuilder b;
-  std::vector<Operation> types;
-  std::vector<flatbuffers::Offset<void>> operations;
-  for (const auto& update : updates_) {
-    types.push_back(update.type);
-    operations.push_back(update.Pack(b));
-  }
-  auto patch = fbrequest::wire::CreatePatch(b, b.CreateVector(prefix_),
-                                            b.CreateVector(types),
-                                            b.CreateVector(operations));
+  const auto patch = packPatch(b, prefix_, updates_);
   return finishRequest(b, Operation::Patch, patch.Union());
 }
 }  // namespace fbrequest
