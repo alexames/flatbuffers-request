@@ -282,6 +282,23 @@ its sender or prove compatibility. Use a trusted registry, reject unknown
 IDs and check the result of the edit. Schema-specific path and payload
 validation still happens during application.
 
+To keep a verified request after releasing its envelope, use the explicit
+constructor from a view. It copies the verified wire bytes once.
+Only the embedded request is retained. Keep the ID separately if you need
+it for routing or persistence.
+
+```cpp
+auto replay = fbrequest::readBound(bytes, "matcher/1");
+if (replay) {
+  fbrequest::Request retained(*replay);
+  bytes.clear();
+  auto edited = fbrequest::edit(schema, input, retained.view());
+}
+```
+
+Use `Request::fromBytes` for unchecked bytes. See also the
+[CLI file modes](cli.md#request-files).
+
 ### Keep the owners alive
 
 `get` can return a string view into the source. `split` and `tokenize`

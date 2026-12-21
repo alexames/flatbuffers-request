@@ -57,6 +57,8 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   EXPECT_EQ(readBound(*envelope, "").error().code, ErrorCode::InvalidArgument);
   auto replay = readBound(*envelope, "example/1");
   ASSERT_TRUE(replay);
+  Request retained(*replay);
+  EXPECT_NE(retained.bytes().data(), replay->bytes().data());
   auto inspected = BoundRequestView::fromBytes(*envelope);
   ASSERT_TRUE(inspected);
   EXPECT_EQ(inspected->schemaId(), "example/1");
@@ -76,6 +78,9 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   envelope->resize(7);
   EXPECT_FALSE(BoundRequestView::fromBytes(*envelope));
   EXPECT_FALSE(readBound(*envelope, "example/1"));
+  envelope->clear();
+  EXPECT_TRUE(std::ranges::equal(retained.bytes(), request->bytes()));
+  EXPECT_EQ(retained.operation(), Operation::Put);
 }
 
 TEST(Replay, RejectsEmptyStoredIdentityAndMalformedNestedRequests) {
