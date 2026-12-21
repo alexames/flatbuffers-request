@@ -280,7 +280,8 @@ int main(int argc, char** argv) {
   }
 
   // Load and verify the reflection schema.
-  auto schemaBytes = readFile(args["schema"].as<std::string>());
+  const auto schemaPath = args["schema"].as<std::string>();
+  auto schemaBytes = readFile(schemaPath);
   if (!schemaBytes) {
     return kRuntimeError;
   }
@@ -326,7 +327,17 @@ int main(int argc, char** argv) {
   if (inPlace || haveOutput) {
     const auto path = args[inPlace ? "input" : "output"].as<std::string>();
     std::error_code error;
-    if ((textFile || replayId) && std::filesystem::exists(path, error)
+    const bool existing = std::filesystem::exists(path, error);
+    if (existing && std::filesystem::equivalent(schemaPath, path, error)) {
+      std::cerr << "fbrequest: output would overwrite the schema file\n";
+      return kUsageError;
+    }
+    if (error) {
+      std::cerr << "fbrequest: cannot check schema file: " << error.message()
+                << '\n';
+      return kRuntimeError;
+    }
+    if ((textFile || replayId) && existing
         && std::filesystem::equivalent(request, path, error)) {
       std::cerr << "fbrequest: output would overwrite the request file\n";
       return kUsageError;
@@ -337,11 +348,10 @@ int main(int argc, char** argv) {
       return kRuntimeError;
     }
     // equivalent requires two existing paths on some standard libraries.
-    const bool replace =
-        inPlace
-        || (haveInputFile && std::filesystem::exists(path, error)
-            && std::filesystem::equivalent(args["input"].as<std::string>(),
-                                           path, error));
+    const bool replace = inPlace
+                         || (haveInputFile && existing
+                             && std::filesystem::equivalent(
+                                 args["input"].as<std::string>(), path, error));
     if (error) {
       std::cerr << "fbrequest: cannot check output file: " << error.message()
                 << '\n';

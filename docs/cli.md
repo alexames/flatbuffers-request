@@ -57,6 +57,10 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] R
 | `REQUEST` | The request to apply, e.g. `put player.health 100`. **Required.** See [grammar.md](grammar.md). |
 | `INPUT` | The input flatbuffer file. If omitted or `-`, the buffer is read from **stdin**. |
 
+The output must be independent of the schema file. The CLI checks existing
+file identities before writing, including hard links and symlinks. A schema
+alias gives usage status 2 and a failed identity check gives status 1.
+
 ## Request files
 
 ```sh
