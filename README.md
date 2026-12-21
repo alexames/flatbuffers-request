@@ -12,6 +12,19 @@ delete inventory[3]
 
 > Status: **v0.5.0**, extracted from the [Composer](https://github.com/alexames) engine's editor. Tables, vectors, unions, strings, scalars, enums and structs are supported, including fixed-size arrays of scalars inside a struct and vectors of structs, edited by member, by element or whole (see [CHANGELOG.md](CHANGELOG.md)).
 
+## Migrating from 0.5
+
+Generated types now live in fbrequest::wire. The wire encoding of Request
+is unchanged. Rebuild C++ dependents because native type names changed.
+The public Request.hpp and umbrella header provide compatibility names in
+serialized unless FBREQUEST_NO_LEGACY_NAMES is defined. Code that includes
+only the generated header must use fbrequest::wire. Update schema references
+to fbrequest.wire when importing the .fbs directly.
+
+Prefer parse and edit for checked callers and tryApplyRequest for low-level
+results. The original parseFlatbufferRequest, applyRequest and copyTable
+functions remain available. The legacy copy may lose undeclared fields.
+
 ## Install (vcpkg)
 
 `flatbuffers-request` is published through the [`alexames/vcpkg-registry`](https://github.com/alexames/vcpkg-registry). Add it to your registry configuration and manifest:
@@ -92,7 +105,7 @@ void bump_health(const reflection::Schema* schema,
   const auto applied = fbrequest::tryApplyRequest(
       fbb, schema,
       flatbuffers::GetAnyRoot(current.data()),
-      flatbuffers::GetRoot<serialized::Request>(request->data()));
+      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
   if (applied.outcome != fbrequest::ApplyOutcome::Applied) return;
   fbrequest::finishBuffer(fbb, *schema, applied.root);
 

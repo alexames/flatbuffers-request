@@ -14,15 +14,15 @@ bool fits(Operation type, const void* op, const Limits& limits, size_t depth,
   --left;
   switch (type) {
     case Operation::Put: {
-      auto* path = static_cast<const serialized::Put*>(op)->offsets();
+      auto* path = static_cast<const fbrequest::wire::Put*>(op)->offsets();
       return path && path->size() <= pathLeft;
     }
     case Operation::Delete: {
-      auto* path = static_cast<const serialized::Delete*>(op)->offsets();
+      auto* path = static_cast<const fbrequest::wire::Delete*>(op)->offsets();
       return path && path->size() <= pathLeft;
     }
     case Operation::Patch: {
-      auto* patch = static_cast<const serialized::Patch*>(op);
+      auto* patch = static_cast<const fbrequest::wire::Patch*>(op);
       const auto* path = patch->offsets();
       const auto* types = patch->updates_type();
       const auto* updates = patch->updates();

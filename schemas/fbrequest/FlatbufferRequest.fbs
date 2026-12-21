@@ -18,7 +18,7 @@
 // union member values. It is 32 bits wide so that any index a vector's 32-bit
 // length allows is carried whole.
 
-namespace serialized;
+namespace fbrequest.wire;
 
 union Operation {
   Put,

@@ -10,7 +10,7 @@ std::optional<RequestView> RequestView::fromBytes(
              != 0)
     return std::nullopt;
   flatbuffers::Verifier verifier(bytes.data(), bytes.size());
-  if (!serialized::VerifyRequestBuffer(verifier)) return std::nullopt;
+  if (!fbrequest::wire::VerifyRequestBuffer(verifier)) return std::nullopt;
   const RequestView view(bytes);
   if (!view.serialized().operation()) return std::nullopt;
   switch (view.operation()) {
@@ -39,7 +39,7 @@ std::expected<ByteBuffer, Error> bindSchema(RequestView request,
   const auto id = b.CreateString(schemaId.data(), schemaId.size());
   const auto data =
       b.CreateVector(request.bytes().data(), request.bytes().size());
-  b.Finish(serialized::CreateBoundRequest(b, id, data), "FBRQ");
+  b.Finish(fbrequest::wire::CreateBoundRequest(b, id, data), "FBRQ");
   return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
 }
 std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
@@ -51,11 +51,11 @@ std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
     return std::unexpected(
         Error{ErrorCode::InvalidRequest, "invalid replay envelope"});
   flatbuffers::Verifier verifier(bytes.data(), bytes.size());
-  if (!verifier.VerifyBuffer<serialized::BoundRequest>("FBRQ"))
+  if (!verifier.VerifyBuffer<fbrequest::wire::BoundRequest>("FBRQ"))
     return std::unexpected(
         Error{ErrorCode::InvalidRequest, "invalid replay envelope"});
   const auto* root =
-      flatbuffers::GetRoot<serialized::BoundRequest>(bytes.data());
+      flatbuffers::GetRoot<fbrequest::wire::BoundRequest>(bytes.data());
   if (expectedSchemaId.empty()
       || root->schema_id()->string_view() != expectedSchemaId)
     return std::unexpected(

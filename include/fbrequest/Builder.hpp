@@ -52,7 +52,7 @@ class PatchBuilder {
   const reflection::Schema* schema_;
   std::string scope_;
   std::vector<uint32_t> prefix_;
-  std::vector<serialized::OperationUnion> updates_;
+  std::vector<fbrequest::wire::OperationUnion> updates_;
   std::optional<Error> error_;
 };
 }  // namespace fbrequest

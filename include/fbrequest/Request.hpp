@@ -10,9 +10,17 @@
 #include "fbrequest/Error.hpp"
 #include "fbrequest/FlatbufferRequest_generated.h"
 
+// Source compatibility for consumers of the original umbrella header.
+// New applications may opt out when they have their own serialized types.
+#ifndef FBREQUEST_NO_LEGACY_NAMES
+namespace serialized {
+using namespace ::fbrequest::wire;
+}
+#endif
+
 namespace fbrequest {
 using ByteBuffer = std::vector<uint8_t>;
-using Operation = serialized::Operation;
+using Operation = fbrequest::wire::Operation;
 
 // A verified wire envelope. Keep the original storage alive and unchanged.
 // Payload types and path validity depend on the schema and are checked on
@@ -23,8 +31,8 @@ class RequestView {
       std::span<const uint8_t> bytes);
   static std::optional<RequestView> fromBytes(ByteBuffer&&) = delete;
   [[nodiscard]] std::span<const uint8_t> bytes() const { return bytes_; }
-  [[nodiscard]] const serialized::Request& serialized() const {
-    return *serialized::GetRequest(bytes_.data());
+  [[nodiscard]] const fbrequest::wire::Request& serialized() const {
+    return *fbrequest::wire::GetRequest(bytes_.data());
   }
   [[nodiscard]] Operation operation() const {
     return serialized().operation_type();
@@ -45,10 +53,10 @@ class Request {
   RequestView view() const&& = delete;
   [[nodiscard]] std::span<const uint8_t> bytes() const& { return bytes_; }
   std::span<const uint8_t> bytes() const&& = delete;
-  [[nodiscard]] const serialized::Request& serialized() const& {
+  [[nodiscard]] const fbrequest::wire::Request& serialized() const& {
     return view().serialized();
   }
-  const serialized::Request& serialized() const&& = delete;
+  const fbrequest::wire::Request& serialized() const&& = delete;
   [[nodiscard]] Operation operation() const { return view().operation(); }
 
  private:
