@@ -43,7 +43,7 @@ static ScalarSlot storedScalar(const reflection::Schema* schema,
   const auto* object = schema->root_table();
   while (table && !path.empty()) {
     const auto* field = fieldAtOffset(object, path.front());
-    if (!field || isDiscriminator(field) || field->offset64()) return {};
+    if (!field || layout::isDiscriminant(field) || field->offset64()) return {};
     const auto* type = field->type();
     const auto kind = type->base_type();
     path = path.subspan(1);
@@ -120,7 +120,7 @@ static bool directFinalPath(const reflection::Object* root,
                           || !IsScalar(type->element())))
     return false;
   for (const auto* candidate : *root->fields())
-    if (isDiscriminator(candidate)) return false;
+    if (layout::isDiscriminant(candidate)) return false;
   return true;
 }
 
@@ -303,7 +303,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
     if (path.size() != 1) return std::nullopt;
     const auto* field = fieldAtOffset(root, path.front());
     if (!field || !flatbuffers::IsScalar(field->type()->base_type())
-        || isDiscriminator(field))
+        || layout::isDiscriminant(field))
       return std::nullopt;
     if (std::any_of(writes.begin(), writes.end(),
                     [field](const Write& w) { return w.field == field; }))

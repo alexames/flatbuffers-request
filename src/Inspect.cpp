@@ -51,12 +51,7 @@ ReadResult walk(const Path& path, const uint8_t* address) {
   const auto* object = schema->root_table();
   auto steps = path.offsets();
   while (!steps.empty()) {
-    const reflection::Field* field = nullptr;
-    for (auto* candidate : *object->fields())
-      if (candidate->offset() == steps.front()) {
-        field = candidate;
-        break;
-      }
+    const auto* field = fieldAtOffset(object, steps.front());
     if (!field) return {};
     steps = steps.subspan(1);
     const auto* type = field->type();

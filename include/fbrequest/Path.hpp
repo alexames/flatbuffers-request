@@ -26,12 +26,7 @@ class Path {
   // A selector at the endpoint (u.A or us[0].A). type() continues to
   // describe the declared union. The descriptor borrows the schema.
   [[nodiscard]] const reflection::EnumVal* selectedMember() const {
-    if (type() != reflection::Union || !object_ || offsets_.empty())
-      return nullptr;
-    return schema_->enums()
-        ->Get(field_->type()->index())
-        ->values()
-        ->LookupByKey(offsets_.back());
+    return selected_;
   }
   [[nodiscard]] std::string_view text() const& { return text_; }
   std::string_view text() const&& = delete;
@@ -54,6 +49,7 @@ class Path {
   const reflection::Schema* schema_{};
   const reflection::Field* field_{};
   const reflection::Object* object_{};
+  const reflection::EnumVal* selected_{};
   bool element_{};
   bool insideStruct_{};
   std::string text_;

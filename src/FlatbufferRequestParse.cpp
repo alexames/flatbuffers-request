@@ -5,6 +5,7 @@
 
 #include "PayloadValue.hpp"
 #include "RequestApply.hpp"
+#include "SchemaPath.hpp"
 #include "StringScan.hpp"
 #include "TableJson.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -23,11 +24,7 @@ using fbrequest::wire::Put;
 using flatbuffers::FlatBufferBuilder;
 using flatbuffers::Offset;
 using flatbuffers::Parser;
-using flatbuffers::String;
-using flatbuffers::Table;
-using flatbuffers::uoffset_t;
 using flatbuffers::Vector;
-using flatbuffers::VectorOfAny;
 
 namespace {
 
@@ -54,195 +51,21 @@ std::optional<Offset<void>> parseFlatbufferOperation(
 std::optional<Operation> parseFlatbufferOperationEnum(
     std::string_view* requestString);
 
-const reflection::Enum* getUnionEnum(const reflection::Schema* schema,
-                                     const reflection::Field* unionField) {
-  return schema->enums()->Get(unionField->type()->index());
-}
-
-// Resolves the `.Member` after a union field or a union-vector element,
-// pushing the member's value. A path that names no member resolves to the
-// union whole, which only a delete takes: it clears the union, or removes the
-// element. Nothing says which member a written payload is.
-bool parseFlatbufferOffsetPath_ParseUnionName(
-    const reflection::Schema* schema, const reflection::Field* field,
-    std::string_view* path, std::vector<uint32_t>* outOffsets,
-    const reflection::Object** outObject) {
-  if (not advanceOver(*path, ".")) {
-    *outObject = nullptr;
-    return true;
-  }
-  const std::string_view unionName =
-      path->substr(0, findAnyOf(*path, ".[ \t\r\n{;}"));
-  if (unionName.empty()) {
-    return false;
-  }
-  path->remove_prefix(unionName.size());
-
-  const auto* unionEnum = getUnionEnum(schema, field);
-  auto unionValue =
-      std::ranges::find_if(*unionEnum->values(), [&unionName](auto enumValue) {
-        return enumValue->name()->string_view() == unionName;
-      });
-  if (unionValue == unionEnum->values()->end()) {
-    return false;
-  }
-  // NONE is a member of every union and holds no table: there is no object
-  // for the path to continue into or for a payload to be parsed against. A
-  // struct member is refused too: the apply reads every member as a table.
-  const auto* memberType = unionValue->union_type();
-  if (memberType == nullptr or memberType->base_type() != reflection::Obj) {
-    return false;
-  }
-  const auto* memberDef = schema->objects()->Get(memberType->index());
-  if (memberDef->is_struct()) {
-    return false;
-  }
-  outOffsets->push_back(static_cast<uint32_t>(unionValue->value()));
-  *outObject = memberDef;
-  return true;
-}
-
-// Whether `field` is a union's discriminator, or a vector of unions' vector of
-// them. The apply writes either only from the union beside it, so a request
-// naming one would be reported applied with nothing written. A union is
-// switched by `put <union>.<member> ...` and cleared by `delete <union>`.
-bool isUnionDiscriminator(const reflection::Field* field) {
-  const auto* type = field->type();
-  return type->base_type() == reflection::UType
-         or (type->base_type() == reflection::Vector
-             and type->element() == reflection::UType);
-}
-
-// Resolve names independently of edit permissions. Inspection has no
-// operation and may address elements that a put could never create.
-std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
-    FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    std::string_view* path, const reflection::Type** outType,
-    const reflection::Object** outObject, bool* outElementInVector,
-    const reflection::Object* startObject, Operation operation,
-    ParseContext* context, bool* outInsideStruct = nullptr,
-    const reflection::Field** lastField = nullptr) {
-  *outType = nullptr;
-  // Paths inside a patch's nested operations are relative to the patched
-  // subobject rather than the root table.
-  *outObject = (startObject != nullptr) ? startObject : schema->root_table();
-  *outElementInVector = false;
-
-  skipWhitespace(*path);
-  if (path->empty()) {
+std::optional<fbrequest::detail::SchemaPath> parseEditPath(
+    const reflection::Schema& schema, const reflection::Object* start,
+    std::string_view& text, Operation operation, ParseContext& context) {
+  skipWhitespace(text);
+  const auto* scope = start ? start : schema.root_table();
+  auto path = fbrequest::detail::resolveSteps(schema, *scope, text);
+  if (!path) return std::nullopt;
+  auto target =
+      fbrequest::detail::validatePath(&schema, scope, operation, path->offsets);
+  if (!target) {
+    context.error.code = target.error().code;
+    context.error.message = target.error().message;
     return std::nullopt;
   }
-
-  auto offsets = std::vector<uint32_t>{};
-  do {
-    *outElementInVector = false;
-    if (*outObject == nullptr) {
-      return std::nullopt;
-    }
-    if ((*outObject)->is_struct() and outInsideStruct != nullptr) {
-      *outInsideStruct = true;
-    }
-
-    const auto fieldName = path->substr(0, findAnyOf(*path, ".[ \t\r\n{;}"));
-    path->remove_prefix(fieldName.size());
-    auto field =
-        std::ranges::find_if(*(*outObject)->fields(), [&fieldName](auto field) {
-          return field->name() and field->name()->string_view() == fieldName;
-        });
-
-    if (field == (*outObject)->fields()->end()) {
-      return std::nullopt;
-    }
-
-    if (isUnionDiscriminator(*field)) {
-      return std::nullopt;
-    }
-    if (lastField) *lastField = *field;
-    offsets.push_back(field->offset());
-
-    auto type = *outType = field->type();
-    switch (type->base_type()) {
-      case reflection::Array:
-      case reflection::Vector64:
-      case reflection::Vector: {
-        if (advanceOver(*path, "[")) {
-          // Getting a path to a specific element in the vector. A bracket
-          // that does not hold a whole index is refused rather than read as
-          // the vector itself.
-          const auto arrayIndex = advanceOverIndex(*path);
-          if (not arrayIndex or not advanceOver(*path, "]")) {
-            return std::nullopt;
-          }
-          const auto elementBaseType = type->element();
-          const auto* elementDef = (elementBaseType == reflection::Obj)
-                                       ? schema->objects()->Get(type->index())
-                                       : nullptr;
-          const auto isArray = type->base_type() == reflection::Array;
-          if (isArray && *arrayIndex >= type->fixed_length())
-            return std::nullopt;
-          *outElementInVector = true;
-          offsets.push_back(*arrayIndex);
-          if (elementDef != nullptr) {
-            *outObject = elementDef;
-          } else if (elementBaseType == reflection::Union) {
-            if (not parseFlatbufferOffsetPath_ParseUnionName(
-                    schema, *field, path, &offsets, outObject)) {
-              return std::nullopt;
-            }
-          } else {
-            *outObject = nullptr;
-          }
-        } else {
-          // Getting a path to the vector itself. Only a vector of tables or
-          // structs names an object. `index` is set for a vector of enums and
-          // for a vector of unions too, where it names the ENUM, so reading it
-          // as an object index answers an unrelated object or runs off the
-          // end of the vector.
-          const auto* elementDef = (type->element() == reflection::Obj)
-                                       ? schema->objects()->Get(type->index())
-                                       : nullptr;
-          if (path->starts_with(".")) {
-            // The element type is what a whole-vector payload is parsed as,
-            // not an object the path steps into: the next step would be read
-            // as an element index.
-            return std::nullopt;
-          }
-          *outObject = elementDef;
-        }
-        break;
-      }
-      case reflection::Obj: {
-        *outObject = schema->objects()->Get(type->index());
-        break;
-      }
-      case reflection::Union: {
-        if (not parseFlatbufferOffsetPath_ParseUnionName(schema, *field, path,
-                                                         &offsets, outObject)) {
-          return std::nullopt;
-        }
-        break;
-      }
-      default: {
-        *outObject = nullptr;
-      }
-    }
-  } while (not path->empty() and advanceOver(*path, "."));
-  if (path->starts_with("[")) {
-    // An index into something that is not a vector or an array, or a second
-    // one into an element: left here, it would be parsed as the payload.
-    return std::nullopt;
-  }
-  if (context) {
-    auto target = fbrequest::detail::validatePath(
-        schema, startObject ? startObject : schema->root_table(), operation,
-        offsets);
-    if (!target) {
-      context->error.code = target.error().code;
-      context->error.message = target.error().message;
-      return std::nullopt;
-    }
-  }
-  return fbb.CreateVector(offsets);
+  return path;
 }
 
 std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
@@ -322,16 +145,14 @@ std::optional<Offset<Put>> parseFlatbufferPut(
     FlatBufferBuilder& fbb, std::string_view* requestString,
     const reflection::Schema* schema, const reflection::Object* startObject,
     ParseContext& context) {
-  const reflection::Type* type = nullptr;
-  const reflection::Object* typeObject = nullptr;
-  bool elementInVector = false;
-  auto offsets = parseFlatbufferOffsetPath(
-      fbb, schema, requestString, &type, &typeObject, &elementInVector,
-      startObject, Operation::Put, &context);
-  if (not offsets || requestString->empty()
-      || requestString->find_first_of(" \t\r\n") != 0) {
+  auto path = parseEditPath(*schema, startObject, *requestString,
+                            Operation::Put, context);
+  if (!path || requestString->find_first_of(" \t\r\n") != 0)
     return std::nullopt;
-  }
+  auto offsets = fbb.CreateVector(path->offsets);
+  const auto* type = path->field->type();
+  const auto* typeObject = path->object;
+  const bool elementInVector = path->element;
   skipWhitespace(*requestString);
   context.at(*requestString, fbrequest::ErrorCode::InvalidValue,
              "value does not match the field type or range");
@@ -351,14 +172,14 @@ std::optional<Offset<Put>> parseFlatbufferPut(
     // NOLINTNEXTLINE(bugprone-branch-clone)
     if (type->base_type() == reflection::Vector and not elementInVector) {
       return parseFlatbufferPut_ParseVector(fbb, requestString, schema,
-                                            typeObject, *offsets);
+                                            typeObject, offsets);
     }
     return parseFlatbufferPut_ParseTable(fbb, requestString, schema, typeObject,
-                                         *offsets);
+                                         offsets);
   }
   // An element's payload is one of the element type; anything else is a
   // payload of the field's own type, including a whole vector or array.
-  return parseFlatbufferPut_ParsePrimitive(fbb, requestString, schema, *offsets,
+  return parseFlatbufferPut_ParsePrimitive(fbb, requestString, schema, offsets,
                                            type, elementInVector);
 }
 
@@ -374,17 +195,16 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
 
   skipWhitespace(*requestString);
 
-  std::optional<Offset<Vector<uint32_t>>> offsets;
+  Offset<Vector<uint32_t>> offsets;
   const reflection::Object* targetObject = baseObject;
   if (requestString->starts_with("{")) {
     offsets = fbb.CreateVector(std::vector<uint32_t>{});
   } else {
-    const reflection::Type* type = nullptr;
-    bool elementInVector = false;
-    offsets = parseFlatbufferOffsetPath(fbb, schema, requestString, &type,
-                                        &targetObject, &elementInVector,
-                                        baseObject, Operation::Patch, &context);
-    if (!offsets) return std::nullopt;
+    auto path = parseEditPath(*schema, baseObject, *requestString,
+                              Operation::Patch, context);
+    if (!path) return std::nullopt;
+    targetObject = path->object;
+    offsets = fbb.CreateVector(path->offsets);
   }
 
   skipWhitespace(*requestString);
@@ -427,7 +247,7 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
     return std::nullopt;
   }
 
-  return CreatePatch(fbb, *offsets, fbb.CreateVector(types),
+  return CreatePatch(fbb, offsets, fbb.CreateVector(types),
                      fbb.CreateVector(values));
 }
 
@@ -435,14 +255,10 @@ std::optional<Offset<Delete>> parseFlatbufferDelete(
     FlatBufferBuilder& fbb, std::string_view* requestString,
     const reflection::Schema* schema, const reflection::Object* startObject,
     ParseContext& context) {
-  const reflection::Type* type = nullptr;
-  const reflection::Object* object = nullptr;
-  bool elementInVector = false;
-  auto offsets = parseFlatbufferOffsetPath(
-      fbb, schema, requestString, &type, &object, &elementInVector, startObject,
-      Operation::Delete, &context);
-  if (!offsets) return std::nullopt;
-  return CreateDelete(fbb, *offsets);
+  auto path = parseEditPath(*schema, startObject, *requestString,
+                            Operation::Delete, context);
+  if (!path) return std::nullopt;
+  return CreateDelete(fbb, fbb.CreateVector(path->offsets));
 }
 
 std::optional<Offset<void>> parseFlatbufferOperation(
@@ -596,32 +412,4 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   if (auto check = checkRequestLimits(schema, result->view(), limits); !check)
     return std::unexpected(std::move(check.error()));
   return std::move(*result);
-}
-
-std::optional<fbrequest::Path> fbrequest::resolvePath(
-    const reflection::Schema& schema, std::string_view text) {
-  if (!schema.root_table() || schema.root_table()->is_struct() || text.empty()
-      || text.find_first_of(" \t\r\n") != std::string_view::npos)
-    return std::nullopt;
-  Path result;
-  result.schema_ = &schema;
-  result.text_ = text;
-  const reflection::Type* type = nullptr;
-  FlatBufferBuilder builder;
-  auto path = parseFlatbufferOffsetPath(
-      builder, &schema, &text, &type, &result.object_, &result.element_,
-      nullptr, Operation::NONE, nullptr, &result.insideStruct_, &result.field_);
-  if (!path || !text.empty()) return std::nullopt;
-  const auto* vector = flatbuffers::GetTemporaryPointer(builder, *path);
-  result.offsets_.assign(vector->begin(), vector->end());
-  return result;
-}
-
-std::optional<fbrequest::Path> fbrequest::Path::append(
-    std::string_view relative) const {
-  if (relative.empty()) return std::nullopt;
-  auto combined = text_;
-  if (!relative.starts_with("[")) combined += '.';
-  combined.append(relative);
-  return resolvePath(*schema_, combined);
 }

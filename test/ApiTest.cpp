@@ -1289,6 +1289,54 @@ TEST(Inspection, ReusesVerifiedOutputAcrossIndependentBuilders) {
             ErrorCode::InvalidPath);
 }
 
+TEST(Inspection, ReadsStringAndStructSelectorsWithoutEnablingWrites) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    struct Point { coords:[int:2]; }
+    union Choice { P:Point, Text:string }
+    table Root { u:Choice; us:[Choice]; }
+    root_type Root;
+  )")) << parser.error_;
+  ASSERT_TRUE(parser.Parse(R"({u_type:"Text",u:"hello",
+    us_type:["P","Text"],us:[{coords:[3,7]},"world"]})"))
+      << parser.error_;
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto doc = DocumentView::fromBytes(schema, input);
+  ASSERT_TRUE(doc);
+  auto text = resolvePath(schema, "u.Text");
+  ASSERT_TRUE(text && text->selectedMember());
+  EXPECT_EQ(text->selectedMember()->name()->str(), "Text");
+  EXPECT_EQ(text->object(), nullptr);
+  auto greeting = doc->get(*text);
+  ASSERT_TRUE(greeting && greeting->stored);
+  EXPECT_EQ(std::get<std::string_view>(greeting->value), "hello");
+  auto items = resolvePath(schema, "us");
+  ASSERT_TRUE(items);
+  auto point = items->append("[0].P");
+  ASSERT_TRUE(point && point->selectedMember());
+  auto coordinate = point->append("coords[1]");
+  ASSERT_TRUE(coordinate && coordinate->insideStruct());
+  auto read = doc->get(*coordinate);
+  ASSERT_TRUE(read && read->stored);
+  EXPECT_EQ(std::get<int64_t>(read->value), 7);
+  auto mismatch = doc->get("us[1].P");
+  ASSERT_TRUE(mismatch && !mismatch->stored && mismatch->activeMember);
+  EXPECT_EQ(mismatch->activeMember->name()->str(), "Text");
+  EXPECT_FALSE(point->append("coords[2]"));
+  EXPECT_FALSE(text->append("x"));
+  EXPECT_FALSE(put(*coordinate, 1));
+  EXPECT_FALSE(remove(*text));
+  EXPECT_FALSE(parse(schema, "put us[0].P.coords[1] 9"));
+  EXPECT_FALSE(parse(schema, "delete u.Text"));
+}
+
 TEST(Inspection, DistinguishesSelectedAndActiveUnionAliases) {
   flatbuffers::IDLOptions options;
   options.lang_to_generate = flatbuffers::IDLOptions::kCpp;

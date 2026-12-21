@@ -51,6 +51,18 @@ inline const reflection::Field* discriminatedField(
       std::string(name.substr(0, name.size() - suffix.size())).c_str());
 }
 
+// The field of `objectDef` at vtable offset (or, in a struct, byte offset)
+// `offset`, or null where it declares none.
+inline const reflection::Field* fieldAtOffset(
+    const reflection::Object* objectDef, uint32_t offset) {
+  for (const auto* fieldDef : *objectDef->fields()) {
+    if (fieldDef->offset() == offset) {
+      return fieldDef;
+    }
+  }
+  return nullptr;
+}
+
 inline bool isDiscriminant(const reflection::Field* fieldDef) {
   const auto* type = fieldDef->type();
   return type->base_type() == reflection::UType
