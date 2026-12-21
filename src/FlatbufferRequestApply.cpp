@@ -1,6 +1,13 @@
+#include <bit>
 #include <utility>
 
 #include "ApplyInternal.hpp"
+
+// Paths borrow wire offsets as native integers. Scalar edits also copy
+// native bytes into inline fields, struct images and vector storage.
+static_assert(std::endian::native == std::endian::little,
+              "FlatbuffersRequest requires a little-endian target");
+
 using namespace fbrequest::detail;
 void fbrequest::finishBuffer(FlatBufferBuilder& builder,
                              const reflection::Schema& schema,

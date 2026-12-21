@@ -152,7 +152,11 @@ It takes the binary reflection schema (`.bfbs`) as `--schema`. See
 
 ## Building from source
 
-Requires a C++23 compiler, CMake ≥ 3.21, Python 3 for Targets 0.15 input checks, and vcpkg (for the `flatbuffers` and `targets` dependencies).
+Requires a little-endian target, a C++23 compiler, CMake ≥ 3.21, Python 3
+for Targets 0.15 input checks, and vcpkg (for the `flatbuffers` and
+`targets` dependencies). The library reads request paths as native
+32-bit offsets and writes scalar images in native byte order. Builds for
+other byte orders fail at compile time.
 
 ```bash
 cmake --preset default            # Ninja + vcpkg toolchain
