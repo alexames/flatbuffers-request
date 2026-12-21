@@ -258,11 +258,11 @@ bool takeString(std::string_view& text, std::string& out) {
   return false;
 }
 
-// The double `numeral` spells, or nullopt where it spells none, or a finite
-// value a double does not hold. A value too small for one reads as the
-// nearest it holds, 0 or a subnormal, as strtod rounds it.
-std::optional<double> readDouble(std::string_view numeral) {
-  auto number = 0.0;
+// Parse at the target width. Going through a double can move a decimal
+// onto the wrong side of a float midpoint.
+template <class T>
+std::optional<T> readFinite(std::string_view numeral) {
+  T number{};
   // StringToNumber is locale-independent, which strtod alone is not, and
   // builds where a floating std::from_chars does not.
   if (not flatbuffers::StringToNumber(std::string{numeral}.c_str(), &number)
@@ -282,12 +282,25 @@ size_t digitsAt(std::string_view text, size_t from, bool hex) {
   return end - from;
 }
 
-// Reads the number at the front of `text`: an integer as the narrowest of a
-// signed or unsigned 64-bit one that holds it, and anything else -- one with
-// a fraction or an exponent, or a decimal integer past both 64-bit ranges --
-// as a double. A numeral no double holds is refused, as is one that runs on
-// into a name or a second point.
-bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
+// A direct payload can contain nested struct maps and scalar arrays.
+// Table JSON defers field selection until all union tags are available.
+struct Destination {
+  const reflection::Schema* schema = nullptr;
+  const reflection::Type* type = nullptr;
+  bool element = false;
+  reflection::BaseType kind() const {
+    if (!type) return reflection::None;
+    return element ? type->element() : type->base_type();
+  }
+  Destination member(const std::string& key) const {
+    if (kind() != reflection::Obj) return {};
+    const auto* object = fbrequest::layout::objectOf(schema, type);
+    const auto* field = object->fields()->LookupByKey(key.c_str());
+    return field ? Destination{schema, field->type()} : Destination{};
+  }
+};
+bool takeNumber(std::string_view& text, flexbuffers::Builder& builder,
+                reflection::BaseType kind, bool tableJson) {
   auto rest = text;
   const auto negative = rest.starts_with("-");
   if (negative or rest.starts_with("+")) {
@@ -340,6 +353,18 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
     return false;
   }
   const auto numeral = rest.substr(0, length);
+  if (kind == reflection::Float || kind == reflection::Double) {
+    if (hex) return false;
+    std::optional<double> value;
+    if (kind == reflection::Float)
+      value = readFinite<float>(numeral);
+    else
+      value = readFinite<double>(numeral);
+    if (!value) return false;
+    builder.Double(negative ? -*value : *value);
+    text = rest.substr(length);
+    return true;
+  }
 
   auto magnitude = uint64_t{0};
   const auto* digits = numeral.data() + prefix;
@@ -365,7 +390,15 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
     if (hex) {
       return false;
     }
-    const auto number = readDouble(numeral);
+    // Keep the original decimal in the private validation tokens. The
+    // table field's width determines whether a finite value overflows.
+    if (tableJson) {
+      builder.Blob(reinterpret_cast<const uint8_t*>(numeral.data()),
+                   numeral.size());
+      text = rest.substr(length);
+      return true;
+    }
+    const auto number = readFinite<double>(numeral);
     if (not number) {
       return false;
     }
@@ -377,7 +410,7 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
 }
 
 bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
-               bool tableJson = false) {
+               bool tableJson = false, Destination target = {}) {
   skipWhitespace(text);
   if (text.empty() or depth > kMaxPayloadDepth) {
     return false;
@@ -402,7 +435,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
       }
       text.remove_prefix(1);
       builder.Key(key);
-      return takeValue(text, builder, depth + 1, tableJson);
+      return takeValue(text, builder, depth + 1, tableJson, target.member(key));
     });
     if (not read) {
       return false;
@@ -414,7 +447,8 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     text.remove_prefix(1);
     const auto start = builder.StartVector();
     if (not takeItems(text, ']', [&] {
-          return takeValue(text, builder, depth + 1, tableJson);
+          return takeValue(text, builder, depth + 1, tableJson,
+                           {target.schema, target.type, true});
         })) {
       return false;
     }
@@ -430,7 +464,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     return true;
   }
   if (isDigit(c) or c == '-' or c == '+' or c == '.') {
-    return takeNumber(text, builder);
+    return takeNumber(text, builder, target.kind(), tableJson);
   }
   auto rest = text;
   const auto name = takeIdentifier(rest);
@@ -450,7 +484,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     text = rest;
     return true;
   }
-  return takeNumber(text, builder);
+  return takeNumber(text, builder, target.kind(), tableJson);
 }
 
 // A flexbuffer list. `IsVector` is true of a map too, and a typed vector
@@ -714,6 +748,14 @@ struct TableTokens {
       }
       case reflection::Float:
       case reflection::Double:
+        if (token.IsBlob()) {
+          const auto digits = token.AsBlob();
+          const std::string_view text(
+              reinterpret_cast<const char*>(digits.data()), digits.size());
+          return kind == reflection::Float
+                     ? readFinite<float>(text).has_value()
+                     : readFinite<double>(text).has_value();
+        }
         if (token.IsFloat() && std::isnan(token.AsDouble())
             && std::signbit(token.AsDouble())) {
           negativeNaN = true;
@@ -952,8 +994,10 @@ bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
   }
 }
 
-bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder) {
-  return takeValue(text, builder, 0);
+bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
+                    const reflection::Schema& schema,
+                    const reflection::Type& type, bool element) {
+  return takeValue(text, builder, 0, false, {&schema, &type, element});
 }
 
 bool fbrequest::detail::parseTableJson(flatbuffers::Parser& parser,

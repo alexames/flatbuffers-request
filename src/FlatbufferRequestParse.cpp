@@ -129,7 +129,8 @@ std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParsePrimitive(
   auto flexBuilder = flexbuffers::Builder{};
   // Advances past the payload so a caller (e.g. a patch's update list) can
   // continue parsing after it.
-  if (not parseFlexValue(*requestString, flexBuilder)) {
+  if (not parseFlexValue(*requestString, flexBuilder, *schema, *type,
+                         elementInVector)) {
     return std::nullopt;
   }
   flexBuilder.Finish();

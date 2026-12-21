@@ -71,6 +71,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
   and hard link behavior.
 
+- Direct float32 writes round decimal text once at the field width.
+  Floating fields preserve the sign of `-0` and reject hexadecimal
+  integers, consistent with table JSON.
+
 - Table JSON now rejects lossy scalar conversions, including quoted
   numbers, out-of-range integers and finite floats that overflow. It
   retains declared enum names, explicit infinities and the sign of NaNs.

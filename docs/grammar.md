@@ -135,13 +135,17 @@ array. Anything else is refused.
 |--------|-------|
 | bool | `true`, `false`, `0` or `1`. |
 | integer, enum | A whole numeral, decimal or `0x` hex, with an optional sign, within the target's width: `put i8 300`, `put ui8 -1` and `put color 256` are refused, not wrapped. A uint64 takes all of `0` to `18446744073709551615`. A fraction, an exponent (`1e2`), a bool or a non-finite value is not an integer. |
-| float32 | Any number that does not round to infinity as a float32 (`1e39` is refused; `3.4028235e38` is the largest float32): an integer, past the 64-bit ranges too, a decimal or exponent numeral, and `inf`, `infinity` or `nan` with an optional sign. |
+| float32 | A decimal numeral that rounds to a finite float32, including whole numbers beyond 64-bit integer range and exponent notation. `1e39` is refused. Also accepts `inf`, `infinity` or `nan` with an optional sign. |
 | float64 | Any number a double holds, as for a float32. A numeral too large for a double (`1e309`) is refused; one too small for its type (`1e-400`) is written as the nearest value it holds, 0 or a subnormal. Hex floats (`0x1p3`) are not read. |
 | string | A string quoted with `"` or `'`. Unescaped text must be valid UTF-8 without control characters. Escapes include `\"`, `\'`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX` (a surrogate pair as two) and `\xXX` (one byte). |
 | vector | A list of values its element takes, possibly empty, with an optional trailing comma. |
 | array, struct | As [design.md](design.md) describes: a non-empty list no longer than the array, or a map naming only members the struct declares. |
 | element of a vector of structs | A map as a struct takes, or `{}`, which names the element alone. |
 | vector of structs | A list, possibly empty, of maps each naming every member of the struct exactly once: a nested struct by a map of the same form, an array by a list of exactly its length. |
+
+Floating destinations round the original decimal once at the field width.
+Both `-0` and `-0.0` preserve negative zero. Hexadecimal integers such as
+`0xFF` require an integer destination in both direct and table writes.
 
 The byte escape in `put name "\xFF"` stores a single byte. Such strings
 can round-trip through request formatting even when the resulting bytes
