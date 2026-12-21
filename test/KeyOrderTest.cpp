@@ -81,7 +81,7 @@ TEST_F(KeyOrderTest, CanRepairUnsortedInputWithoutImplicitSorting) {
   ASSERT_EQ(result.outcome, ApplyOutcome::Applied);
   finishBuffer(raw, *schema_, result.root);
   input.assign(raw.GetBufferPointer(), raw.GetBufferPointer() + raw.GetSize());
-  ASSERT_TRUE(verifyBuffer(schema_, input));
+  ASSERT_TRUE(verifyBuffer(*schema_, input));
   auto unchanged = edit(*schema_, input, "put i32 1");
   ASSERT_TRUE(unchanged);
   EXPECT_EQ(GetTestSchema(unchanged->data())->by_id()->Get(0)->id(), 4);

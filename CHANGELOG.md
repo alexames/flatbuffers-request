@@ -4,9 +4,20 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [Unreleased] — 0.7.0
+
+### Removed
+
+- Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,
+  `Legacy.hpp`, `Request.hpp`, the global `serialized` alias and migration macros.
+  Pass a schema reference to `verifyBuffer`. The [migration guide](docs/api.md#migrating-from-06)
+  lists replacements. Rebuild C++ callers. Wire formats are unchanged.
 
 ### Changed
+
+- Both `editInto` forms now return a verified `DocumentView` of the destination.
+  `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
+  fidelity diagnostics.
 
 - The CLI now replaces an in-place file after successfully closing a
   temporary sibling. A symlink destination for `--in-place` or an
@@ -27,11 +38,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   save `auto bytes = loadBytes();` before calling `get(path, bytes)`.
   This also affects scalar reads. Keep a named `Path` when borrowing its
   text or offsets.
-
-- `Builder.hpp` no longer imports the global `serialized` namespace.
-  Callers that relied on this indirect import must include
-  `fbrequest/Request.hpp` explicitly or switch to `fbrequest::wire`.
-  The umbrella header retains the compatibility names by default.
 
 ## [0.6.0] - 2026-12-20
 

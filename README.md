@@ -10,24 +10,15 @@ patch player { put name "Aria" ; delete title }
 delete inventory[3]
 ```
 
-> Status: **v0.6.0**, extracted from the [Composer](https://github.com/alexames) engine's editor. Tables, vectors, unions, strings, scalars, enums and structs are supported, including fixed-size arrays of scalars inside a struct and vectors of structs, edited by member, by element or whole (see [CHANGELOG.md](CHANGELOG.md)).
+> Status: **0.7.0 development**, extracted from the [Composer](https://github.com/alexames) engine's editor. Tables, vectors, unions, strings, scalars, enums and structs are supported, including fixed-size arrays of scalars inside a struct and vectors of structs, edited by member, by element or whole (see [CHANGELOG.md](CHANGELOG.md)).
 
-## Migrating from 0.5
+## Migrating from 0.6
 
-Generated types now live in fbrequest::wire. The wire encoding of Request
-is unchanged. Rebuild C++ dependents because native type names changed.
-New callers can include [individual headers](docs/api.md#choose-a-header)
-such as `fbrequest/Edit.hpp` or `fbrequest/RequestTypes.hpp`.
-The public Request.hpp and umbrella header provide compatibility names in
-serialized unless FBREQUEST_NO_LEGACY_NAMES is defined. Code that includes
-only the generated header must use fbrequest::wire. Update schema references
-to fbrequest.wire when importing the .fbs directly.
-
-Prefer parse and edit for checked callers and tryApplyRequest for low-level
-results. The original parseFlatbufferRequest, applyRequest and copyTable
-functions remain available. The legacy copy may lose undeclared fields.
-Define `FBREQUEST_WARN_DEPRECATED` to see migration hints at call sites.
-See the [migration examples](docs/api.md#migrating-legacy-callers).
+The 0.7 C++ API removes deprecated entry points and the global
+`serialized` alias. Rebuild callers and use `fbrequest::wire` for generated
+types. The request and replay wire formats are unchanged. See the
+[migration guide](docs/api.md#migrating-from-06) for replacements and
+the new checked copy and edit results.
 
 ## Install (vcpkg)
 
@@ -107,14 +98,12 @@ auto request = fbrequest::PatchBuilder(schema, "player")
 // `current` is an existing FlatBuffers binary that matches that schema.
 void bump_health(const reflection::Schema* schema,
                  const std::vector<uint8_t>& current) {
-  auto request = fbrequest::parseFlatbufferRequest(schema, "put player.health 100");
+  auto request = fbrequest::parse(*schema, "put player.health 100");
   if (!request) return;  // malformed request
 
   flatbuffers::FlatBufferBuilder fbb;
   const auto applied = fbrequest::tryApplyRequest(
-      fbb, schema,
-      flatbuffers::GetAnyRoot(current.data()),
-      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+      fbb, *schema, *flatbuffers::GetAnyRoot(current.data()), request->view());
   if (applied.outcome != fbrequest::ApplyOutcome::Applied) return;
   fbrequest::finishBuffer(fbb, *schema, applied.root);
 
@@ -132,12 +121,8 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 | resolvePath, get, exists | Inspect a reflected path, value and storage presence. |
 | verifyBuffer, tryCopyTable, copyBuffer | Verify or faithfully copy reflected data. |
 | bindSchema, readBound | Carry an application version with saved requests. |
-| `parseFlatbufferRequest(schema, text)` | Parse request text into a serialized `Request` buffer (`std::nullopt` if malformed). |
 | `tryApplyRequest(fbb, schema, source, request)` | Apply a parsed request to `source`, building the result into `fbb` only where every operation makes the edit it names. Answers `Applied`, `NotStored` (a delete of something the buffer does not store) or `Refused`. |
-| `applyRequest(fbb, schema, source, request)` | As `tryApplyRequest`, answering only the root: null where nothing was built. |
 | `finishBuffer(fbb, schema, root)` | Finish a successful edit with the identifier declared by the schema, even for an untagged input. |
-| `copyTable(fbb, schema, ptr, pool)` | Deep-copy a table by reflection (the primitive `applyRequest` builds on). |
-| `verifyBuffer(schema, buffer)` | Verify a buffer against a schema, reading 64-bit offsets, struct and string union members and union values as FlatBuffers' reflection `Verify` does not. |
 
 ## Request language
 

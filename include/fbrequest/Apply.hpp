@@ -89,7 +89,7 @@ struct ApplyResult {
 //     type, in an aligned buffer that `verifyBuffer` accepts. Read, not stored;
 //     it need not outlive the call.
 // @param request The request, in a buffer that passes
-//     `fbrequest::wire::VerifyRequestBuffer`: as `parseFlatbufferRequest`
+//     `fbrequest::wire::VerifyRequestBuffer`: as `parse`
 //     serializes one, or built by hand. What that verifier does not check
 //     is checked here: what its paths name, and what each payload holds,
 //     verified as the flatbuffer or flexbuffer its path calls for. Read, not

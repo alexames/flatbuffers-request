@@ -68,7 +68,8 @@ TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
 
 // Whether `request`, a serialized Request, passes the generated Request
 // verifier, which `tryApplyRequest` takes as its precondition.
-bool verifiesAsRequest(const ByteBuffer& request) {
+bool verifiesAsRequest(const Request& owner) {
+  const auto request = owner.bytes();
   auto verifier = flatbuffers::Verifier(request.data(), request.size());
   return fbrequest::wire::VerifyRequestBuffer(verifier);
 }
@@ -120,17 +121,17 @@ class RequestTestBase : public ::testing::TestWithParam<TestArgs> {
 
   flatbuffers::DetachedBuffer applyRequestStr(const char* requestStr) {
     flatbuffers::FlatBufferBuilder builder;
-    auto request = parseFlatbufferRequest(schema_, requestStr);
+    auto request = parse(*schema_, requestStr);
     if (not request.has_value()) {
       ADD_FAILURE() << "Failed to parse request: " << requestStr;
-      copyTable(builder, schema_, emptyBuffer_.data(), false);
+      builder.PushFlatBuffer(emptyBuffer_.data(), emptyBuffer_.size());
       return builder.Release();
     }
     EXPECT_TRUE(verifiesAsRequest(*request)) << requestStr;
 
-    finishApplied(
-        builder, schema_, flatbuffers::GetAnyRoot(emptyBuffer_.data()),
-        flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+    finishApplied(builder, schema_,
+                  flatbuffers::GetAnyRoot(emptyBuffer_.data()),
+                  &request->serialized());
 
     auto verifier =
         flatbuffers::Verifier(builder.GetBufferPointer(), builder.GetSize());
@@ -400,19 +401,17 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_P(UpdateTableTest, PutScalarInRoot) {
   const auto& args = GetParam();
   flatbuffers::FlatBufferBuilder fbb;
-  auto request = parseFlatbufferRequest(schema_, args.request);
+  auto request = parse(*schema_, args.request);
   ASSERT_TRUE(request.has_value()) << true << args.initial << '\n'
                                    << args.request << '\n'
                                    << args.final;
-  // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
   EXPECT_TRUE(verifiesAsRequest(*request)) << args.request;
 
   auto startingValue =
       flatbuffers::TypedBuffer(schema_, GetBuffer(args.initial));
-  finishApplied(
-      fbb, schema_, flatbuffers::GetAnyRoot(startingValue.buffer().data()),
-      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+  finishApplied(fbb, schema_,
+                flatbuffers::GetAnyRoot(startingValue.buffer().data()),
+                &request->serialized());
   auto updated = fbb.Release();
   auto expected = GetBuffer(args.final);
 
@@ -475,18 +474,16 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_P(DeleteTableTest, Delete) {
   const auto& args = GetParam();
   flatbuffers::FlatBufferBuilder fbb;
-  auto request = parseFlatbufferRequest(schema_, args.request);
+  auto request = parse(*schema_, args.request);
   ASSERT_TRUE(request.has_value())
       << "Failed to parse request: " << args.request;
-  // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
   EXPECT_TRUE(verifiesAsRequest(*request)) << args.request;
 
   auto startingValue =
       flatbuffers::TypedBuffer(schema_, GetBuffer(args.initial));
-  finishApplied(
-      fbb, schema_, flatbuffers::GetAnyRoot(startingValue.buffer().data()),
-      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+  finishApplied(fbb, schema_,
+                flatbuffers::GetAnyRoot(startingValue.buffer().data()),
+                &request->serialized());
   auto updated = fbb.Release();
   auto expected = GetBuffer(args.final);
 
@@ -528,18 +525,16 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_P(PatchTableTest, Patch) {
   const auto& args = GetParam();
   flatbuffers::FlatBufferBuilder fbb;
-  auto request = parseFlatbufferRequest(schema_, args.request);
+  auto request = parse(*schema_, args.request);
   ASSERT_TRUE(request.has_value())
       << "Failed to parse request: " << args.request;
-  // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
   EXPECT_TRUE(verifiesAsRequest(*request)) << args.request;
 
   auto startingValue =
       flatbuffers::TypedBuffer(schema_, GetBuffer(args.initial));
-  finishApplied(
-      fbb, schema_, flatbuffers::GetAnyRoot(startingValue.buffer().data()),
-      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+  finishApplied(fbb, schema_,
+                flatbuffers::GetAnyRoot(startingValue.buffer().data()),
+                &request->serialized());
   auto updated = fbb.Release();
   auto expected = GetBuffer(args.final);
 
@@ -607,31 +602,18 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST_P(NotStoredDeleteTest, BuildsNothing) {
   const auto& args = GetParam();
-  auto request = parseFlatbufferRequest(schema_, args.request);
+  auto request = parse(*schema_, args.request);
   ASSERT_TRUE(request.has_value())
       << "Failed to parse request: " << args.request;
-  // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
   EXPECT_TRUE(verifiesAsRequest(*request)) << args.request;
   const auto initial = GetBuffer(args.initial);
   flatbuffers::FlatBufferBuilder fbb;
-  const auto result = tryApplyRequest(
-      fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+  const auto result =
+      tryApplyRequest(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
+                      &request->serialized());
   EXPECT_EQ(result.outcome, ApplyOutcome::NotStored) << args.request;
   EXPECT_TRUE(result.root.IsNull()) << args.request;
   EXPECT_EQ(fbb.GetSize(), 0U) << args.request;
-
-  // applyRequest answers the same with a null root.
-  flatbuffers::FlatBufferBuilder legacy;
-  EXPECT_TRUE(
-      applyRequest(
-          legacy, schema_, flatbuffers::GetAnyRoot(initial.data()),
-          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-          flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()))
-          .IsNull())
-      << args.request;
-  EXPECT_EQ(legacy.GetSize(), 0U) << args.request;
 }
 
 // Struct fields/vectors can't be compared by TestingMatchers (its comparator
@@ -658,18 +640,17 @@ class BufferRequestTest : public ::testing::Test {
   flatbuffers::DetachedBuffer applyRequestTo(
       const std::vector<uint8_t>& initial, std::string_view request) {
     flatbuffers::FlatBufferBuilder fbb;
-    auto parsed = parseFlatbufferRequest(schema_, request);
+    auto parsed = parse(*schema_, request);
     if (not parsed.has_value()) {
       // The caller reads fields off the answer, so it gets the initial
       // buffer back unchanged rather than nothing to read.
       ADD_FAILURE() << "Failed to parse request: " << request;
-      copyTable(fbb, schema_, initial.data(), false);
+      fbb.PushFlatBuffer(initial.data(), initial.size());
       return fbb.Release();
     }
     EXPECT_TRUE(verifiesAsRequest(*parsed)) << request;
-    finishApplied(
-        fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-        flatbuffers::GetRoot<fbrequest::wire::Request>(parsed->data()));
+    finishApplied(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
+                  &parsed->serialized());
     auto result = fbb.Release();
     auto verifier = flatbuffers::Verifier(result.data(), result.size());
     EXPECT_TRUE(matcher_test::VerifyTestSchemaBuffer(verifier)) << request;
@@ -701,17 +682,17 @@ class BufferRequestTest : public ::testing::Test {
   /// `outcomeOfRequest` checks it. The request must parse.
   ApplyOutcome outcomeOf(const std::vector<uint8_t>& initial,
                          std::string_view text) {
-    auto parsed = parseFlatbufferRequest(schema_, text);
+    auto parsed = parse(*schema_, text);
     if (not parsed.has_value()) {
       ADD_FAILURE() << "Failed to parse request: " << text;
       return ApplyOutcome::Refused;
     }
     EXPECT_TRUE(verifiesAsRequest(*parsed)) << text;
-    return outcomeOfRequest(initial, parsed->data());
+    return outcomeOfRequest(initial, parsed->bytes().data());
   }
 
   bool parses(std::string_view request) {
-    return parseFlatbufferRequest(schema_, request).has_value();
+    return parse(*schema_, request).has_value();
   }
 
   std::string bfbs_;
@@ -909,47 +890,39 @@ class RefusedPutTest : public BufferRequestTest {};
 TEST_F(RefusedPutTest, RefusesAnEnumByName) {
   // Apply reads a string as a number, which answers 0 for every name, so a
   // name accepted here would silently write Red. An ordinal is the spelling.
-  EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, R"(put color "Blue")").has_value());
-  EXPECT_FALSE(parseFlatbufferRequest(schema_, "put color Blue").has_value());
-  EXPECT_TRUE(parseFlatbufferRequest(schema_, "put color 5").has_value());
+  EXPECT_FALSE(parse(*schema_, R"(put color "Blue")").has_value());
+  EXPECT_FALSE(parse(*schema_, "put color Blue").has_value());
+  EXPECT_TRUE(parse(*schema_, "put color 5").has_value());
 }
 
 TEST_F(RefusedPutTest, RefusesAStringWhereANumberBelongs) {
-  EXPECT_FALSE(parseFlatbufferRequest(schema_, R"(put i32 "ten")").has_value());
-  EXPECT_TRUE(parseFlatbufferRequest(schema_, "put i32 10").has_value());
+  EXPECT_FALSE(parse(*schema_, R"(put i32 "ten")").has_value());
+  EXPECT_TRUE(parse(*schema_, "put i32 10").has_value());
 }
 
 TEST_F(RefusedPutTest, RefusesAStructPayloadThatIsNotAMap) {
   // It used to create a struct of zeroes: the payload named no member, and
   // the image was pushed anyway.
-  EXPECT_FALSE(parseFlatbufferRequest(schema_, "put scalars 5").has_value());
+  EXPECT_FALSE(parse(*schema_, "put scalars 5").has_value());
 }
 
 TEST_F(RefusedPutTest, RefusesAUnionMemberThatHoldsNoTable) {
   // NONE is a member of every union, and names no object for the path to
   // continue into or the payload to be parsed against.
+  EXPECT_FALSE(parse(*schema_, "put number.NONE {}").has_value());
+  EXPECT_FALSE(parse(*schema_, "put number.NONE.value 1").has_value());
+  EXPECT_FALSE(parse(*schema_, "put number_vector[0].NONE {}").has_value());
+  EXPECT_FALSE(parse(*schema_, "delete number.NONE").has_value());
   EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, "put number.NONE {}").has_value());
-  EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, "put number.NONE.value 1").has_value());
-  EXPECT_FALSE(parseFlatbufferRequest(schema_, "put number_vector[0].NONE {}")
-                   .has_value());
-  EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, "delete number.NONE").has_value());
-  EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, "patch number.NONE { put value 1 }")
-          .has_value());
-  EXPECT_TRUE(
-      parseFlatbufferRequest(schema_, "delete number.Integer").has_value());
+      parse(*schema_, "patch number.NONE { put value 1 }").has_value());
+  EXPECT_TRUE(parse(*schema_, "delete number.Integer").has_value());
 }
 
 TEST_F(RefusedPutTest, RefusesAWholeVectorOfUnions) {
   // A union vector pairs with a vector of discriminators that a JSON array
   // cannot carry, and its type index names the ENUM rather than an object.
   EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, R"(put number_vector [{"value": 1}])")
-          .has_value());
+      parse(*schema_, R"(put number_vector [{"value": 1}])").has_value());
 }
 
 // The parser refuses a request that cannot make the edit it names, but a
@@ -1277,10 +1250,10 @@ TEST_F(HandBuiltTest, AddsNothingToABuilderThatAlreadyHoldsData) {
               std::vector<uint32_t>{fieldOffset("number"), kNone}),
           requestBuilder.CreateVector(std::vector<uint8_t>{}))
           .Union()));
-  const auto notStored = parseFlatbufferRequest(schema_, "delete i8");
+  const auto notStored = parse(*schema_, "delete i8");
   ASSERT_TRUE(notStored.has_value());
   for (const auto* request : std::array<const uint8_t*, 2>{
-           notStored->data(), requestBuilder.GetBufferPointer()}) {
+           notStored->bytes().data(), requestBuilder.GetBufferPointer()}) {
     flatbuffers::FlatBufferBuilder fbb;
     fbb.CreateString("the caller's own");
     const auto before = fbb.GetSize();
@@ -1304,17 +1277,18 @@ class PayloadAlignmentTest : public BufferRequestTest {
   ///     multiple of 4, which is all a request buffer itself needs.
   /// @return The verified result of the apply.
   flatbuffers::DetachedBuffer applyShifted(const char* request, size_t shift) {
-    auto parsed = parseFlatbufferRequest(schema_, request);
+    auto parsed = parse(*schema_, request);
     const auto initial = GetBuffer("{}");
     flatbuffers::FlatBufferBuilder fbb;
     if (not parsed.has_value()) {
       ADD_FAILURE() << "Failed to parse request: " << request;
-      copyTable(fbb, schema_, initial.data(), false);
+      fbb.PushFlatBuffer(initial.data(), initial.size());
       return fbb.Release();
     }
-    auto words = std::vector<uint64_t>((parsed->size() + shift + 7) / 8);
+    auto words =
+        std::vector<uint64_t>((parsed->bytes().size() + shift + 7) / 8);
     auto* shifted = reinterpret_cast<uint8_t*>(words.data()) + shift;
-    std::memcpy(shifted, parsed->data(), parsed->size());
+    std::memcpy(shifted, parsed->bytes().data(), parsed->bytes().size());
 
     finishApplied(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
                   flatbuffers::GetRoot<fbrequest::wire::Request>(shifted));
@@ -1389,10 +1363,11 @@ TEST_F(RequestVerifierTest, VerifiesAParsedRequestOfEveryPayloadKind) {
            R"(patch object { put number.Integer {"value": 1} })",
            "delete i8",
        }) {
-    const auto parsed = parseFlatbufferRequest(schema_, request);
+    const auto parsed = parse(*schema_, request);
     ASSERT_TRUE(parsed.has_value()) << request;
     EXPECT_TRUE(verifiesAsRequest(*parsed)) << request;
-    EXPECT_NE(outcomeOfRequest(initial, parsed->data()), ApplyOutcome::Refused)
+    EXPECT_NE(outcomeOfRequest(initial, parsed->bytes().data()),
+              ApplyOutcome::Refused)
         << request;
   }
 }
@@ -1409,16 +1384,14 @@ TEST_F(UnterminatedRequestTest, ParsesOnlyTheViewOfAScalarPut) {
 
 TEST_F(UnterminatedRequestTest, RefusesATablePutTheViewCutsShort) {
   const auto text = std::string_view{R"(put object {"i32": 7})"};
-  EXPECT_FALSE(parseFlatbufferRequest(schema_, text.substr(0, text.size() - 1))
-                   .has_value());
+  EXPECT_FALSE(parse(*schema_, text.substr(0, text.size() - 1)).has_value());
 }
 
 TEST_F(UnterminatedRequestTest, ReadsNoFurtherThanAHeapViewEnds) {
   // Sized exactly, so ASan reports a read past the view's last byte.
   const auto text = std::string_view{"put i8 [1"};
   const auto bytes = std::vector<char>(text.begin(), text.end());
-  EXPECT_FALSE(parseFlatbufferRequest(
-                   schema_, std::string_view{bytes.data(), bytes.size()})
+  EXPECT_FALSE(parse(*schema_, std::string_view{bytes.data(), bytes.size()})
                    .has_value());
 }
 
@@ -1454,8 +1427,7 @@ TEST_F(NestedStructTest, PutsAMemberAfterANestedStructWithoutDisturbingIt) {
 TEST_F(NestedStructTest, RefusesAnElementOfAnArrayOfStructs) {
   // The struct writer reaches no element of an array of structs, inline in
   // its struct, whose stride it does not compute.
-  EXPECT_FALSE(
-      parseFlatbufferRequest(schema_, "put nested.structs[0].a 2").has_value());
+  EXPECT_FALSE(parse(*schema_, "put nested.structs[0].a 2").has_value());
 }
 
 // A struct put writes what its payload names, or is refused: one that would
@@ -1834,11 +1806,11 @@ TEST(UnionStructMemberTest, RefusesAPathIntoAStructMember) {
   parser.Serialize();
   const auto* schema =
       reflection::GetSchema(parser.builder_.GetBufferPointer());
-  EXPECT_FALSE(parseFlatbufferRequest(schema, R"(put u.S {"a": 1})"));
-  EXPECT_FALSE(parseFlatbufferRequest(schema, "put u.S.a 1"));
-  EXPECT_FALSE(parseFlatbufferRequest(schema, "delete u.S.a"));
-  EXPECT_TRUE(parseFlatbufferRequest(schema, "put u.T.x 1"));
-  EXPECT_TRUE(parseFlatbufferRequest(schema, "delete u"));
+  EXPECT_FALSE(parse(*schema, R"(put u.S {"a": 1})"));
+  EXPECT_FALSE(parse(*schema, "put u.S.a 1"));
+  EXPECT_FALSE(parse(*schema, "delete u.S.a"));
+  EXPECT_TRUE(parse(*schema, "put u.T.x 1"));
+  EXPECT_TRUE(parse(*schema, "delete u"));
 }
 
 // A stored struct member is copied as its bytes, not read as a table.
@@ -1868,12 +1840,11 @@ TEST(UnionStructMemberTest, KeepsAStoredStructMember) {
       parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
 
   for (const auto* text : {"put i 2", "delete i", "delete us[1].T.x"}) {
-    auto request = parseFlatbufferRequest(schema, text);
+    auto request = parse(*schema, text);
     ASSERT_TRUE(request.has_value()) << text;
     flatbuffers::FlatBufferBuilder fbb;
-    finishApplied(
-        fbb, schema, flatbuffers::GetAnyRoot(initial.data()),
-        flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+    finishApplied(fbb, schema, flatbuffers::GetAnyRoot(initial.data()),
+                  &request->serialized());
     const auto& root = *flatbuffers::GetAnyRoot(fbb.GetBufferPointer());
     const auto* rootDef = schema->root_table();
     const auto* u = rootDef->fields()->LookupByKey("u");
@@ -3728,7 +3699,7 @@ TEST_F(BufferRequestTest, WholeVectorElementPatchAndCopyAgreeOnPooling) {
   }
 }
 
-TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
+TEST(TryCopyTableTest, PoolsStringsOnlyWhenAsked) {
   auto bfbs = std::string{};
   ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
   const auto* schema = reflection::GetSchema(bfbs.data());
@@ -3741,7 +3712,9 @@ TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
   source.Finish(builder.Finish());
   for (const auto pooled : {false, true}) {
     flatbuffers::FlatBufferBuilder fbb;
-    copyTable(fbb, schema, source.GetBufferPointer(), pooled);
+    auto root = tryCopyTable(fbb, *schema, source.GetBufferSpan(), pooled);
+    ASSERT_FALSE(root.IsNull());
+    finishBuffer(fbb, *schema, root);
     const auto* copied =
         matcher_test::GetTestSchema(fbb.GetBufferPointer())->string_vector();
     ASSERT_NE(copied, nullptr);

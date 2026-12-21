@@ -268,18 +268,18 @@ class TableCopyTest : public ::testing::Test {
     fbb.Finish(result.root);
     auto bytes = std::vector<uint8_t>(fbb.GetBufferPointer(),
                                       fbb.GetBufferPointer() + fbb.GetSize());
-    EXPECT_TRUE(verifyBuffer(schema_, bytes));
+    EXPECT_TRUE(verifyBuffer(*schema_, bytes));
     return {result.outcome, std::move(bytes)};
   }
 
   // The outcome of `text`, or nullopt where it does not parse.
   std::optional<Applied> applyText(const std::vector<uint8_t>& initial,
                                    std::string_view text) {
-    const auto request = parseFlatbufferRequest(schema_, text);
+    const auto request = parse(*schema_, text);
     if (not request.has_value()) {
       return std::nullopt;
     }
-    return applyBuilt(initial, request->data());
+    return applyBuilt(initial, request->bytes().data());
   }
 
   Applied applyPut(const std::vector<uint8_t>& initial,
@@ -554,7 +554,7 @@ class ShapeCopyTest : public TableCopyTest,
 TEST_P(ShapeCopyTest, KeepsAShapeARequestDoesNotEdit) {
   const auto shapes = std::array{GetParam()};
   const auto initial = source(shapes, shapes, shapes);
-  ASSERT_TRUE(verifyBuffer(schema_, initial));
+  ASSERT_TRUE(verifyBuffer(*schema_, initial));
   for (const auto& request : copyingRequests()) {
     SCOPED_TRACE(request);
     expectHoldersKept(applied(initial, request), shapes, shapes, shapes);
@@ -597,7 +597,7 @@ TEST_F(TableCopyTest, ChecksSourceAlignmentBeforeAccessingStoredFields) {
       const std::span<const uint8_t> input(storage.data() + shift,
                                            bytes.size());
       const bool valid = shift == 0 || (shift == 4 && !wide);
-      EXPECT_EQ(verifyBuffer(schema_, input), valid);
+      EXPECT_EQ(verifyBuffer(*schema_, input), valid);
       EXPECT_EQ(get(*path, input).has_value(), valid);
       EXPECT_EQ(exists(*schema_, input, "i").has_value(), valid);
       EXPECT_EQ(copyBuffer(*schema_, input).has_value(), valid);
@@ -657,7 +657,7 @@ TEST_F(TableCopyTest, ReadsVector64ElementsWithoutPermittingWrites) {
 
 TEST_F(TableCopyTest, KeepsEveryFieldARequestDoesNotEdit) {
   const auto initial = source();
-  ASSERT_TRUE(verifyBuffer(schema_, initial));
+  ASSERT_TRUE(verifyBuffer(*schema_, initial));
   expectEveryHolderKept(initial);
   for (const auto& request : copyingRequests()) {
     SCOPED_TRACE(request);
@@ -743,7 +743,7 @@ TEST_F(TableCopyTest, RefusesToCopyAUnionPayloadWithNoMemberToReadItAs) {
   for (const auto member : {kNone, kUndeclared}) {
     SCOPED_TRACE(static_cast<int>(member));
     const auto initial = holderStoring(schema_, member, false);
-    ASSERT_TRUE(verifyBuffer(schema_, initial) == (member == kNone));
+    ASSERT_TRUE(verifyBuffer(*schema_, initial) == (member == kNone));
     for (const auto* request :
          {"put i 2", "delete i", "put holder.n 2", "delete holder.n",
           "patch {}", "patch holder { put n 2 }"}) {
@@ -1008,7 +1008,7 @@ TEST_F(TableCopyTest, RefusesToCopyADiscriminantWithoutItsUnion) {
   for (const auto vector : {false, true}) {
     SCOPED_TRACE(vector ? "members_type" : "member_type");
     const auto initial = loneDiscriminant(schema_, vector);
-    ASSERT_TRUE(verifyBuffer(schema_, initial));
+    ASSERT_TRUE(verifyBuffer(*schema_, initial));
     EXPECT_TRUE(refused(initial, "put i 2"));
     EXPECT_TRUE(refused(initial, "patch {}"));
     EXPECT_FALSE(refused(initial, "delete holder"));
@@ -1049,7 +1049,7 @@ TEST_F(TableCopyTest, RefusesToCopyAFieldTheSchemaDoesNotDeclare) {
   fbb.Finish(flatbuffers::Offset<void>(fbb.EndTable(rootStart)));
   const auto initial = std::vector<uint8_t>(
       fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
-  ASSERT_TRUE(verifyBuffer(schema_, initial));
+  ASSERT_TRUE(verifyBuffer(*schema_, initial));
   EXPECT_TRUE(refused(initial, "put i 2"));
   EXPECT_TRUE(refused(initial, "put holder.n 2"));
   EXPECT_TRUE(refused(initial, "patch {}"));
@@ -1060,10 +1060,10 @@ TEST_F(TableCopyTest, RefusesToCopyAFieldTheSchemaDoesNotDeclare) {
 // position; the source holds each of those and verifies.
 TEST_F(TableCopyTest, VerifiesEachFieldAsItsTypeDeclares) {
   const auto initial = source();
-  EXPECT_TRUE(verifyBuffer(schema_, initial));
+  EXPECT_TRUE(verifyBuffer(*schema_, initial));
   for (const auto length :
        {size_t{0}, size_t{3}, size_t{7}, initial.size() / 2}) {
-    EXPECT_FALSE(verifyBuffer(schema_, std::span{initial.data(), length}))
+    EXPECT_FALSE(verifyBuffer(*schema_, std::span{initial.data(), length}))
         << length;
   }
 }
@@ -1085,7 +1085,7 @@ TEST_F(TableCopyTest, RefusesADiscriminantOutsideTheBuffer) {
     ASSERT_NE(flatbuffers::ReadScalar<flatbuffers::voffset_t>(&bytes[entry]),
               0);
     flatbuffers::WriteScalar<flatbuffers::voffset_t>(&bytes[entry], 0xfff0);
-    EXPECT_FALSE(verifyBuffer(schema_, bytes));
+    EXPECT_FALSE(verifyBuffer(*schema_, bytes));
   }
 }
 
@@ -1110,7 +1110,7 @@ TEST_F(TableCopyTest, RefusesAnUndeclaredMemberInAVectorOfUnions) {
   fbb.Finish(flatbuffers::Offset<void>(fbb.EndTable(rootStart)));
   const auto initial = std::vector<uint8_t>(
       fbb.GetBufferPointer(), fbb.GetBufferPointer() + fbb.GetSize());
-  EXPECT_FALSE(verifyBuffer(schema_, initial));
+  EXPECT_FALSE(verifyBuffer(*schema_, initial));
   EXPECT_TRUE(refused(initial, "put i 2"));
   EXPECT_FALSE(refused(initial, "delete holder.members[0]"));
 }

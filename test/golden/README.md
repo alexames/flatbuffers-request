@@ -11,7 +11,7 @@ same request to `input.bin` and byte-compares the tool's output to `expected.bin
 | `expected.bin` | Golden output of `fbrequest 'put i8 99' input.bin`, i.e. `{"i8": 99, "i32": 10, "string": "hi"}`. |
 
 The goldens are byte-exact and therefore pinned to the FlatBuffers version the
-library builds against (the `applyRequest` layout is deterministic per version).
+library builds against (the `tryApplyRequest` layout is deterministic per version).
 If FlatBuffers is bumped and the layout changes, regenerate them:
 
 ```bash

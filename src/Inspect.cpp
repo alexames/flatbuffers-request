@@ -150,7 +150,7 @@ std::expected<DocumentView, Error> DocumentView::fromBytes(
   if (!schema.root_table() || schema.root_table()->is_struct())
     return std::unexpected(
         Error{ErrorCode::InvalidSchema, "schema needs a root table"});
-  if (!verifyBuffer(&schema, source))
+  if (!verifyBuffer(schema, source))
     return std::unexpected(Error{ErrorCode::InvalidSource, "invalid source"});
   return DocumentView(schema, source);
 }

@@ -17,7 +17,9 @@ struct EditOptions {
 // Check the source and request, apply, finish and verify. The destination is
 // scratch storage and must not alias schema, request or source. Only read the
 // result on success. A failed edit never changes the original source.
-[[nodiscard]] std::expected<void, Error> editInto(
+// The verified view borrows the destination until it is cleared, modified or
+// destroyed.
+[[nodiscard]] std::expected<DocumentView, Error> editInto(
     flatbuffers::FlatBufferBuilder& destination,
     const reflection::Schema& schema, std::span<const uint8_t> source,
     RequestView request, EditOptions options = {});

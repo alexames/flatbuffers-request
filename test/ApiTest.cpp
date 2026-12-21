@@ -8,9 +8,6 @@
 #include "gtest/gtest.h"
 using namespace fbrequest;
 
-#ifndef FBREQUEST_NO_LEGACY_NAMES
-static_assert(std::is_same_v<serialized::Request, fbrequest::wire::Request>);
-#endif
 TEST(SchemaBuffer, VerifiesRootAndPreservesBorrowedPathsAcrossMoves) {
   static_assert(!std::is_copy_constructible_v<SchemaBuffer>);
   auto serialize = [](const char* definition) {
@@ -130,18 +127,18 @@ TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
   const auto* schema =
       reflection::GetSchema(parser.builder_.GetBufferPointer());
   ASSERT_EQ(schema->root_table(), nullptr);
-  EXPECT_FALSE(parseFlatbufferRequest(schema, "patch {}"));
-  EXPECT_FALSE(verifyBuffer(schema, {}));
+  EXPECT_FALSE(parse(*schema, "patch {}"));
+  EXPECT_FALSE(verifyBuffer(*schema, {}));
+  EXPECT_EQ(copyBuffer(*schema, {}).error().code, ErrorCode::InvalidSchema);
   flatbuffers::Parser rooted;
   ASSERT_TRUE(rooted.Parse("table Root { x:int; xs:[int]; } root_type Root;"));
   rooted.Serialize();
   schema = reflection::GetSchema(rooted.builder_.GetBufferPointer());
   for (auto text : {"putx 5", "deletex", "put xs[0]5", "patch {putx 1}"})
-    EXPECT_FALSE(parseFlatbufferRequest(schema, text)) << text;
-  EXPECT_TRUE(parseFlatbufferRequest(schema, "put xs[0] 5"));
-  EXPECT_TRUE(parseFlatbufferRequest(schema, "patch {delete x; put x 1}"));
-  EXPECT_FALSE(
-      parseFlatbufferRequest(schema, std::string_view("put x 1\0x", 9)));
+    EXPECT_FALSE(parse(*schema, text)) << text;
+  EXPECT_TRUE(parse(*schema, "put xs[0] 5"));
+  EXPECT_TRUE(parse(*schema, "patch {delete x; put x 1}"));
+  EXPECT_FALSE(parse(*schema, std::string_view("put x 1\0x", 9)));
 }
 
 TEST(RequestGrammar, SkipsWhitespaceInPatchesAndTableLists) {
@@ -226,18 +223,22 @@ TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
     auto bytes = copyBuffer(schema, input);
     if (field == 6) {
       EXPECT_TRUE(root.IsNull());
-      EXPECT_FALSE(bytes);
+      ASSERT_FALSE(bytes);
+      EXPECT_EQ(bytes.error().code, ErrorCode::Refused);
+      auto view = DocumentView::fromBytes(schema, input);
+      ASSERT_TRUE(view);
+      EXPECT_EQ(copyBuffer(*view).error().code, ErrorCode::Refused);
       EXPECT_EQ(target.GetSize(), 0U);
     } else {
       ASSERT_FALSE(root.IsNull());
       finishBuffer(target, schema, root);
       ASSERT_TRUE(bytes);
-      EXPECT_TRUE(verifyBuffer(&schema, *bytes));
+      EXPECT_TRUE(verifyBuffer(schema, *bytes));
       EXPECT_EQ(flatbuffers::GetAnyRoot(bytes->data())->GetField<int32_t>(4, 0),
                 3);
     }
   }
-  EXPECT_FALSE(copyBuffer(schema, {}));
+  EXPECT_EQ(copyBuffer(schema, {}).error().code, ErrorCode::InvalidSource);
 }
 
 TEST(EditLimits, EnforcesTextReplayAndOutputBudgets) {
@@ -421,7 +422,7 @@ TEST(CheckedEdit, BoundsTableDepthIndependentlyOfOffsetCount) {
   for (int i = 1; i < 64; ++i) prefix += "next.";
   auto valid = edit(schema, input, "put " + prefix + "x 1");
   ASSERT_TRUE(valid);
-  EXPECT_TRUE(verifyBuffer(&schema, *valid));
+  EXPECT_TRUE(verifyBuffer(schema, *valid));
   EditOptions options;
   options.limits.maxPathDepth = 63;
   EXPECT_EQ(edit(schema, input, "put " + prefix + "x 1", options).error().code,
@@ -464,7 +465,12 @@ TEST(CheckedEdit, EditsFinishedBuffersAndReusesScratchStorage) {
   auto request = fbrequest::parse(schema, "delete x");
   ASSERT_TRUE(request);
   flatbuffers::FlatBufferBuilder dest;
-  EXPECT_TRUE(editInto(dest, schema, *edited, request->view()));
+  auto output = editInto(dest, schema, *edited, request->view());
+  ASSERT_TRUE(output);
+  EXPECT_EQ(&output->schema(), &schema);
+  EXPECT_EQ(output->bytes().data(), dest.GetBufferPointer());
+  EXPECT_EQ(output->bytes().size(), dest.GetSize());
+  EXPECT_FALSE(output->exists("x").value());
   auto missing = fbrequest::edit(schema, input, request->view());
   ASSERT_FALSE(missing);
   EXPECT_EQ(missing.error().code, ErrorCode::NotStored);
@@ -487,7 +493,9 @@ TEST(FileIdentifiers, FinishAndCopyUseTheSchemaIdentifier) {
   EXPECT_TRUE(
       flatbuffers::BufferHasIdentifier(builder.GetBufferPointer(), "DEMO"));
   flatbuffers::FlatBufferBuilder copy;
-  copyTable(copy, &schema, builder.GetBufferPointer(), false);
+  auto root = tryCopyTable(copy, schema, builder.GetBufferSpan());
+  ASSERT_FALSE(root.IsNull());
+  finishBuffer(copy, schema, root);
   EXPECT_TRUE(
       flatbuffers::BufferHasIdentifier(copy.GetBufferPointer(), "DEMO"));
 }
@@ -712,7 +720,7 @@ TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   source.Finish(
       flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
   EXPECT_FALSE(
-      verifyBuffer(schema, {source.GetBufferPointer(), source.GetSize()}));
+      verifyBuffer(*schema, {source.GetBufferPointer(), source.GetSize()}));
   source.Clear();
   auto name = source.CreateString("root");
   start = source.StartTable();
@@ -720,17 +728,17 @@ TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   source.Finish(
       flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
   ASSERT_TRUE(
-      verifyBuffer(schema, {source.GetBufferPointer(), source.GetSize()}));
+      verifyBuffer(*schema, {source.GetBufferPointer(), source.GetSize()}));
   for (auto text :
        {"delete name", "put child.n 2", "put children[2].label \"x\"",
         "patch {put child.label \"x\"; delete name}"}) {
     SCOPED_TRACE(text);
-    auto bytes = parseFlatbufferRequest(schema, text);
-    if (!bytes) continue;
+    auto request = parse(*schema, text);
+    if (!request) continue;
     flatbuffers::FlatBufferBuilder dest;
     auto result = tryApplyRequest(
         dest, schema, flatbuffers::GetAnyRoot(source.GetBufferPointer()),
-        fbrequest::wire::GetRequest(bytes->data()));
+        &request->serialized());
     EXPECT_EQ(result.outcome, ApplyOutcome::Refused);
     EXPECT_EQ(dest.GetSize(), 0U);
   }
@@ -1033,7 +1041,10 @@ TEST(Inspection, ReusesVerifiedOutputAcrossIndependentBuilders) {
     EXPECT_EQ(std::get<int64_t>(next->get("n").value().value), i + 2);
     EXPECT_EQ(std::get<std::string_view>(next->get("text").value().value),
               "keep");
-    EXPECT_EQ(copyBuffer(*next, true), copyBuffer(schema, *expected, true));
+    auto fromView = copyBuffer(*next, true);
+    auto fromBytes = copyBuffer(schema, *expected, true);
+    ASSERT_TRUE(fromView && fromBytes);
+    EXPECT_EQ(*fromView, *fromBytes);
     EXPECT_TRUE(tryCopyTable(scratch, *next).IsNull());
     EXPECT_EQ(editInto(scratch, *next, request->view()).error().code,
               ErrorCode::InvalidArgument);

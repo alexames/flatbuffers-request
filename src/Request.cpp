@@ -1,4 +1,4 @@
-#include "fbrequest/Request.hpp"
+#include "fbrequest/RequestTypes.hpp"
 
 namespace fbrequest {
 std::optional<RequestView> RequestView::fromBytes(

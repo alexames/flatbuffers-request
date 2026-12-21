@@ -91,15 +91,13 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
   return check;
 }
 
-std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
-                                    const reflection::Schema& schema,
-                                    std::span<const uint8_t> source,
-                                    RequestView request, EditOptions options) {
+std::expected<DocumentView, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination,
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    RequestView request, EditOptions options) {
   auto view = DocumentView::fromBytes(schema, source);
   if (!view) return std::unexpected(std::move(view.error()));
-  auto result = editInto(destination, *view, request, options);
-  if (!result) return std::unexpected(std::move(result.error()));
-  return {};
+  return editInto(destination, *view, request, options);
 }
 
 std::expected<DocumentView, Error> editInto(
