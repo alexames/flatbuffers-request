@@ -5,13 +5,10 @@
 #include <string_view>
 #include <vector>
 
-#include "fbrequest/FlatbufferRequest_generated.h"
+#include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
-
-// Owned storage for a serialized flatbuffer.
-using ByteBuffer = std::vector<uint8_t>;
 
 // Finish an applied root using the schema's four-byte file identifier, if
 // declared. This also restores the identifier on previously untagged data.
