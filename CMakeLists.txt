@@ -56,6 +56,8 @@ cpp_library(
             RequestApply.hpp
             StringScan.cpp
             StringScan.hpp
+            ReflectionLayout.hpp
+            Verification.cpp
             TableCopy.cpp
             TableCopy.hpp
     DEPENDENCIES
