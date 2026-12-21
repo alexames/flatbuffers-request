@@ -65,7 +65,10 @@ For `patch {insert xs[1] 20; put xs[2] 31}` on `[10,30]`, the result
 is `[10,20,31]`. A vector changed by insertion must have nondecreasing
 keys at checked completion. Allow duplicates and temporary inversions
 repaired later in the patch. Never sort. A bad final order fails the
-whole patch, including edits to other fields. A failed child reports its
+whole patch, including edits to other fields. Use `edit` or `editInto`
+to enforce final key order. Low-level `tryApplyRequest` can return
+`Applied` for an unsorted result. Its caller must check ordering before
+publishing the document. A failed child reports its
 relative path and zero-based operation stack. A final document failure
 has no synthetic child index. Never publish a partial result.
 
