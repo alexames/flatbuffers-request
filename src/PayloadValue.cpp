@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "ElementIndex.hpp"
+#include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
+#include "TableJson.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/util.h"
 
@@ -374,11 +376,8 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
   return true;
 }
 
-bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
-               int depth);
-
-bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
-               int depth) {
+bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
+               bool tableJson = false) {
   skipWhitespace(text);
   if (text.empty() or depth > kMaxPayloadDepth) {
     return false;
@@ -403,7 +402,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
       }
       text.remove_prefix(1);
       builder.Key(key);
-      return takeValue(text, builder, depth + 1);
+      return takeValue(text, builder, depth + 1, tableJson);
     });
     if (not read) {
       return false;
@@ -414,8 +413,9 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
   if (c == '[') {
     text.remove_prefix(1);
     const auto start = builder.StartVector();
-    if (not takeItems(text, ']',
-                      [&] { return takeValue(text, builder, depth + 1); })) {
+    if (not takeItems(text, ']', [&] {
+          return takeValue(text, builder, depth + 1, tableJson);
+        })) {
       return false;
     }
     builder.EndVector(start, false, false);
@@ -436,6 +436,17 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
   const auto name = takeIdentifier(rest);
   if (name == "true" or name == "false") {
     builder.Bool(name == "true");
+    text = rest;
+    return true;
+  }
+  if (tableJson && !name.empty() && name != "inf" && name != "infinity"
+      && name != "nan") {
+    // A table can omit an optional value with null, and union tags can
+    // be unquoted. ParseJson still checks the original token syntax.
+    if (name == "null")
+      builder.Null();
+    else
+      builder.String(name.data(), name.size());
     text = rest;
     return true;
   }
@@ -589,6 +600,138 @@ bool structListFits(const reflection::Schema* schema,
   }
   return true;
 }
+
+// Preserve the incoming token kinds until the scalar checks have run.
+// FlatBuffers' JSON reader otherwise accepts strings as numbers, nonzero
+// integers as true and overflowing finite floats as infinity.
+struct TableTokens {
+  const reflection::Schema& schema;
+  using Value = flexbuffers::Reference;
+
+  bool negativeNaN = false;
+
+  // First validate token kinds. Only a negative NaN needs a second walk
+  // over the parsed document to restore the sign discarded by ParseJson.
+  bool object(const reflection::Object& def, Value token,
+              uint8_t* bytes = nullptr) {
+    if (!token.IsMap()) return false;
+    const auto map = token.AsMap();
+    const auto keys = map.Keys();
+    const auto values = map.Values();
+    for (size_t i = 0; i < keys.size(); ++i) {
+      // Match the default parser policy of rejecting unknown fields.
+      const auto* field = def.fields()->LookupByKey(keys[i].AsKey());
+      if (!field) return false;
+      const auto& type = *field->type();
+      auto value = values[i];
+      if (value.IsNull() && !field->required() && !def.is_struct()
+          && (field->optional() || !IsScalar(type.base_type())))
+        continue;
+      const bool list = type.base_type() == reflection::Vector
+                        || type.base_type() == reflection::Vector64
+                        || type.base_type() == reflection::Array;
+      const auto kind = list ? type.element() : type.base_type();
+      Value tags;
+      if (kind == reflection::Union) {
+        const auto* tag = fbrequest::layout::discriminantField(&def, field);
+        if (!tag) return false;
+        tags = map[tag->name()->c_str()];
+      }
+      uint8_t* data = nullptr;
+      if (bytes) {
+        data = def.is_struct()
+                   ? bytes + field->offset()
+                   : reinterpret_cast<flatbuffers::Table*>(bytes)->GetAddressOf(
+                         field->offset());
+      }
+      if (list) {
+        if (!isList(value)) return false;
+        auto elements = value.AsVector();
+        if (kind == reflection::Union
+            && (!isList(tags) || tags.AsVector().size() != elements.size()))
+          return false;
+        if (data && type.base_type() != reflection::Array) {
+          const bool wide = fbrequest::layout::hasWideLength(field);
+          data += field->offset64() ? flatbuffers::ReadScalar<uint64_t>(data)
+                                    : flatbuffers::ReadScalar<uint32_t>(data);
+          if (fbrequest::layout::vectorLength(data, wide) != elements.size())
+            return false;
+          data += wide ? 8 : 4;
+        }
+        const auto stride = fbrequest::layout::elementSize(&schema, &type);
+        for (size_t j = 0; j < elements.size(); ++j) {
+          if (!fits(type, kind, elements[j], data ? data + j * stride : nullptr,
+                    kind == reflection::Union ? tags.AsVector()[j] : Value{}))
+            return false;
+        }
+      } else if (!fits(type, kind, value, data, tags))
+        return false;
+    }
+    return true;
+  }
+
+  bool fits(const reflection::Type& type, reflection::BaseType kind,
+            Value token, uint8_t* data, Value tag) {
+    switch (kind) {
+      case reflection::Obj: {
+        const auto* def = fbrequest::layout::objectOf(&schema, &type);
+        if (data && !def->is_struct())
+          data += flatbuffers::ReadScalar<uint32_t>(data);
+        return object(*def, token, data);
+      }
+      case reflection::String:
+        return token.IsString();
+      case reflection::UType:
+        return token.IsString() || scalarFits(token, reflection::UByte);
+      case reflection::Union: {
+        const auto* members = schema.enums()->Get(type.index())->values();
+        const reflection::EnumVal* selected = nullptr;
+        if (tag.IsString()) {
+          for (const auto* member : *members) {
+            if (member->name()->string_view() == tag.AsString().str()) {
+              selected = member;
+              break;
+            }
+          }
+        } else if (scalarFits(tag, reflection::UByte)) {
+          selected = members->LookupByKey(tag.AsUInt8());
+        }
+        if (!selected || !selected->union_type()) return false;
+        const auto& member = *selected->union_type();
+        if (member.base_type() == reflection::None) return token.IsNull();
+        if (data && member.base_type() == reflection::Obj
+            && fbrequest::layout::objectOf(&schema, &member)->is_struct())
+          data += flatbuffers::ReadScalar<uint32_t>(data);
+        return fits(member, member.base_type(), token, data, {});
+      }
+      case reflection::Float:
+      case reflection::Double:
+        if (token.IsFloat() && std::isnan(token.AsDouble())
+            && std::signbit(token.AsDouble())) {
+          negativeNaN = true;
+          if (data) {
+            if (kind == reflection::Float)
+              flatbuffers::WriteScalar(data,
+                                       static_cast<float>(token.AsDouble()));
+            else
+              flatbuffers::WriteScalar(data, token.AsDouble());
+          }
+        }
+        return scalarFits(token, kind);
+      default:
+        if (token.IsString() && type.index() >= 0) {
+          // A declared constant already fits its schema's underlying type.
+          // The JSON parser does the conversion and enforces its range.
+          const auto name = token.AsString().str();
+          for (const auto* member :
+               *schema.enums()->Get(type.index())->values())
+            if (name == member->name()->string_view()) return true;
+          return false;
+        }
+        return scalarFits(token, kind);
+    }
+  }
+};
 
 }  // namespace
 
@@ -802,4 +945,23 @@ bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
 
 bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder) {
   return takeValue(text, builder, 0);
+}
+
+bool fbrequest::detail::parseTableJson(flatbuffers::Parser& parser,
+                                       const reflection::Schema& schema,
+                                       const reflection::Object& root,
+                                       std::string_view text) {
+  flexbuffers::Builder tokens;
+  auto remaining = text;
+  if (!takeValue(remaining, tokens, 0, true)) return false;
+  tokens.Finish();
+  const auto value = flexbuffers::GetRoot(tokens.GetBuffer());
+  TableTokens check{schema};
+  if (!check.object(root, value) || !parser.ParseJson(text.data()))
+    return false;
+  if (!check.negativeNaN) return true;
+  auto* data = parser.builder_.GetBufferPointer();
+  if (!verifyTableStructure(&schema, &root, {data, parser.builder_.GetSize()}))
+    return false;
+  return check.object(root, value, flatbuffers::GetMutableRoot<uint8_t>(data));
 }

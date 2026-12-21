@@ -45,6 +45,8 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] R
 | `-s, --schema FILE` | Binary reflection schema (`.bfbs`) describing the buffer. **Required.** |
 | `-o, --output FILE` | Write the result to `FILE`. Default: stdout. |
 | `-i, --in-place` | Modify the input file in place (requires a file `INPUT`; not valid with `--output` or stdin). |
+| `--request-file` | Read the REQUEST argument as a filename containing one text request. |
+| `--replay ID` | Read REQUEST as a bound binary request file with the expected schema ID. |
 | `--ignore-missing` | Preserve input bytes when a standalone delete finds no target. |
 | `-h, --help` | Show usage and exit. |
 
@@ -54,6 +56,26 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] R
 |----------|-------------|
 | `REQUEST` | The request to apply, e.g. `put player.health 100`. **Required.** See [grammar.md](grammar.md). |
 | `INPUT` | The input flatbuffer file. If omitted or `-`, the buffer is read from **stdin**. |
+
+## Request files
+
+```sh
+fbrequest -s game.bfbs --request-file update.txt player.bin -o edited.bin
+fbrequest -s game.bfbs --replay game/3 update.fbrq player.bin -o edited.bin
+```
+
+Choose one file mode for an edit. The filename takes the place of the
+inline request. Stdin is reserved for the document, so `-` cannot name a
+request file. Text may span lines. Submit a single `patch` for multiple
+edits. A second independent operation is trailing input. Replay accepts
+only an `FBRQ` envelope and checks its nonempty ID against the exact ID
+you supply. Choose the ID from a trusted mapping for your BFBS. A matching
+label alone cannot establish authenticity or schema compatibility.
+
+Both modes read the whole file into memory. Only a successful request
+reaches the output step. Parse, identity, verification and patch failures
+leave existing files unchanged. The output cannot alias the request file.
+The usual in-place replacement and output I/O rules apply.
 
 ## Missing deletes
 

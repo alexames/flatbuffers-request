@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased] — 0.7.0
 
+### Added
+
+- Retain a verified request with `Request(view)`. The CLI accepts a
+  single text request with `--request-file` or a bound envelope with
+  `--replay ID`. Stdin remains available for the document.
+
 ### Removed
 
 - Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,
@@ -14,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lists replacements. Rebuild C++ callers. Wire formats are unchanged.
 
 ### Changed
+
+- Typed `put` operations now accept scalar and string spans for whole
+  vectors and `Value::table` for a finished replacement table.
 
 - `tokenize` now separates words on tabs, CR and LF as well as spaces.
   A patch opening brace begins the value even when adjacent to a word.
@@ -28,6 +37,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--output` alias of the input now fails. Pass the target path directly.
   See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
   and hard link behavior.
+
+- Table JSON now rejects lossy scalar conversions, including quoted
+  numbers, out-of-range integers and finite floats that overflow. It
+  retains declared enum names, explicit infinities and the sign of NaNs.
 
 - The CLI rejects extra positional arguments with exit status 2 before
   opening any files. Scripts that supplied multiple input files previously
