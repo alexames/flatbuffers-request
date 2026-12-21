@@ -83,6 +83,28 @@ reaches the output step. Parse, identity, verification and patch failures
 leave existing files unchanged. The output cannot alias the request file.
 The usual in-place replacement and output I/O rules apply.
 
+## Save or inspect a request
+
+```sh
+fbrequest -s game.bfbs --bind game/3 'patch {put score 10; insert scores[0] 10}' -o update.fbrq
+fbrequest -s game.bfbs --bind game/3 --request-file update.txt > update.fbrq
+fbrequest -s game.bfbs --describe game/3 update.fbrq
+fbrequest -s game.bfbs --replay game/3 update.fbrq player.bin -o edited.bin
+```
+
+`--bind ID` parses one request with the supplied schema and writes a
+binary `FBRQ` envelope to stdout or `--output`. An output file cannot
+alias the schema or request file. `--describe ID` checks the envelope
+and expected identity, then prints a canonical request line on stdout.
+Both modes require a nonempty application ID. Neither consumes a document
+or accepts edit options. Use a trusted mapping from IDs to schemas.
+
+Formatting checks the payload against the schema. A legacy put with
+an empty relative path or a table that cannot round-trip through JSON
+may be replayable but fail to format. Keep the envelope for exact replay.
+Binding and formatting cannot check document-dependent constraints such
+as the current vector length.
+
 ## Missing deletes
 
 A missing field, ancestor or vector element normally makes a delete fail
