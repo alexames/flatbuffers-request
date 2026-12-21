@@ -4,6 +4,7 @@
 #include <variant>
 
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/SchemaBuffer.hpp"
 #include "flatbuffers/idl.h"
 
 // FBREQUEST_NO_LEGACY_NAMES leaves this name available to the caller.
@@ -15,8 +16,11 @@ int main() {
           R"(table Player { health:int; } root_type Player; file_identifier "PLAY";)"))
     return 1;
   parser.Serialize();
-  const auto& schema =
-      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto* begin = parser.builder_.GetBufferPointer();
+  auto owner = fbrequest::SchemaBuffer::fromBytes(
+      {begin, begin + parser.builder_.GetSize()});
+  if (!owner) return 13;
+  const auto& schema = owner->schema();
   flatbuffers::FlatBufferBuilder initial;
   const auto start = initial.StartTable();
   initial.Finish(

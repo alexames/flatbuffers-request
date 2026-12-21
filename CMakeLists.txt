@@ -76,6 +76,7 @@ cpp_library(
             fbrequest/Inspect.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
+            fbrequest/SchemaBuffer.hpp
             fbrequest/Tokens.hpp
         PRIVATE
             Builder.cpp
@@ -93,6 +94,7 @@ cpp_library(
             Request.cpp
             RequestApply.hpp
             Inspect.cpp
+            SchemaBuffer.cpp
             StringScan.cpp
             StringScan.hpp
             ReflectionLayout.hpp

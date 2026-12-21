@@ -11,6 +11,41 @@ using namespace fbrequest;
 #ifndef FBREQUEST_NO_LEGACY_NAMES
 static_assert(std::is_same_v<serialized::Request, fbrequest::wire::Request>);
 #endif
+TEST(SchemaBuffer, VerifiesRootAndPreservesBorrowedPathsAcrossMoves) {
+  static_assert(!std::is_copy_constructible_v<SchemaBuffer>);
+  auto serialize = [](const char* definition) {
+    flatbuffers::Parser parser;
+    EXPECT_TRUE(parser.Parse(definition));
+    parser.Serialize();
+    const auto* begin = parser.builder_.GetBufferPointer();
+    return ByteBuffer(begin, begin + parser.builder_.GetSize());
+  };
+  EXPECT_EQ(SchemaBuffer::fromBytes({}).error().code, ErrorCode::InvalidSchema);
+  EXPECT_EQ(
+      SchemaBuffer::fromBytes(serialize("table Root { x:int; }")).error().code,
+      ErrorCode::InvalidSchema);
+  auto bytes = serialize("table Root { x:int; } root_type Root;");
+  auto owner = SchemaBuffer::fromBytes(bytes);
+  ASSERT_TRUE(owner);
+  bytes[4] ^= 1;
+  EXPECT_EQ(SchemaBuffer::fromBytes(bytes).error().code,
+            ErrorCode::InvalidSchema);
+  bytes[4] ^= 1;
+  bytes.resize(bytes.size() / 2);
+  EXPECT_EQ(SchemaBuffer::fromBytes(bytes).error().code,
+            ErrorCode::InvalidSchema);
+  auto path = resolvePath(owner->schema(), "x");
+  ASSERT_TRUE(path);
+  auto moved = std::move(*owner);
+  EXPECT_EQ(&path->schema(), &moved.schema());
+  auto other = SchemaBuffer::fromBytes(serialize("table T {} root_type T;"));
+  ASSERT_TRUE(other);
+  *other = std::move(moved);
+  EXPECT_EQ(&path->schema(), &other->schema());
+  EXPECT_TRUE(put(*path, 42));
+  EXPECT_TRUE(PatchBuilder(other->schema()).put("x", 42).finish());
+}
+
 TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
