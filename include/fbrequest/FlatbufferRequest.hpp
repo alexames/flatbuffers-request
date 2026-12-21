@@ -11,4 +11,5 @@
 #include "fbrequest/Parse.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
+#include "fbrequest/SchemaBuffer.hpp"
 #include "fbrequest/Tokens.hpp"

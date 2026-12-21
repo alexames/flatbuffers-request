@@ -14,6 +14,7 @@ without importing the compatibility namespace.
 | Header | API |
 | --- | --- |
 | `RequestTypes.hpp` | Owned requests, borrowed views, replay envelopes and wire types |
+| `SchemaBuffer.hpp` | Owning binary reflection schema loader |
 | `Error.hpp` | Error codes and diagnostics |
 | `Parse.hpp` | Parsing, splitting and limits |
 | `Edit.hpp` | Checked edits and edit options |
@@ -148,9 +149,36 @@ literal strings, so a name never silently selects an enum ordinal.
 
 ## Lifetime and validation
 
-Verify an external reflection schema with reflection::VerifySchemaBuffer
-before calling reflection::GetSchema. Keep the schema storage alive for all
-paths and builders that reference it. Supply aligned, finished, ordinary
+### Own a reflection schema
+
+Use `SchemaBuffer::fromBytes` to keep a binary reflection schema alive.
+It checks the BFBS identifier, FlatBuffers structure and presence of a
+non-struct root table. Supply schemas from a trusted producer such as
+`flatc`. Structural verification cannot establish that every reflected
+type index or layout is semantically correct.
+
+```cpp
+auto owner = fbrequest::SchemaBuffer::fromBytes(std::move(schemaBytes));
+if (owner) {
+  const auto& schema = owner->schema();
+  auto health = fbrequest::resolvePath(schema, "health");
+  auto change = fbrequest::PatchBuilder(schema).put("health", 100).finish();
+}
+```
+
+Passing a named byte vector copies it. Moving the vector transfers storage.
+The owner is move-only. Existing references, paths and builders continue to
+borrow the same allocation after a move. Keep the destination alive.
+Destroying or overwriting an owner invalidates references to its old storage.
+Only assign to or destroy a moved-from owner.
+
+If you manage schema storage yourself, verify it with
+`reflection::VerifySchemaBuffer` before calling `reflection::GetSchema`.
+Keep it alive and unchanged for all borrows.
+
+### Validate document buffers
+
+Supply aligned, finished, ordinary
 FlatBuffers without a size prefix. Checked source APIs reject base
 addresses that are not four-byte aligned. Eight-byte alignment is
 required for stored 64-bit scalars, offsets and lengths, and for inline

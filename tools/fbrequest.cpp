@@ -13,12 +13,11 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cxxopts.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
-#include "flatbuffers/flatbuffers.h"
-#include "flatbuffers/reflection.h"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -136,18 +135,17 @@ int main(int argc, char** argv) {
   }
 
   // Load and verify the reflection schema.
-  const auto schemaBytes = readFile(args["schema"].as<std::string>());
+  auto schemaBytes = readFile(args["schema"].as<std::string>());
   if (!schemaBytes) {
     return kRuntimeError;
   }
-  flatbuffers::Verifier schemaVerifier(schemaBytes->data(),
-                                       schemaBytes->size());
-  if (!reflection::VerifySchemaBuffer(schemaVerifier)) {
-    std::cerr << "fbrequest: not a valid binary schema (.bfbs): "
+  const auto owner =
+      fbrequest::SchemaBuffer::fromBytes(std::move(*schemaBytes));
+  if (!owner) {
+    std::cerr << "fbrequest: " << owner.error().message << ": "
               << args["schema"].as<std::string>() << '\n';
     return kRuntimeError;
   }
-  const auto* schema = reflection::GetSchema(schemaBytes->data());
 
   // Load the input flatbuffer (file or stdin).
   std::optional<Bytes> input;
@@ -162,7 +160,7 @@ int main(int argc, char** argv) {
     return kRuntimeError;
   }
 
-  const auto edited = fbrequest::edit(*schema, *input, request);
+  const auto edited = fbrequest::edit(owner->schema(), *input, request);
   if (!edited) {
     const auto& error = edited.error();
     std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
