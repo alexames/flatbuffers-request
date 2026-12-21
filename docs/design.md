@@ -67,6 +67,17 @@ copied beside the vectors without a bound of its own: a source near what a
 flatbuffer holds, or one sharing a table between many offsets, can still
 build past it.
 
+## Replay across schema revisions
+
+A raw Request contains offsets without type identity. Replay it only against
+a schema with matching field offsets, types and union tags. For persistent
+logs, bindSchema wraps those bytes with the application-owned schema version
+in an FBRQ envelope. Increment that version whenever the interpretation of
+a path or payload changes. readBound verifies the envelope, checks the
+expected identifier and returns a view into the original storage. Raw and
+bound readers are distinct. This detects accidental mismatches and does not
+authenticate the sender. Keep existing raw logs with their original schema.
+
 ## Why offset paths, not field names
 
 The parsed `Request` records numeric vtable offsets rather than field names, so

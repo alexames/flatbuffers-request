@@ -44,4 +44,10 @@ table Request {
   operation: Operation;
 }
 
+// Opt-in replay envelope. Request remains the unmodified default root.
+table BoundRequest {
+  schema_id:string (required);
+  request:[ubyte] (required);
+}
+
 root_type Request;
