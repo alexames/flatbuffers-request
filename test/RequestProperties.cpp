@@ -131,10 +131,11 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
 TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(
-    table Child { value:ulong; text:string; }
+    table Child { value:ulong; text:string; d:double; f:float; nums:[double]; }
     struct Point { x:int; y:double; }
     union Pick { Child }
-    table Root { child:Child; pick:Pick; list:[Child]; pt:Point; flags:[bool]; d:double; }
+    table Nested { child:Child; pick:Pick; points:[Point]; }
+    table Root { nested:Nested; child:Child; pick:Pick; list:[Child]; pt:Point; flags:[bool]; d:double; }
     root_type Root;
   )"));
   ASSERT_TRUE(parser.Parse(R"({child:{value:1},list:[{value:3}]})"));
@@ -150,8 +151,12 @@ TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
        R"(put pt {x:3,y:1.2345678901234567})",
        R"(put pick.Child {value:3,text:"hello"})",
        R"(put flags [true,false,1])", R"(put list [{value:1},{text:"two"}])",
-       R"(put child {text:"hello"})", "put d -0.0", "put d -inf", "put d nan",
-       "patch {}"}) {
+       R"(put child {text:"hello"})", "put child {d:1.2345678901234567}",
+       R"(put nested {pick_type:"Child",pick:{d:1.2345678901234567},child:{f:0.21},points:[{x:2,y:5e-324}]})",
+       "put child {d:5e-324}", "put list [{d:0.30000000000000004}]",
+       "put child {d:1e300,f:3.4028235e38}",
+       "put child {nums:[1.2345678901234567,5e-324,1e300]}", "put d -0.0",
+       "put d -inf", "put d nan", "patch {}"}) {
     SCOPED_TRACE(text);
     auto request = parse(schema, text);
     ASSERT_TRUE(request);
@@ -159,6 +164,7 @@ TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
     ASSERT_TRUE(description) << description.error().message;
     auto formatted = description->format();
     SCOPED_TRACE(formatted);
+    EXPECT_LT(formatted.size(), 200u);
     if (formatted.starts_with("patch {patch")) {
       ASSERT_EQ(description->children.size(), 2u);
       EXPECT_EQ(description->children[0].path, "child");

@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "ApplyInternal.hpp"
+#include "ReflectionLayout.hpp"
 
 namespace fbrequest {
 namespace {
@@ -46,6 +47,22 @@ void quote(std::string_view value, std::string& out) {
   out += '"';
 }
 
+template <typename T>
+void numberText(T number, std::string& out) {
+  if (!std::isfinite(number)) {
+    if (std::signbit(number)) out += '-';
+    out += std::isnan(number) ? "nan" : "inf";
+    return;
+  }
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), number,
+                                    std::chars_format::general);
+  const std::string_view digits(buffer,
+                                static_cast<size_t>(result.ptr - buffer));
+  out += digits;
+  if (digits.find_first_of(".eE") == std::string_view::npos) out += ".0";
+}
+
 // payloadFits has already checked every value against its destination.
 void flexText(flexbuffers::Reference value, std::string& out) {
   if (value.IsString()) {
@@ -58,19 +75,7 @@ void flexText(flexbuffers::Reference value, std::string& out) {
   } else if (value.IsUInt()) {
     out += std::to_string(value.AsUInt64());
   } else if (value.IsFloat()) {
-    const double number = value.AsDouble();
-    if (!std::isfinite(number)) {
-      if (std::signbit(number)) out += '-';
-      out += std::isnan(number) ? "nan" : "inf";
-      return;
-    }
-    char buffer[64];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), number,
-                                      std::chars_format::general);
-    const std::string_view digits(buffer,
-                                  static_cast<size_t>(result.ptr - buffer));
-    out += digits;
-    if (digits.find_first_of(".eE") == std::string_view::npos) out += ".0";
+    numberText(value.AsDouble(), out);
   } else {
     const bool map = value.IsMap();
     const auto values = map ? value.AsMap().Values() : value.AsVector();
@@ -87,7 +92,127 @@ void flexText(flexbuffers::Reference value, std::string& out) {
   }
 }
 
-// JSON generation can round floats or lose stored defaults. Compare copies
+// GenText rounds table floats. Walk verified fields and use round-trip
+// precision at every depth, including inline structs and vector elements.
+class TableText {
+ public:
+  const reflection::Schema& schema;
+  std::string& out;
+
+  bool object(const reflection::Object& def, const uint8_t* bytes) {
+    const auto* table =
+        def.is_struct() ? nullptr : reinterpret_cast<const Table*>(bytes);
+    out += '{';
+    bool first = true;
+    // A union discriminator must precede its value in FlatBuffers JSON.
+    for (bool tags : {true, false}) {
+      for (auto* field : *def.fields()) {
+        if (layout::isDiscriminant(field) != tags) continue;
+        const auto* data = table ? table->GetAddressOf(field->offset())
+                                 : bytes + field->offset();
+        if (!data) continue;
+        if (!first) out += ',';
+        first = false;
+        quote(field->name()->string_view(), out);
+        out += ':';
+        if (!fieldText(def, table, *field, data)) return false;
+      }
+    }
+    out += '}';
+    return true;
+  }
+
+ private:
+  bool fieldText(const reflection::Object& def, const Table* table,
+                 const reflection::Field& field, const uint8_t* data) {
+    const auto* type = field.type();
+    const auto kind = type->base_type();
+    const bool array = kind == reflection::Array;
+    if (!array && kind != reflection::Vector && kind != reflection::Vector64) {
+      uint8_t tag = 0;
+      if (kind == reflection::Union)
+        tag = table->GetField<uint8_t>(
+            layout::discriminantField(&def, &field)->offset(), 0);
+      if (kind == reflection::String)
+        data = reinterpret_cast<const uint8_t*>(
+            layout::storedString(table, &field));
+      else if ((kind == reflection::Obj
+                && !layout::objectOf(&schema, type)->is_struct())
+               || (kind == reflection::Union && tag))
+        data += flatbuffers::ReadScalar<uint32_t>(data);
+      return value(*type, kind, data, tag);
+    }
+    const bool wide = layout::hasWideLength(&field);
+    const auto* vector = array ? data : layout::storedVector(table, &field);
+    const uint64_t size =
+        array ? type->fixed_length() : layout::vectorLength(vector, wide);
+    const auto* elements = vector + (array ? 0 : wide ? 8 : 4);
+    const auto* tags =
+        type->element() == reflection::Union
+            ? table->GetPointer<const Vector<uint8_t>*>(
+                  layout::discriminantField(&def, &field)->offset())
+            : nullptr;
+    const size_t stride = layout::elementSize(&schema, type);
+    out += '[';
+    for (uint64_t i = 0; i < size; ++i) {
+      if (i) out += ',';
+      const auto* item = elements + i * stride;
+      const uint8_t tag = tags ? tags->Get(static_cast<uoffset_t>(i)) : 0;
+      if (!layout::hasInlineElements(&schema, type) && (!tags || tag))
+        item += flatbuffers::ReadScalar<uint32_t>(item);
+      if (!value(*type, type->element(), item, tag)) return false;
+    }
+    out += ']';
+    return true;
+  }
+
+  bool value(const reflection::Type& type, reflection::BaseType kind,
+             const uint8_t* data, uint8_t tag) {
+    switch (kind) {
+      case reflection::Union: {
+        if (!tag) {
+          out += "null";
+          return true;
+        }
+        const auto* member =
+            layout::unionMemberType(&schema, type.index(), tag);
+        return member && value(*member, member->base_type(), data, 0);
+      }
+      case reflection::UType: {
+        const auto* member =
+            schema.enums()->Get(type.index())->values()->LookupByKey(*data);
+        if (!member) return false;
+        quote(member->name()->string_view(), out);
+        return true;
+      }
+      case reflection::Obj:
+        return object(*layout::objectOf(&schema, &type), data);
+      case reflection::String: {
+        const auto* text = reinterpret_cast<const String*>(data);
+        return flatbuffers::EscapeString(text->c_str(), text->size(), &out,
+                                         false, false);
+      }
+      case reflection::Bool:
+        out += *data ? "true" : "false";
+        break;
+      case reflection::ULong:
+        out += std::to_string(flatbuffers::ReadScalar<uint64_t>(data));
+        break;
+      case reflection::Double:
+        numberText(flatbuffers::ReadScalar<double>(data), out);
+        break;
+      case reflection::Float:
+        numberText(flatbuffers::ReadScalar<float>(data), out);
+        break;
+      default:
+        if (!IsScalar(kind)) return false;
+        out += std::to_string(flatbuffers::GetAnyValueI(kind, data));
+    }
+    return true;
+  }
+};
+
+// JSON parsing can drop explicitly stored defaults. Compare copies
 // in a common field order, independent of vtable and string sharing.
 ByteBuffer normalized(const reflection::Schema& schema,
                       const reflection::Object& def, const uint8_t* bytes) {
@@ -103,13 +228,10 @@ bool tableText(const reflection::Schema& schema, const reflection::Object& def,
   bytes = alignPayload(bytes, storage);
   if (!verifyTableBuffer(&schema, &def, bytes, {})) return false;
   Parser parser;
-  parser.opts.strict_json = true;
-  parser.opts.indent_step = -1;
-  parser.opts.json_nested_flatbuffers = false;
-  parser.opts.json_nested_flexbuffers = false;
   std::string json;
   if (!parser.Deserialize(&schema) || !parser.SetRootType(def.name()->c_str())
-      || flatbuffers::GenText(parser, bytes.data(), &json)
+      || !TableText{schema, json}.object(
+          def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
       || !parser.ParseJson(json.c_str()))
     return false;
   auto rebuilt = parser.builder_.GetBufferSpan();
