@@ -93,7 +93,7 @@ Bytes buildSource(const reflection::Schema* schema,
       flatbuffers::Offset<flatbuffers::Table>(fbb.EndTable(fbb.StartTable())));
   auto current = finished(fbb);
   for (const auto* text : requests) {
-    const auto request = fbrequest::parseFlatbufferRequest(schema, text);
+    const auto request = fbrequest::parse(*schema, text);
     if (not request) {
       fail("a request building the fixture does not parse");
     }
@@ -101,7 +101,7 @@ Bytes buildSource(const reflection::Schema* schema,
     flatbuffers::FlatBufferBuilder next;
     const auto applied = fbrequest::tryApplyRequest(
         next, schema, flatbuffers::GetAnyRoot(source.data()),
-        flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
+        &request->serialized());
     if (applied.outcome != fbrequest::ApplyOutcome::Applied) {
       fail("a request building the fixture is not applied");
     }
@@ -404,7 +404,7 @@ void applyToEverySource(const uint8_t* request, size_t heldBytes) {
       continue;
     }
     fbb.Finish(applied.root);
-    if (not fbrequest::verifyBuffer(built.schema,
+    if (not fbrequest::verifyBuffer(*built.schema,
                                     {fbb.GetBufferPointer(), fbb.GetSize()})) {
       fail("an Applied request built a buffer that does not verify");
     }

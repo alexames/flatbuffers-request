@@ -592,14 +592,6 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   return std::move(*result);
 }
 
-std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
-    const reflection::Schema* schema, std::string_view text) {
-  if (!schema) return std::nullopt;
-  auto request = parse(*schema, text);
-  if (!request) return std::nullopt;
-  return std::move(*request).release();
-}
-
 std::optional<fbrequest::Path> fbrequest::resolvePath(
     const reflection::Schema& schema, std::string_view text) {
   if (!schema.root_table() || schema.root_table()->is_struct() || text.empty()

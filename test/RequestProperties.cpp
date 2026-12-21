@@ -477,15 +477,17 @@ TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {
         EXPECT_EQ(expected.error().code, *scenario.failure);
         expectSame(expected, patched);
       } else {
-        ASSERT_TRUE(verifyBuffer(&schema, *expected));
-        ASSERT_TRUE(verifyBuffer(&schema, *patched));
+        ASSERT_TRUE(verifyBuffer(schema, *expected));
+        ASSERT_TRUE(verifyBuffer(schema, *patched));
         // The patch executor copies its last intermediate. This can change
         // field layout. Compare the bytes in a common traversal order here
         // and require exact output bytes within each execution route below.
         if (*expected != *patched) {
           auto ordered = copyBuffer(schema, *expected, pooling);
           ASSERT_TRUE(ordered);
-          EXPECT_EQ(ordered, copyBuffer(schema, *patched, pooling));
+          auto normalized = copyBuffer(schema, *patched, pooling);
+          ASSERT_TRUE(normalized);
+          EXPECT_EQ(*ordered, *normalized);
         }
         std::string json, patchJson;
         ASSERT_EQ(flatbuffers::GenText(parser, expected->data(), &json),

@@ -8,8 +8,7 @@ CMAKE_PREFIX_PATH pointing at the installation and FlatBuffers.
 ## Choose a header
 
 Include individual headers under `fbrequest/` for new code. For example,
-`#include <fbrequest/Edit.hpp>` provides checked text and request edits
-without importing the compatibility namespace.
+`#include <fbrequest/Edit.hpp>` provides checked text and request edits.
 
 | Header | API |
 | --- | --- |
@@ -24,20 +23,10 @@ without importing the compatibility namespace.
 | `Path.hpp`, `Inspect.hpp` | Path resolution and checked reads |
 | `Tokens.hpp` | Tokenization |
 | `Apply.hpp` | Low-level application with trusted pointers |
-| `Legacy.hpp` | Deprecated parse, apply and copy functions |
 
-`tryApplyRequest` and legacy `applyRequest` require a trusted schema, a
-verified source table and a verified wire request. Legacy `copyTable`
-requires trusted source bytes. Use the checked span APIs for external
-buffers. The caller always supplies a valid, live reflection schema.
-
-For 0.6 compatibility, `Request.hpp` wraps `RequestTypes.hpp` and makes
-`fbrequest::wire` available through the global `serialized` namespace.
-`Legacy.hpp` and the umbrella `FlatbufferRequest.hpp` include that wrapper.
-Define `FBREQUEST_NO_LEGACY_NAMES` before the first library include to
-disable the alias, or switch to the focused headers. Existing code that
-relied on an indirect import from `Builder.hpp` can include `Request.hpp`
-explicitly during migration.
+`tryApplyRequest` requires a trusted schema, a verified source table and a
+verified request. Use checked span APIs for external buffers. Keep the
+schema alive throughout all operations and borrows.
 
 ## Choose an entry point
 
@@ -50,7 +39,7 @@ explicitly during migration.
 | Serialized bytes to retain | Request::fromBytes | Optional owner accepting a moved vector |
 | Schema and typed values | put, remove, PatchBuilder | Owned request or construction error |
 | Source span and text or view | edit | Finished byte vector or Error |
-| Reusable independent builder and view | editInto | Success or Error |
+| Reusable independent builder and view | editInto | Verified DocumentView of the destination or Error |
 | Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
 | Schema, source span and text path | get, exists | ReadResult or presence flag, or Error |
 
@@ -59,8 +48,8 @@ explicitly during migration.
 Pass an existing schema by reference and finished source bytes by
 `std::span<const uint8_t>`. Use `RequestView` for a verified envelope
 whose storage you retain, and `Request` when transferring ownership.
-`verifyBuffer(schema, source)` checks a span. The pointer overload remains
-available for callers with nullable schemas. Low-level
+`verifyBuffer(schema, source)` checks a span. Check nullable pointers
+before passing a schema by reference. Low-level
 `tryApplyRequest(builder, schema, table, view)` accepts a trusted table
 reference. A verified request cannot establish the validity or lifetime of
 that source. Use `edit` to perform both checks.
@@ -82,9 +71,9 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
 - Raw `fromBytes` loaders give an empty optional for unusable bytes.
   Callers must provide aligned, live storage to a borrowed loader.
   For schema identity diagnostics use a bound envelope and `readBound`.
-- `copyBuffer` and `tryCopyTable` give a single refusal result. On failure,
-  call `verifyBuffer` to distinguish malformed input from a valid layout
-  that the library cannot copy faithfully.
+- `copyBuffer` returns `InvalidSchema` for a missing table root,
+  `InvalidSource` for invalid bytes and `Refused` for a layout that cannot
+  be copied faithfully. Low-level `tryCopyTable` returns a null offset on failure.
 
 ## Typed values
 
@@ -95,10 +84,8 @@ Keep that schema alive and unchanged through construction. Each write
 still validates the operation and value. The resulting request owns its
 bytes and requires a compatible schema for replay.
 
-`Value::encode()` is a compatibility method for a private payload format.
-It is deprecated under `FBREQUEST_WARN_DEPRECATED`. Pass values directly to
-`put` or `PatchBuilder::put` and persist the resulting request's `bytes()`
-or transfer ownership with `std::move(request).release()`.
+Pass values directly to `put` or `PatchBuilder::put`. Persist the resulting
+request's `bytes()` or transfer ownership with `std::move(request).release()`.
 
 Both `put` and `PatchBuilder::put` accept actual booleans, numbers and
 narrow strings. A non-null `const char*` is a null-terminated string.
@@ -339,7 +326,7 @@ on every call.
 Pass a `DocumentView` to `edit`, `editInto`, `copyBuffer` or `tryCopyTable`
 to reuse input verification. Copies still check fidelity. Edits still
 validate the request, enforce limits and check the finished output.
-The view overload of `editInto` returns a verified borrow of the finished
+Each overload of `editInto` returns a verified borrow of the finished
 destination. Alternate independent builders to reuse each checked result.
 
 ```cpp
@@ -432,17 +419,21 @@ to include the new member or use named fields.
 
 copyBuffer returns a finished faithful copy. tryCopyTable builds an unfinished
 root in the supplied builder. Both refuse layouts that would lose data.
-The legacy copyTable accepts trusted bytes, can be lossy and finishes the builder.
 
-## Migrating legacy callers
+## Migrating from 0.6
 
-`parseFlatbufferRequest`, `applyRequest` and `copyTable` are deprecated.
-Existing calls still compile by default, including with warnings as errors.
-Define `FBREQUEST_WARN_DEPRECATED` before including any library headers to
-enable compiler diagnostics. For example, add
-`target_compile_definitions(my_app PRIVATE FBREQUEST_WARN_DEPRECATED)`
-to a migration build. The legacy functions remain available through the
-0.6.x series. Removal requires an announced breaking release.
+Version 0.7 changes C++ interfaces. Rebuild dependents and request version
+0.7 in CMake. The serialized request and replay envelope formats are unchanged.
+
+| Previous use | 0.7 replacement |
+| --- | --- |
+| `Legacy.hpp`, `Request.hpp` | Include the relevant headers above or `fbrequest/FlatbufferRequest.hpp` |
+| `serialized::` | `fbrequest::wire::` |
+| `FBREQUEST_WARN_DEPRECATED`, `FBREQUEST_NO_LEGACY_NAMES` | Remove these definitions |
+| `Value::encode()` | Build a typed request and persist its bytes |
+| `verifyBuffer(pointer, bytes)` | Check the pointer and pass `*pointer` |
+| `expected<void, Error>` from span-based `editInto` | Check the returned `expected<DocumentView, Error>` and release any borrows before builder reuse |
+| `optional<ByteBuffer>` from `copyBuffer` | Check the returned `expected<ByteBuffer, Error>` and use `error().code` on failure |
 
 ### Parse and edit finished bytes
 
@@ -483,9 +474,9 @@ applied root. The checked `edit` API handles verification and finishing.
 
 ### Copy without losing fields
 
-The old `copyTable` finishes the builder itself and can drop data. For
-owned finished bytes use `copyBuffer(schema, source)` and check for
-`std::nullopt`. To supply a builder, finish the successful copy once.
+The removed `copyTable` finished the builder itself and could drop data. For
+owned finished bytes use `copyBuffer(schema, source)` and check the
+result before accessing its bytes. To supply a builder, finish the successful copy once.
 
 ```cpp
 flatbuffers::FlatBufferBuilder copy;

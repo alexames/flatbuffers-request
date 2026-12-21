@@ -109,24 +109,24 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const auto* schema = reflection::GetSchema(schemaBfbs().data());
   std::string_view request(reinterpret_cast<const char*>(data), size);
 
-  auto parsed = fbrequest::parseFlatbufferRequest(schema, request);
+  auto parsed = fbrequest::parse(*schema, request);
   if (parsed) {
     // The apply takes only a request that passes the Request verifier, so
     // every request the parser writes must pass it.
-    auto verifier = flatbuffers::Verifier(parsed->data(), parsed->size());
+    auto verifier =
+        flatbuffers::Verifier(parsed->bytes().data(), parsed->bytes().size());
     if (not fbrequest::wire::VerifyRequestBuffer(verifier)) {
       std::fputs("a parsed request does not pass the verifier\n", stderr);
       std::abort();
     }
-    const auto* root =
-        flatbuffers::GetRoot<fbrequest::wire::Request>(parsed->data());
+    const auto* root = &parsed->serialized();
     if (not operationFits(root->operation_type(), root->operation())) {
       return 0;
     }
     flatbuffers::FlatBufferBuilder fbb;
     const auto applied = fbrequest::tryApplyRequest(
         fbb, schema, flatbuffers::GetAnyRoot(emptyRoot().data()),
-        flatbuffers::GetRoot<fbrequest::wire::Request>(parsed->data()));
+        &parsed->serialized());
     if (applied.outcome == fbrequest::ApplyOutcome::Applied) {
       fbb.Finish(applied.root);
     }

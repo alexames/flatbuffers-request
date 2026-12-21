@@ -7,7 +7,7 @@
 #include "fbrequest/SchemaBuffer.hpp"
 #include "flatbuffers/idl.h"
 
-// FBREQUEST_NO_LEGACY_NAMES leaves this name available to the caller.
+// The umbrella header leaves this global name available to callers.
 struct serialized {};
 
 int main() {

@@ -31,8 +31,6 @@ struct detail::ValueEncoder {
   }
 };
 
-ByteBuffer Value::encode() const { return detail::ValueEncoder::encode(*this); }
-
 namespace {
 using Update = fbrequest::wire::OperationUnion;
 std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,

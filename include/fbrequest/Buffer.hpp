@@ -1,8 +1,9 @@
 #pragma once
 #include <cstdint>
-#include <optional>
+#include <expected>
 #include <span>
 
+#include "fbrequest/Error.hpp"
 #include "fbrequest/Inspect.hpp"
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
@@ -21,8 +22,9 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
     flatbuffers::FlatBufferBuilder& builder, const reflection::Schema& schema,
     std::span<const uint8_t> source, bool useStringPooling = false);
 
-// Return an owned, finished copy or nullopt if any field would be lost.
-[[nodiscard]] std::optional<ByteBuffer> copyBuffer(
+// Return an owned, finished copy. InvalidSchema and InvalidSource identify
+// verification failures. Refused means the copy would lose information.
+[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     bool useStringPooling = false);
 
@@ -30,7 +32,7 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 [[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> tryCopyTable(
     flatbuffers::FlatBufferBuilder& builder, DocumentView source,
     bool useStringPooling = false);
-[[nodiscard]] std::optional<ByteBuffer> copyBuffer(
+[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
     DocumentView source, bool useStringPooling = false);
 
 // Whether `buffer` is a finished flatbuffer whose root is a table of
@@ -49,10 +51,6 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 //     structs with alignment of eight or more. Misaligned buffers fail.
 // @return True where every field verifies; false for anything shorter than a
 //     root offset, and for a buffer of FLATBUFFERS_MAX_BUFFER_SIZE or more.
-[[nodiscard]] bool verifyBuffer(const reflection::Schema* schema,
+[[nodiscard]] bool verifyBuffer(const reflection::Schema& schema,
                                 std::span<const uint8_t> buffer);
-[[nodiscard]] inline bool verifyBuffer(const reflection::Schema& schema,
-                                       std::span<const uint8_t> buffer) {
-  return verifyBuffer(&schema, buffer);
-}
 }  // namespace fbrequest

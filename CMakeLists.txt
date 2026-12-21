@@ -20,7 +20,7 @@ endif()
 unset(_fbrequest_top_level)
 
 project(FlatbuffersRequest
-  VERSION 0.6.0
+  VERSION 0.7.0
   DESCRIPTION "Reflection-driven put/patch/delete requests for FlatBuffers"
   HOMEPAGE_URL "https://github.com/alexames/flatbuffers-request"
   LANGUAGES CXX)
@@ -41,7 +41,7 @@ include(Targets)
 find_package(flatbuffers CONFIG REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Schema -> generated C++ (serialized::Request and friends)
+# Schema -> generated C++ (fbrequest::wire::Request and friends)
 #
 # SCHEMA_ROOT_DIR is the schemas/ dir so the schema's own subdirectory
 # (fbrequest/) becomes the generated header's include prefix, i.e. the code
@@ -68,7 +68,6 @@ cpp_library(
             fbrequest/Buffer.hpp
             fbrequest/Describe.hpp
             fbrequest/Edit.hpp
-            fbrequest/Legacy.hpp
             fbrequest/Parse.hpp
             fbrequest/RequestTypes.hpp
             fbrequest/Builder.hpp
@@ -76,7 +75,6 @@ cpp_library(
             fbrequest/Path.hpp
             fbrequest/Inspect.hpp
             fbrequest/FlatbufferRequest.hpp
-            fbrequest/Request.hpp
             fbrequest/SchemaBuffer.hpp
             fbrequest/Tokens.hpp
         PRIVATE
@@ -297,7 +295,7 @@ if(FBREQUEST_INSTALL)
   write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"
-    COMPATIBILITY SameMajorVersion)
+    COMPATIBILITY SameMinorVersion)
   install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfigVersion.cmake"

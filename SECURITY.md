@@ -3,18 +3,14 @@
 ## Threat model
 
 `flatbuffers-request` parses **request text** and applies it against a
-**reflection schema** and a **source buffer**. Treat all three as potentially
-untrusted:
+**reflection schema** and a **source buffer**. Use a trusted schema producer.
+`SchemaBuffer::fromBytes` checks structure but cannot establish semantic
+validity of all reflected type indices and layouts.
 
-- `parseFlatbufferRequest` scans arbitrary caller-supplied strings.
-- `applyRequest` performs reflection-driven pointer and offset arithmetic while
-  rebuilding a buffer.
-
-Malformed *request text* is expected and handled: the parser returns
-`std::nullopt` rather than crashing. Malformed or adversarial **schemas** and
-**source buffers** are outside the current hardening guarantees — callers should
-verify a source buffer against its schema (e.g. `flatbuffers::Verify`) before
-applying a request to it, as the tests do.
+`parse` returns a structured error for malformed request text. Use `edit` or
+`editInto` with aligned source bytes for checked application. The low-level
+`tryApplyRequest` requires an already verified source and wire request.
+See the [API guide](docs/api.md) for lifetimes and resource limits.
 
 The apply path is exercised under AddressSanitizer / UndefinedBehaviorSanitizer
 in CI and has a libFuzzer target ([fuzz/](fuzz/)). Reports of crashes,

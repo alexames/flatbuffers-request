@@ -1,3 +1,5 @@
+#include <utility>
+
 #include "ApplyInternal.hpp"
 using namespace fbrequest::detail;
 void fbrequest::finishBuffer(FlatBufferBuilder& builder,
@@ -7,19 +9,6 @@ void fbrequest::finishBuffer(FlatBufferBuilder& builder,
   builder.Finish(root, id && id->size() == flatbuffers::kFileIdentifierLength
                            ? id->c_str()
                            : nullptr);
-}
-
-flatbuffers::Offset<const flatbuffers::Table*> fbrequest::copyTable(
-    FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const uint8_t* ptr, bool useStringPooling) {
-  if (!schema || !schema->root_table() || schema->root_table()->is_struct()
-      || !ptr)
-    return 0;
-  const auto table = Offset<const Table*>(
-      copyTableDeep(fbb, schema, schema->root_table(),
-                    flatbuffers::GetAnyRoot(ptr), useStringPooling));
-  finishBuffer(fbb, *schema, table);
-  return table;
 }
 
 fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
@@ -95,18 +84,10 @@ fbrequest::ApplyResult fbrequest::tryApplyRequest(
                                       kLargestGrownVectorBytes);
 }
 
-bool fbrequest::verifyBuffer(const reflection::Schema* schema,
+bool fbrequest::verifyBuffer(const reflection::Schema& schema,
                              std::span<const uint8_t> buffer) {
-  return schema && schema->root_table()
-         && verifyTableStructure(schema, schema->root_table(), buffer);
-}
-
-flatbuffers::Offset<const flatbuffers::Table*> fbrequest::applyRequest(
-    FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const fbrequest::wire::Request* request,
-    bool useStringPooling) {
-  return tryApplyRequest(fbb, schema, sourceTable, request, useStringPooling)
-      .root;
+  return schema.root_table()
+         && verifyTableStructure(&schema, schema.root_table(), buffer);
 }
 flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
     FlatBufferBuilder& builder, const reflection::Schema& schema,
@@ -128,20 +109,22 @@ flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
                        useStringPooling);
 }
 
-std::optional<fbrequest::ByteBuffer> fbrequest::copyBuffer(
+std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     bool useStringPooling) {
   auto view = DocumentView::fromBytes(schema, source);
-  if (!view) return std::nullopt;
+  if (!view) return std::unexpected(std::move(view.error()));
   return copyBuffer(*view, useStringPooling);
 }
 
-std::optional<fbrequest::ByteBuffer> fbrequest::copyBuffer(
+std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
     DocumentView source, bool useStringPooling) {
   const auto& schema = source.schema();
   FlatBufferBuilder builder;
   const auto root = tryCopyTable(builder, source, useStringPooling);
-  if (root.IsNull()) return std::nullopt;
+  if (root.IsNull())
+    return std::unexpected(
+        Error{ErrorCode::Refused, "cannot copy all stored fields faithfully"});
   finishBuffer(builder, schema, root);
   const auto* bytes = builder.GetBufferPointer();
   return ByteBuffer(bytes, bytes + builder.GetSize());
