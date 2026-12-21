@@ -567,9 +567,7 @@ std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
   if (text.find('\0') != std::string_view::npos) return std::nullopt;
   auto operation = parseFlatbufferOperationEnum(&text);
   if (!operation) return std::nullopt;
-  text.remove_prefix(std::min(text.find_first_not_of(space), text.size()));
-  const auto path = text.substr(0, text.find_first_of(" \t\r\n{"));
-  text.remove_prefix(path.size());
+  const auto path = detail::takeWord(text, space, " \t\r\n{");
   if (*operation == Operation::Put && text.starts_with("{"))
     return std::nullopt;
   text.remove_prefix(std::min(text.find_first_not_of(space), text.size()));

@@ -180,6 +180,18 @@ TEST(ParseError, IdentifiesNestedOperationAndValue) {
   EXPECT_TRUE(fbrequest::parse(schema, "put x 1"));
 }
 
+TEST(RequestTokensTest, KeepsExactSuffixAndPartialInput) {
+  constexpr auto text = std::string_view("  put   items[2].name  \"a b\"  ");
+  constexpr auto tokens = fbrequest::tokenize(text);
+  static_assert(tokens.path == "items[2].name");
+  static_assert(tokens.value == text.substr(tokens.valueOffset));
+  EXPECT_EQ(tokens.value, "\"a b\"  ");
+  EXPECT_EQ(fbrequest::tokenize("put\tx 3").operation, "put\tx");
+  EXPECT_TRUE(fbrequest::tokenize("put x").value.empty());
+  EXPECT_EQ(fbrequest::tokenize("delete x ").valueOffset, 9U);
+  EXPECT_FALSE(fbrequest::split("put x"));
+}
+
 TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(
