@@ -715,8 +715,8 @@ void locateError(const reflection::Schema& schema, RequestView request,
 
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
-                const void* operation, std::optional<Error>* error,
-                size_t tableDepth) {
+                const void* operation, ValidationPhase phase,
+                std::optional<Error>* error, size_t tableDepth) {
   if (!operation) return false;
   const Vector<uint32_t>* offsets = nullptr;
   switch (type) {
@@ -744,10 +744,11 @@ bool wellFormed(const reflection::Schema* schema,
   }
   // Only a put creates the missing tables on its path. Checked edits must
   // produce a buffer a subsequent edit can verify with the same defaults.
-  if (error && type == Operation::Put
+  if (phase == ValidationPhase::Application && type == Operation::Put
       && tableDepth > flatbuffers::Verifier::Options{}.max_depth) {
-    *error = Error{ErrorCode::ResourceLimit,
-                   "put path exceeds verifier table depth"};
+    if (error)
+      *error = Error{ErrorCode::ResourceLimit,
+                     "put path exceeds verifier table depth"};
     return false;
   }
   if (type != Operation::Patch) return true;
@@ -756,8 +757,8 @@ bool wellFormed(const reflection::Schema* schema,
   const auto* updates = patch->updates();
   if (!types || !updates || types->size() != updates->size()) return false;
   for (uoffset_t i = 0; i < updates->size(); ++i) {
-    if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), error,
-                    tableDepth)) {
+    if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), phase,
+                    error, tableDepth)) {
       if (error && *error)
         (*error)->operations.insert((*error)->operations.begin(), i);
       return false;

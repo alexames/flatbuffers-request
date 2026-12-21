@@ -39,6 +39,8 @@ jobs:
             $EXTRA
       - name: Build
         run: cmake --build build
+      - name: Audit declared target inputs
+        run: cmake --build build --target targets_audit
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Build the standalone installed-package example

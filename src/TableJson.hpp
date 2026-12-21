@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 #include "flatbuffers/idl.h"
 #include "flatbuffers/reflection.h"
 
@@ -18,4 +20,9 @@ inline bool prepareTableParser(flatbuffers::Parser& parser,
   }
   return true;
 }
+
+// Input is the remaining suffix of a NUL-terminated request.
+bool parseTableJson(flatbuffers::Parser& parser,
+                    const reflection::Schema& schema,
+                    const reflection::Object& root, std::string_view text);
 }  // namespace fbrequest::detail

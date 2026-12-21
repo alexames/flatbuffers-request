@@ -69,7 +69,7 @@ using Result = std::expected<ByteBuffer, Error>;
 struct Step {
   std::string path;
   std::string literal = {};
-  // Composite values are currently available only via text.
+  // Omit the typed value when this scenario exercises the text path only.
   std::optional<Value> value = {};
 
   std::string text() const {
@@ -130,6 +130,88 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
+TEST(TypedComposites, OwnsSpansAndReplaysScopedReplacements) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  int numbers[]{-128, 0, 127};
+  std::string first = "one";
+  const std::string_view names[]{first, "two"};
+  const bool flags[]{true, false};
+  const double floats[]{1.25, 2.5};
+  const Value numbersCopy = std::span{numbers};
+  const Value namesCopy = std::span{names};
+  numbers[0] = 256;
+  first.clear();
+  PatchBuilder child(schema, "object");
+  child.put("i8_vector", numbersCopy)
+      .put("string_vector", namesCopy)
+      .put("b_vector", std::span{flags})
+      .put("f32_vector", std::span{floats});
+  auto request = PatchBuilder(schema).append(child).finish();
+  ASSERT_TRUE(request) << request.error().message;
+  auto replay = RequestView::fromBytes(request->bytes());
+  ASSERT_TRUE(replay);
+  auto actual = edit(schema, input, *replay);
+  auto expected = edit(schema, input, R"(patch {patch object {
+    put i8_vector [-128,0,127]; put string_vector ["one","two"];
+    put b_vector [true,false]; put f32_vector [1.25,2.5]}})");
+  ASSERT_TRUE(expected && actual);
+  EXPECT_EQ(*actual, *expected);
+  EXPECT_TRUE(put(schema, "i8_vector", std::span<const int>{}));
+  EXPECT_FALSE(put(schema, "string_vector", std::span<const int>{}));
+  EXPECT_FALSE(put(schema, "object_vector", std::span<const int>{}));
+  EXPECT_FALSE(put(schema, "i8_vector", std::span{numbers}));
+  EXPECT_FALSE(put(schema, "i32", numbersCopy));
+  EXPECT_FALSE(put(schema, "i32_vector[0]", numbersCopy));
+  EXPECT_FALSE(put(schema, "i32_vector", namesCopy));
+  const uint64_t big[]{UINT64_MAX};
+  EXPECT_TRUE(put(schema, "ui64_vector", std::span{big}));
+  EXPECT_FALSE(put(schema, "i64_vector", std::span{big}));
+}
+
+TEST(TypedComposites, ChecksFinishedTablesAndPreservesExplicitDefaults) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  b.ForceDefaults(true);
+  auto start = b.StartTable();
+  b.AddElement<int32_t>(matcher_test::TestSchema::VT_I32, 0, 0);
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+  auto table = Value::table({b.GetBufferPointer(), b.GetSize()});
+  b.Clear();
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  auto path = resolvePath(schema, "object");
+  ASSERT_TRUE(path);
+  auto request = put(*path, table);
+  ASSERT_TRUE(request);
+  auto output = edit(schema, input, request->view());
+  ASSERT_TRUE(output);
+  auto read = get(schema, *output, "object.i32");
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(read->stored);
+  EXPECT_EQ(std::get<int64_t>(read->value), 0);
+  EXPECT_TRUE(put(schema, "object_vector[1]", table));
+  EXPECT_FALSE(put(schema, "i32", table));
+  EXPECT_FALSE(put(schema, "object_vector", table));
+  EXPECT_FALSE(put(schema, "scalars", table));
+  EXPECT_FALSE(put(schema, "object", Value::table(input.first(3))));
+  flatbuffers::FlatBufferBuilder leaf;
+  leaf.Finish(matcher_test::CreateInteger(leaf, 7));
+  auto member = put(schema, "number.Integer",
+                    Value::table({leaf.GetBufferPointer(), leaf.GetSize()}));
+  ASSERT_TRUE(member);
+  auto byText = edit(schema, input, "put number.Integer {value:7}");
+  auto byValue = edit(schema, input, member->view());
+  ASSERT_TRUE(byText && byValue);
+  EXPECT_EQ(*byText, *byValue);
+}
+
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
   std::string bfbs;
   ASSERT_TRUE(test::loadTestSchema(bfbs));
@@ -160,6 +242,81 @@ TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
       EXPECT_EQ(std::signbit(root->f32()), sign < 0);
       EXPECT_EQ(std::signbit(root->f64()), sign < 0);
     }
+  }
+}
+
+TEST(RequestProperties, TableScalarsFollowDirectPutRules) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  for (
+      auto text :
+      {"put object.f32 1e39", "put object {f32:1e39}", "put object {f64:1e309}",
+       "put object {color:Purple}", R"(put object {color:"5"})",
+       "put object {color_vector:[Red,Unknown]}",
+       "put object {marker_vector:[{on:true,color:Purple}]}",
+       "put object {object:{b:2}}", "put object {i8:128}",
+       R"(put object {i32:"21"})", "put object {ui32:-1}",
+       "put object {b_vector:[true,2]}", "put object {i32:1e2}",
+       "put object {i32:true}", "put object_vector [{i32:1},{f32:1e39}]",
+       "put number.FloatingPoint {value:1e39}",
+       R"(put object {number_type:"Integer",number:{value:"3"}})",
+       R"(put object {number_vector_type:["FloatingPoint"],number_vector:[{value:1e39}]})"}) {
+    SCOPED_TRACE(text);
+    auto result = parse(schema, text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  }
+  for (
+      auto text :
+      {"put object {i8:-128,ui64:18446744073709551615,b:1}",
+       "put object {color:Blue}", R"(put object {color:"Blue"})",
+       "put object {color_vector:[Red,Blue]}",
+       "put object {marker_vector:[{on:true,color:Blue}]}",
+       "put object_vector [{f32:3.4028235e38},{b:false}]",
+       "put object {f32:-inf,f64:nan}", "put number.FloatingPoint {value:inf}",
+       R"(put object {number_type:Integer,number:{value:3}})",
+       R"(put object {number_vector_type:["FloatingPoint"],number_vector:[{value:1.25}]})"}) {
+    SCOPED_TRACE(text);
+    ASSERT_TRUE(parse(schema, text));
+  }
+}
+
+TEST(RequestProperties, PreservesNegativeNaNsInsideTableJson) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder fbb;
+  matcher_test::FinishTestSchemaBuffer(fbb,
+                                       matcher_test::CreateTestSchema(fbb));
+  const std::span<const uint8_t> input(fbb.GetBufferPointer(), fbb.GetSize());
+  auto request = parse(schema, R"(patch {
+    put object {f32:-nan, f64:-nan, object:{f32:-nan,f64:-nan},
+                f64_vector:[nan,-nan],number_type:FloatingPoint,number:{value:-nan}};
+    put object_vector [{f32:-nan,f64:-nan}];
+    put number.FloatingPoint {value:-nan}
+  })");
+  ASSERT_TRUE(request);
+  auto description = describe(schema, request->view());
+  ASSERT_TRUE(description) << description.error().message;
+  auto replay = parse(schema, description->format());
+  ASSERT_TRUE(replay);
+  for (auto view : {request->view(), replay->view()}) {
+    auto result = edit(schema, input, view);
+    ASSERT_TRUE(result) << result.error().message;
+    const auto* root = matcher_test::GetTestSchema(result->data());
+    for (const auto* table : {root->object(), root->object()->object(),
+                              root->object_vector()->Get(0)}) {
+      EXPECT_TRUE(std::isnan(table->f32()) && std::signbit(table->f32()));
+      EXPECT_TRUE(std::isnan(table->f64()) && std::signbit(table->f64()));
+    }
+    for (const auto* table : {root, root->object()}) {
+      const auto* number = table->number_as_FloatingPoint();
+      ASSERT_NE(number, nullptr);
+      EXPECT_TRUE(std::isnan(number->value()) && std::signbit(number->value()));
+    }
+    EXPECT_FALSE(std::signbit(root->object()->f64_vector()->Get(0)));
+    EXPECT_TRUE(std::signbit(root->object()->f64_vector()->Get(1)));
   }
 }
 
