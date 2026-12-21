@@ -95,3 +95,65 @@ has no effective scalar value. exists reports physical storage.
 copyBuffer returns a finished faithful copy. tryCopyTable builds an unfinished
 root in the supplied builder. Both refuse layouts that would lose data.
 The legacy copyTable accepts trusted bytes, can be lossy and finishes the builder.
+
+## Migrating legacy callers
+
+`parseFlatbufferRequest`, `applyRequest` and `copyTable` are deprecated.
+Existing calls still compile by default, including with warnings as errors.
+Define `FBREQUEST_WARN_DEPRECATED` before including any library headers to
+enable compiler diagnostics. For example, add
+`target_compile_definitions(my_app PRIVATE FBREQUEST_WARN_DEPRECATED)`
+to a migration build. The legacy functions remain available through the
+0.6.x series. Removal requires an announced breaking release.
+
+### Parse and edit finished bytes
+
+Replace `parseFlatbufferRequest(&schema, text)` with `parse(schema, text)`.
+The returned request owns its bytes. Keep it alive while using its view.
+Given a reflection schema reference and an aligned source span, this
+function replaces the old parse and apply sequence.
+
+```cpp
+std::expected<fbrequest::ByteBuffer, fbrequest::Error> update(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    std::string_view text) {
+  auto request = fbrequest::parse(schema, text);
+  if (!request) return std::unexpected(request.error());
+  return fbrequest::edit(schema, source, request->view());
+}
+```
+
+For a single use, `edit(schema, source, text)` combines these steps. Check
+the result before consuming the finished bytes. A missing delete gives
+`ErrorCode::NotStored`. The source stays unchanged on failure.
+
+### Apply to a trusted table
+
+Replace `applyRequest` with `tryApplyRequest` to distinguish a missing
+delete from refusal. Here `sourceTable` points into a verified source,
+`request` is an owning `Request`, and `builder` is independent scratch space.
+
+```cpp
+auto result = fbrequest::tryApplyRequest(
+    builder, &schema, sourceTable, &request.serialized());
+if (result.outcome == fbrequest::ApplyOutcome::Applied)
+  fbrequest::finishBuffer(builder, schema, result.root);
+```
+
+On `NotStored` or `Refused` the builder is unchanged. Only finish an
+applied root. The checked `edit` API handles verification and finishing.
+
+### Copy without losing fields
+
+The old `copyTable` finishes the builder itself and can drop data. For
+owned finished bytes use `copyBuffer(schema, source)` and check for
+`std::nullopt`. To supply a builder, finish the successful copy once.
+
+```cpp
+flatbuffers::FlatBufferBuilder copy;
+auto root = fbrequest::tryCopyTable(copy, schema, source);
+if (!root.IsNull()) fbrequest::finishBuffer(copy, schema, root);
+```
+
+A null root leaves the builder unchanged. In either checked copy API,
+failure means the source failed verification or could not be copied faithfully.
