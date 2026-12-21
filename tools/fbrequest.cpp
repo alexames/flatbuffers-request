@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
      cxxopts::value<std::string>())
     ("o,output", "Write the result to FILE (default: stdout)",
      cxxopts::value<std::string>(), "FILE")
+    ("ignore-missing", "Keep the original bytes for an absent standalone delete")
     ("i,in-place", "Modify the input file in place")
     ("h,help", "Show this help and exit")
     ("request", "The request, e.g. 'put player.health 100'",
@@ -160,8 +162,16 @@ int main(int argc, char** argv) {
     return kRuntimeError;
   }
 
-  const auto edited = fbrequest::edit(owner->schema(), *input, request);
-  if (!edited) {
+  const auto parsed = fbrequest::parse(owner->schema(), request);
+  const auto edited =
+      parsed ? fbrequest::edit(owner->schema(), *input, parsed->view())
+             : std::expected<Bytes, fbrequest::Error>{
+                   std::unexpected(parsed.error())};
+  const bool keepInput =
+      !edited && args.count("ignore-missing") != 0U && parsed
+      && parsed->operation() == fbrequest::Operation::Delete
+      && edited.error().code == fbrequest::ErrorCode::NotStored;
+  if (!edited && !keepInput) {
     const auto& error = edited.error();
     std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
               << error.message;
@@ -172,7 +182,8 @@ int main(int argc, char** argv) {
     std::cerr << '\n';
     return kRuntimeError;
   }
-  const auto& result = *edited;
+  if (keepInput && inPlace) return EXIT_SUCCESS;
+  const auto& result = keepInput ? *input : *edited;
 
   // Write the result: in place, to a file, or to stdout.
   if (inPlace) {

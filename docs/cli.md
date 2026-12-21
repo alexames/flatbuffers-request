@@ -8,7 +8,7 @@ place.
 ## Synopsis
 
 ```
-fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] REQUEST [INPUT]
+fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] REQUEST [INPUT]
 ```
 
 ## Options
@@ -18,6 +18,7 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] REQUEST [INPUT]
 | `-s, --schema FILE` | Binary reflection schema (`.bfbs`) describing the buffer. **Required.** |
 | `-o, --output FILE` | Write the result to `FILE`. Default: stdout. |
 | `-i, --in-place` | Modify the input file in place (requires a file `INPUT`; not valid with `--output` or stdin). |
+| `--ignore-missing` | Preserve input bytes when a standalone delete finds no target. |
 | `-h, --help` | Show usage and exit. |
 
 ## Positional arguments
@@ -26,6 +27,21 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] REQUEST [INPUT]
 |----------|-------------|
 | `REQUEST` | The request to apply, e.g. `put player.health 100`. **Required.** See [grammar.md](grammar.md). |
 | `INPUT` | The input flatbuffer file. If omitted or `-`, the buffer is read from **stdin**. |
+
+## Missing deletes
+
+A missing field, ancestor or vector element normally makes a delete fail
+with exit code 1. With `--ignore-missing`, a standalone delete that returns
+`NotStored` succeeds with exit code 0. For example,
+`fbrequest -s player.bfbs --ignore-missing -i 'delete title' player.bin`
+leaves the file untouched when the title is absent. File and stdout output
+receive the original bytes, subject to normal I/O errors. The CLI uses the
+default output limit, which covers every accepted input.
+
+Existing targets are still deleted. All patches remain strict, including
+nested and single-delete patches. Invalid paths, required fields and
+invalid documents still fail. Repeating a vector index delete can remove
+another element after the first one shifts the remaining indices.
 
 ## Getting a `.bfbs` schema
 

@@ -52,3 +52,46 @@ if(MODE STREQUAL "file")
     message(FATAL_ERROR "Unexpected CLI error (${rc}) ${message}")
   endif()
 endif()
+
+# Only an absent standalone delete may pass the input through unchanged.
+if(MODE STREQUAL "file")
+  set(original "${WORKDIR}/missing-delete.bin")
+  foreach(request "delete i8" "delete i32_vector[999]" "delete object.i32")
+    execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" "${request}" "${INPUT}"
+                    RESULT_VARIABLE rc ERROR_VARIABLE message OUTPUT_VARIABLE result)
+    if(NOT rc EQUAL 1 OR NOT message MATCHES "NotStored" OR NOT result STREQUAL "")
+      message(FATAL_ERROR "Expected strict missing delete for ${request}: ${message}")
+    endif()
+    execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --ignore-missing "${request}"
+                    INPUT_FILE "${INPUT}" OUTPUT_FILE "${original}" RESULT_VARIABLE rc)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${original}" "${INPUT}"
+                    RESULT_VARIABLE diff)
+    if(NOT rc EQUAL 0 OR NOT diff EQUAL 0)
+      message(FATAL_ERROR "Expected original bytes for ${request}")
+    endif()
+  endforeach()
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --ignore-missing "delete i32" "${INPUT}"
+                  -o "${original}" RESULT_VARIABLE rc)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${original}" "${INPUT}"
+                  RESULT_VARIABLE diff)
+  if(NOT rc EQUAL 0 OR diff EQUAL 0)
+    message(FATAL_ERROR "Stored delete should still edit the document")
+  endif()
+  foreach(request "patch {delete i8}" "patch {put i32 1; patch object {delete i32}}"
+                  "delete unknown_field")
+    execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --ignore-missing "${request}" "${INPUT}"
+                    RESULT_VARIABLE rc ERROR_VARIABLE message OUTPUT_VARIABLE result)
+    if(NOT rc EQUAL 1 OR NOT result STREQUAL "")
+      message(FATAL_ERROR "Unexpected success or output for ${request}: ${message}")
+    endif()
+  endforeach()
+elseif(MODE STREQUAL "inplace")
+  file(COPY_FILE "${INPUT}" "${out}")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --ignore-missing --in-place "delete i8" "${out}"
+                  RESULT_VARIABLE rc)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${out}" "${INPUT}"
+                  RESULT_VARIABLE diff)
+  if(NOT rc EQUAL 0 OR NOT diff EQUAL 0)
+    message(FATAL_ERROR "Missing in-place delete should leave the input alone")
+  endif()
+endif()
