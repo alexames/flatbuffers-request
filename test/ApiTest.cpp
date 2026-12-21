@@ -567,16 +567,21 @@ TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (bool nested : {false, true}) {
-    for (auto type : {Operation::Delete, Operation::Put, Operation::Patch}) {
+  constexpr auto unknown = static_cast<Operation>(255);
+  for (size_t depth : {0u, 1u, 2u}) {
+    for (auto type :
+         {Operation::Delete, Operation::Put, Operation::Patch, unknown}) {
+      if (!depth && type == unknown) continue;
+      SCOPED_TRACE(depth);
+      SCOPED_TRACE(static_cast<int>(type));
       flatbuffers::FlatBufferBuilder b;
       const auto path = b.CreateVector(std::vector<uint32_t>{});
       auto data = type == Operation::Delete ? wire::CreateDelete(b).Union()
                   : type == Operation::Put  ? wire::CreatePut(b, path).Union()
                                            : wire::CreatePatch(b, path).Union();
       auto outer = type;
-      if (nested) {
-        data = wire::CreatePatch(b, path, b.CreateVector(std::vector{type}),
+      for (size_t i = 0; i < depth; ++i) {
+        data = wire::CreatePatch(b, path, b.CreateVector(std::vector{outer}),
                                  b.CreateVector(std::vector{data}))
                    .Union();
         outer = Operation::Patch;
@@ -590,7 +595,22 @@ TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
       ASSERT_FALSE(result);
       EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
       EXPECT_EQ(scratch.GetSize(), 0U);
-      if (nested) EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+      std::vector<size_t> indices(depth, 0);
+      EXPECT_EQ(result.error().operations, indices);
+      auto description = describe(schema, *request);
+      ASSERT_FALSE(description);
+      EXPECT_EQ(description.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(description.error().operations, indices);
+      auto appended = PatchBuilder(schema)
+                          .remove("x")
+                          .append(*request)
+                          .remove("bad")
+                          .finish();
+      ASSERT_FALSE(appended);
+      indices.insert(indices.begin(), 1);
+      EXPECT_EQ(appended.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(appended.error().operations, indices);
+      EXPECT_EQ(appended.error().path, result.error().path);
     }
   }
 }

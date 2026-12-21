@@ -308,9 +308,8 @@ PatchBuilder& PatchBuilder::append(RequestView request) {
   if (!detail::wellFormed(schema_, schema_->root_table(), request.operation(),
                           wireRequest.operation(),
                           detail::ValidationPhase::Construction, &error)) {
-    if (error) return fail(std::move(*error));
-    return fail(
-        {ErrorCode::InvalidRequest, "invalid operation in appended request"});
+    detail::locateError(*schema_, request, *error);
+    return fail(std::move(*error));
   }
   wire::RequestT child;
   wireRequest.UnPackTo(&child);
