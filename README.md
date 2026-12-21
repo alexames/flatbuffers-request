@@ -59,6 +59,21 @@ aligned byte span. To reuse a request, call fbrequest::parse once and pass
 its view to edit. For double buffering, editInto accepts an independent
 scratch builder. Swap buffers only on success.
 
+### Programmatic requests
+
+Call fbrequest::put or fbrequest::remove with a schema and path for one edit.
+The typed put supports scalar and string values. For composite payloads
+use the text parser. PatchBuilder accepts an optional scope and records
+the first construction error so finish cannot return a partial patch.
+
+~~~cpp
+auto request = fbrequest::PatchBuilder(schema, "player")
+    .put("health", 100)
+    .put("name", "Alex")
+    .remove("poisoned")
+    .finish();
+~~~
+
 ### Low-level builder API
 
 ```cpp

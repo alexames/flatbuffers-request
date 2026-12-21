@@ -17,6 +17,7 @@ class Path {
   [[nodiscard]] const reflection::Schema& schema() const { return *schema_; }
   [[nodiscard]] const reflection::Field& field() const { return *field_; }
   [[nodiscard]] const reflection::Object* object() const { return object_; }
+  [[nodiscard]] bool insideStruct() const { return insideStruct_; }
   [[nodiscard]] bool isElement() const { return element_; }
   [[nodiscard]] reflection::BaseType type() const {
     const auto* t = field_->type();
@@ -42,6 +43,7 @@ class Path {
   const reflection::Field* field_{};
   const reflection::Object* object_{};
   bool element_{};
+  bool insideStruct_{};
   std::string text_;
   std::vector<uint32_t> offsets_;
 };

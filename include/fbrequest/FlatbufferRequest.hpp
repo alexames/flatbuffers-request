@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "fbrequest/Builder.hpp"
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"

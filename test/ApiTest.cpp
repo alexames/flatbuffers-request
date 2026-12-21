@@ -198,3 +198,36 @@ TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
     EXPECT_EQ(dest.GetSize(), 0U);
   }
 }
+
+TEST(TypedRequests, ConstructsAndAppliesScopedOperationsWithoutText) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Child { n:byte; s:string; } table Root { "
+                   "child:Child; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder source;
+  auto start = source.StartTable();
+  source.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+  std::span<const uint8_t> bytes(source.GetBufferPointer(), source.GetSize());
+  EXPECT_FALSE(put(schema, "child.n", 128));
+  EXPECT_FALSE(put(schema, "child.s", false));
+  EXPECT_TRUE(fbrequest::remove(schema, "child.n"));
+  auto patch = PatchBuilder(schema, "child")
+                   .put("n", 7)
+                   .put("s", "hello")
+                   .remove("n")
+                   .finish();
+  ASSERT_TRUE(patch);
+  auto result = edit(schema, bytes, patch->view());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(*result, edit(schema, bytes,
+                          R"(patch child { put n 7; put s "hello"; delete n })")
+                         .value());
+  auto invalid = PatchBuilder(schema).put("child.n", 2).put("bad", 3).finish();
+  ASSERT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().operations.front(), 1U);
+  EXPECT_TRUE(PatchBuilder(schema).finish());
+}
