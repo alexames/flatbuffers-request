@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased] — 0.7.0
 
+### Added
+
+- `toString(const Error&)` formats checked errors with the same context
+  and operation indices as the CLI.
+
 ### Removed
 
 - Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,
@@ -18,6 +23,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
   fidelity diagnostics.
+
+- A malformed FlexBuffers payload in a replayed put can now return
+  `InvalidValue` from checked edits. Callers handling `Refused` should
+  handle this code too. Low-level `tryApplyRequest` still returns `Refused`.
 
 - The CLI now replaces an in-place file after successfully closing a
   temporary sibling. A symlink destination for `--in-place` or an

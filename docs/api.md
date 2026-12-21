@@ -370,7 +370,8 @@ scratch storage independent and recreate any view after a storage swap.
 Use `Error::code` for control flow. `toString(ErrorCode)` and
 `toString(ApplyOutcome)` return stable enum names such as `NotStored`.
 Use `toString(error)` for the CLI diagnostic without the program name
-or trailing newline. Missing fields are omitted. The formatted message is
+or trailing newline. The formatted operation indices run from the outermost
+patch to the innermost child. Missing fields are omitted. The formatted message is
 for people and can change. Malformed FlexBuffers in replayed puts report
 `InvalidValue` separately from a fidelity refusal.
 The optional position is a byte offset into text. During parsing and
