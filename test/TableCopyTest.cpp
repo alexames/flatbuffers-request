@@ -1003,7 +1003,8 @@ std::vector<uint8_t> loneDiscriminant(const reflection::Schema* schema,
 }
 
 // The builders write a discriminant only beside its union, so a copy would
-// lose one stored alone. A request that writes the union writes both.
+// lose one stored alone. A scalar replacement overwrites the entire tag.
+// An indexed write would keep tags with no corresponding values.
 TEST_F(TableCopyTest, RefusesToCopyADiscriminantWithoutItsUnion) {
   for (const auto vector : {false, true}) {
     SCOPED_TRACE(vector ? "members_type" : "member_type");
@@ -1018,14 +1019,8 @@ TEST_F(TableCopyTest, RefusesToCopyADiscriminantWithoutItsUnion) {
   const auto* holder = subtable(flatbuffers::GetAnyRoot(bytes.data()),
                                 "copy_test.Root", "holder");
   expectLeaf(subtable(holder, "copy_test.Holder", "member"), 3, 0);
-  const auto grown = applied(loneDiscriminant(schema_, true),
-                             "put holder.members[0].Leaf.x 3");
-  holder = subtable(flatbuffers::GetAnyRoot(grown.data()), "copy_test.Root",
-                    "holder");
-  const auto* members = tables(holder, field("copy_test.Holder", "members"));
-  ASSERT_NE(members, nullptr);
-  ASSERT_EQ(members->size(), 1U);
-  expectLeaf(members->Get(0), 3, 0);
+  EXPECT_TRUE(refused(loneDiscriminant(schema_, true),
+                      "put holder.members[0].Leaf.x 3"));
 }
 
 // A copy driven by the schema cannot keep a field the schema does not
