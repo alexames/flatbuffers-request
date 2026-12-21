@@ -1,0 +1,270 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "ElementIndex.hpp"
+#include "PayloadValue.hpp"
+#include "RequestApply.hpp"
+#include "TableCopy.hpp"
+#include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flatbuffers.h"
+#include "flatbuffers/idl.h"
+#include "flatbuffers/reflection.h"
+
+namespace fbrequest::detail {
+using flatbuffers::FlatBufferBuilder;
+using flatbuffers::GetAnyRoot;
+using flatbuffers::GetTypeSize;
+using flatbuffers::IsScalar;
+using flatbuffers::Offset;
+using flatbuffers::Parser;
+using flatbuffers::String;
+using flatbuffers::Table;
+using flatbuffers::UnionTypeFieldSuffix;
+using flatbuffers::uoffset_t;
+using flatbuffers::Vector;
+using flatbuffers::VectorOfAny;
+using flatbuffers::voffset_t;
+using serialized::Delete;
+using serialized::FinishRequestBuffer;
+using serialized::Operation;
+using serialized::Patch;
+using serialized::Put;
+
+using fbrequest::ApplyOutcome;
+// The widest scalar a flatbuffer or a flexbuffer stores. A flexbuffer aligns
+// each value to its width from its start, and a finished flatbuffer is padded
+// so its fields align from its start too, so either is read in place only
+// from an address on this boundary.
+inline constexpr std::size_t kPayloadAlignment = 8;
+
+struct alignas(kPayloadAlignment) PayloadWord {
+  std::array<uint8_t, kPayloadAlignment> bytes;
+};
+
+inline bool isPayloadAligned(std::span<const uint8_t> bytes) {
+  return reinterpret_cast<std::uintptr_t>(bytes.data()) % kPayloadAlignment
+         == 0;
+}
+
+// `bytes`, or a copy of them in `storage` where they do not start on a
+// kPayloadAlignment boundary. A buffer nested in a request is only as aligned
+// as what carries it: a [uint8] vector's data is 4-byte aligned within the
+// request buffer, and a flexbuffer blob's only to the width of its length
+// prefix, often 1 byte. The span returned is valid while both `bytes` and
+// `storage` are.
+inline std::span<const uint8_t> alignPayload(
+    std::span<const uint8_t> bytes, std::vector<PayloadWord>& storage) {
+  if (bytes.empty() or isPayloadAligned(bytes)) {
+    return bytes;
+  }
+  storage.resize((bytes.size() + kPayloadAlignment - 1) / kPayloadAlignment);
+  std::memcpy(storage.data(), bytes.data(), bytes.size());
+  return {reinterpret_cast<const uint8_t*>(storage.data()), bytes.size()};
+}
+
+// The root table of the flatbuffer `payload` holds, which must already be
+// aligned (see alignPayload).
+inline const Table& payloadTableRoot(std::span<const uint8_t> payload) {
+  assert(payload.empty() or isPayloadAligned(payload));
+  return *GetAnyRoot(payload.data());
+}
+
+// The root of the flexbuffer `payload` holds, which must already be aligned
+// (see alignPayload).
+inline flexbuffers::Reference payloadFlexRoot(
+    std::span<const uint8_t> payload) {
+  assert(payload.empty() or isPayloadAligned(payload));
+  return flexbuffers::GetRoot(payload.data(), payload.size());
+}
+
+// The vector `fieldDef` names in `table`, or null where the buffer stores no
+// such vector, or no `table` at all.
+template <typename VectorType>
+inline const VectorType* getFieldVector(const Table* table,
+                                        const reflection::Field* fieldDef) {
+  return (table != nullptr)
+             ? table->GetPointer<const VectorType*>(fieldDef->offset())
+             : nullptr;
+}
+
+template <typename IntegerType>
+inline const Vector<IntegerType>* getFieldVI(
+    const Table* table, const reflection::Field* fieldDef) {
+  return getFieldVector<Vector<IntegerType>>(table, fieldDef);
+}
+
+inline const Vector<Offset<Table>>* getFieldVT(
+    const Table* table, const reflection::Field* fieldDef) {
+  return getFieldVector<Vector<Offset<Table>>>(table, fieldDef);
+}
+
+inline const Vector<Offset<String>>* getFieldVS(
+    const Table* table, const reflection::Field* fieldDef) {
+  return getFieldVector<Vector<Offset<String>>>(table, fieldDef);
+}
+
+inline const VectorOfAny* getFieldVA(const Table* table,
+                                     const reflection::Field* fieldDef) {
+  return getFieldVector<VectorOfAny>(table, fieldDef);
+}
+
+// TODO: The type vector should be retrievable with
+//     auto type_vec =
+//         table.GetPointer<Vector<uint8_t> *>(
+//             vec_field.offset() - sizeof(voffset_t));
+// Clean up uses of this function.
+inline const reflection::Field* getUnionTypeField(
+    const reflection::Object* tableDef, const reflection::Field* fieldDef) {
+  return tableDef->fields()->LookupByKey(
+      (fieldDef->name()->str() + UnionTypeFieldSuffix()).c_str());
+}
+
+// The discriminant of `fieldDef`'s union as `sourceTable` stores it.
+inline uint8_t storedUnionMember(const reflection::Object* tableDef,
+                                 const reflection::Field* fieldDef,
+                                 const Table* sourceTable) {
+  const auto* typeFieldDef = getUnionTypeField(tableDef, fieldDef);
+  return (sourceTable != nullptr and typeFieldDef != nullptr)
+             ? GetFieldI<uint8_t>(*sourceTable, *typeFieldDef)
+             : uint8_t{0};
+}
+
+// The object, table or struct, the member of `fieldDef`'s union with
+// discriminant `enumIndex` holds, or null where that member holds none: NONE,
+// or a discriminant the union does not declare. Taken as the path carries it,
+// so a value past a discriminant's 8 bits is undeclared rather than truncated
+// to another.
+inline const reflection::Object* getUnionMemberDef(
+    const reflection::Schema* schema, const reflection::Field* fieldDef,
+    uint32_t enumIndex) {
+  const auto* enumDef = schema->enums()->Get(fieldDef->type()->index());
+  const auto* enumValue = enumDef->values()->LookupByKey(enumIndex);
+  if (enumValue == nullptr or enumValue->union_type() == nullptr
+      or enumValue->union_type()->base_type() != reflection::Obj) {
+    return nullptr;
+  }
+  return schema->objects()->Get(enumValue->union_type()->index());
+}
+
+// The table the member with discriminant `enumIndex` holds, as
+// `getUnionMemberDef` answers it, or null for a member holding a struct as
+// well: a struct member, which a schema generated for C++ alone may have, is
+// copied whole and never edited.
+inline const reflection::Object* getUnionTableDefFromEnumIndex(
+    const reflection::Schema* schema, const reflection::Field* fieldDef,
+    uint32_t enumIndex) {
+  const auto* memberDef = getUnionMemberDef(schema, fieldDef, enumIndex);
+  return (memberDef != nullptr and not memberDef->is_struct()) ? memberDef
+                                                               : nullptr;
+}
+
+// An element of a vector of tables or of unions has to be SOME table: a
+// vector of offsets has no way to store a missing one.
+inline uoffset_t createEmptyTable(FlatBufferBuilder& fbb) {
+  return fbb.EndTable(fbb.StartTable());
+}
+
+// A copy of `stored`, the value of the member of `fieldDef`'s union with
+// discriminant `member`: a table copied deep, a struct as its bytes, a string
+// as a string. The classify pass refuses a request that would copy a member
+// the union does not declare, or a payload stored under NONE.
+inline uoffset_t copyUnionMember(FlatBufferBuilder& fbb,
+                                 const reflection::Schema* schema,
+                                 const reflection::Field* fieldDef,
+                                 uint32_t member, const Table* stored,
+                                 bool useStringPooling) {
+  return copyUnionValue(fbb, schema, fieldDef->type()->index(), member, stored,
+                        useStringPooling);
+}
+
+inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
+                              std::string_view str, bool useStringPooling) {
+  return useStringPooling ? fbb.CreateSharedString(str).o
+                          : fbb.CreateString(str).o;
+}
+
+inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
+                              const flatbuffers::String* str,
+                              bool useStringPooling) {
+  return createString(fbb, std::string_view(str->c_str(), str->size()),
+                      useStringPooling);
+}
+
+inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
+                              const flexbuffers::String& str,
+                              bool useStringPooling) {
+  return createString(fbb, std::string_view(str.c_str(), str.size()),
+                      useStringPooling);
+}
+
+inline void copyInline(FlatBufferBuilder& fbb,
+                       const reflection::Field* fieldDef, const Table* table,
+                       size_t align, size_t size) {
+  fbb.Align(align);
+  fbb.PushBytes(table->GetStruct<const uint8_t*>(fieldDef->offset()), size);
+  fbb.TrackField(fieldDef->offset(), fbb.GetSize());
+}
+
+uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
+                          const reflection::Schema* schema,
+                          const reflection::Object* tableDef,
+                          const Table* sourceTable,
+                          std::span<const uint8_t> payload,
+                          const std::span<const uint32_t> path,
+                          bool useStringPooling);
+uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
+                             const reflection::Schema* schema,
+                             const reflection::Object* tableDef,
+                             const Table* sourceTable,
+                             std::span<const uint32_t> path,
+                             bool useStringPooling);
+std::span<const uint32_t> updatePath(std::span<const uint32_t> path);
+bool canCreateTable(const reflection::Object* def,
+                    const reflection::Field* written = nullptr);
+uint8_t firstTableMember(const reflection::Schema* schema,
+                         const reflection::Field* fieldDef);
+uoffset_t copyStoredField(FlatBufferBuilder& fbb,
+                          const reflection::Schema* schema,
+                          const reflection::Object* tableDef,
+                          const reflection::Field* fieldDef,
+                          const Table* sourceTable, bool useStringPooling);
+std::vector<uoffset_t> applyRequestPut_GenerateOffsets(
+    FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const reflection::Object* tableDef, const Table* sourceTable,
+    std::span<const uint8_t> payload, std::span<const uint32_t> path,
+    bool useStringPooling);
+void applyRequestPut_BuildTableField(
+    flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const reflection::Object* tableDef, const reflection::Field* fieldDef,
+    const Table* sourceTable, std::span<const uint8_t> payload,
+    std::span<const uint32_t> path,
+    const std::vector<flatbuffers::uoffset_t>& offsets, size_t& offsetIndex);
+const reflection::Field* fieldAtOffset(const reflection::Object* objectDef,
+                                       uint32_t offset);
+bool isDiscriminator(const reflection::Field* fieldDef);
+ApplyOutcome classifyDelete(const reflection::Schema* schema,
+                            const reflection::Object* tableDef,
+                            const Table* table, std::span<const uint32_t> path);
+ApplyOutcome classifyPut(const reflection::Schema* schema,
+                         const reflection::Object* tableDef, const Table* table,
+                         std::span<const uint8_t> payload,
+                         std::span<const uint32_t> path, uint64_t growthBudget);
+std::span<const uint32_t> operationPath(const Vector<uint32_t>* offsets);
+std::span<const uint8_t> operationPayload(const Put* put);
+bool wellFormed(const reflection::Schema* schema,
+                const reflection::Object* objectDef, Operation type,
+                const void* operation);
+fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
+                                         const reflection::Schema* schema,
+                                         const Table* sourceTable,
+                                         const Patch* patch,
+                                         bool useStringPooling,
+                                         uint64_t largestGrownVectorBytes);
+}  // namespace fbrequest::detail

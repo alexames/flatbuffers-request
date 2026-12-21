@@ -1,0 +1,225 @@
+#include "ApplyInternal.hpp"
+namespace fbrequest::detail {
+// ---------------------------------------------------------------------------
+// Patch
+//
+// A Patch navigates via `offsets` to a subobject and applies a list of nested
+// operations (Put / Patch / Delete) to it. Each nested operation's offsets are
+// relative to the patched subobject, so applying it is equivalent to applying
+// the operation to the root with the patch's offsets prepended. Operations are
+// applied in sequence, threading the result of each into the next, so a Patch
+// can carry multiple independent updates.
+// ---------------------------------------------------------------------------
+
+static std::vector<uint32_t> concatPath(std::span<const uint32_t> prefix,
+                                        const Vector<uint32_t>* offsets) {
+  auto full = std::vector<uint32_t>(prefix.begin(), prefix.end());
+  full.insert(full.end(), offsets->begin(), offsets->end());
+  return full;
+}
+
+// Applies each operation in `updates` (prefixing its offsets with `prefix`) to
+// the running table, leaving the accumulated flatbuffer in `result`. The first
+// operation reads `sourceTable`; each subsequent one reads the previous
+// result.
+//
+// Answers Refused as soon as one operation is Refused against the table it
+// would edit. An operation that is NotStored builds nothing and leaves the
+// running table as it was, and the rest are still checked, so that a later
+// Refused one is not reported as NotStored; the list then answers NotStored.
+// `result` is meaningful only for Applied, and is left empty where no
+// operation built anything.
+//
+// Each put is classified against what `bytesHeld`, the bytes held beside the
+// list -- by the builder the result is folded into, and by the running table
+// of any patch the list is nested in -- and the running table the list has
+// built leave of `largestGrownVectorBytes` (see vectorGrowthBudget). So a
+// lone put in a patch grows a vector as far as it does alone, and the
+// vectors several puts grow are bounded together.
+static ApplyOutcome applyOperationList(
+    const reflection::Schema* schema, const Table* sourceTable,
+    std::span<const uint32_t> prefix,
+    const Vector<serialized::Operation>* updateTypes,
+    const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
+    uint64_t bytesHeld, uint64_t largestGrownVectorBytes,
+    flatbuffers::DetachedBuffer& result) {
+  const auto* rootDef = schema->root_table();
+
+  // An empty update list names no edit. It answers a standalone copy of the
+  // source so every caller -- a nested empty patch included -- has a buffer
+  // to thread onward.
+  if (updates->size() == 0) {
+    if (not copiesFaithfully(schema, rootDef, sourceTable)) {
+      return ApplyOutcome::Refused;
+    }
+    FlatBufferBuilder builder;
+    builder.Finish(Offset<Table>(copyTableDeep(builder, schema, rootDef,
+                                               sourceTable, useStringPooling)));
+    result = builder.Release();
+    return ApplyOutcome::Applied;
+  }
+  auto outcome = ApplyOutcome::Applied;
+  const Table* source = sourceTable;
+  // Takes `built` as the running table.
+  const auto advance = [&](flatbuffers::DetachedBuffer built) {
+    result = std::move(built);
+    source = flatbuffers::GetAnyRoot(result.data());
+  };
+  for (uoffset_t i = 0; i < updates->size(); i++) {
+    const auto* operation = updates->Get(i);
+    switch (updateTypes->Get(i)) {
+      case Operation::Patch: {
+        const auto* subpatch = static_cast<const Patch*>(operation);
+        auto nested = flatbuffers::DetachedBuffer{};
+        const auto nestedOutcome = applyOperationList(
+            schema, source, concatPath(prefix, subpatch->offsets()),
+            subpatch->updates_type(), subpatch->updates(), useStringPooling,
+            bytesHeld + result.size(), largestGrownVectorBytes, nested);
+        if (nestedOutcome == ApplyOutcome::Refused) {
+          return ApplyOutcome::Refused;
+        }
+        if (nestedOutcome == ApplyOutcome::NotStored) {
+          outcome = ApplyOutcome::NotStored;
+        }
+        if (nested.size() != 0) {
+          advance(std::move(nested));
+        }
+        break;
+      }
+      case Operation::Put: {
+        const auto* put = static_cast<const Put*>(operation);
+        auto storage = std::vector<PayloadWord>{};
+        const auto payload = alignPayload(operationPayload(put), storage);
+        const auto path = concatPath(prefix, put->offsets());
+        const auto budget = vectorGrowthBudget(bytesHeld + result.size(),
+                                               largestGrownVectorBytes);
+        if (classifyPut(schema, rootDef, source, payload, path, budget)
+            != ApplyOutcome::Applied) {
+          return ApplyOutcome::Refused;
+        }
+        FlatBufferBuilder builder;
+        builder.Finish(
+            Offset<Table>(applyRequestPut(builder, schema, rootDef, source,
+                                          payload, path, useStringPooling)));
+        advance(builder.Release());
+        break;
+      }
+      case Operation::Delete: {
+        const auto* del = static_cast<const Delete*>(operation);
+        const auto path = concatPath(prefix, del->offsets());
+        const auto deleteOutcome =
+            classifyDelete(schema, rootDef, source, path);
+        if (deleteOutcome == ApplyOutcome::Refused) {
+          return ApplyOutcome::Refused;
+        }
+        if (deleteOutcome == ApplyOutcome::NotStored) {
+          outcome = ApplyOutcome::NotStored;
+          break;
+        }
+        FlatBufferBuilder builder;
+        builder.Finish(Offset<Table>(applyRequestDelete(
+            builder, schema, rootDef, source, path, useStringPooling)));
+        advance(builder.Release());
+        break;
+      }
+      default:
+        return ApplyOutcome::Refused;
+    }
+  }
+  return outcome;
+}
+
+// A bounded set of distinct scalar writes at the root observes no preceding
+// edits. Validate every payload before copying the untouched offsets once.
+// nullopt leaves ordered, nested or overlapping edits to the general path.
+static std::optional<fbrequest::ApplyResult> batchScalars(
+    FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const Table* source, const Patch* patch, bool pooling, uint64_t budget) {
+  const auto count = patch->updates()->size();
+  if (patch->offsets()->size() != 0 || count < 2 || count > 32)
+    return std::nullopt;
+  const auto* root = schema->root_table();
+  struct Write {
+    const reflection::Field* field;
+    std::vector<PayloadWord> storage;
+    std::span<const uint8_t> payload;
+    std::span<const uint32_t> path;
+  };
+  std::vector<Write> writes;
+  writes.reserve(count);
+  for (uoffset_t i = 0; i < count; ++i) {
+    if (patch->updates_type()->Get(i) != Operation::Put) return std::nullopt;
+    const auto* put = static_cast<const Put*>(patch->updates()->Get(i));
+    const auto path = operationPath(put->offsets());
+    if (path.size() != 1) return std::nullopt;
+    const auto* field = fieldAtOffset(root, path.front());
+    if (!field || !flatbuffers::IsScalar(field->type()->base_type())
+        || isDiscriminator(field))
+      return std::nullopt;
+    if (std::any_of(writes.begin(), writes.end(),
+                    [field](const Write& w) { return w.field == field; }))
+      return std::nullopt;
+    auto& write = writes.emplace_back();
+    write.field = field;
+    write.path = path;
+    write.payload = alignPayload(operationPayload(put), write.storage);
+    if (classifyPut(schema, root, source, write.payload, path, budget)
+        != ApplyOutcome::Applied)
+      return fbrequest::ApplyResult{};
+  }
+  const auto& first = writes.front();
+  auto offsets = applyRequestPut_GenerateOffsets(
+      fbb, schema, root, source, first.payload, first.path, pooling);
+  const auto start = fbb.StartTable();
+  size_t index = 0;
+  for (const auto* field : *root->fields()) {
+    auto match =
+        std::find_if(writes.begin(), writes.end(),
+                     [field](const Write& w) { return w.field == field; });
+    const auto& write = match == writes.end() ? first : *match;
+    applyRequestPut_BuildTableField(fbb, schema, root, field, source,
+                                    write.payload, write.path, offsets, index);
+  }
+  FLATBUFFERS_ASSERT(index == offsets.size());
+  return fbrequest::ApplyResult{fbb.EndTable(start), ApplyOutcome::Applied};
+}
+
+fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
+                                         const reflection::Schema* schema,
+                                         const Table* sourceTable,
+                                         const Patch* patch,
+                                         bool useStringPooling,
+                                         uint64_t largestGrownVectorBytes) {
+  const auto* rootDef = schema->root_table();
+  const auto* updates = patch->updates();
+  if (updates->size() == 0) {
+    // A patch with no updates leaves the source unchanged.
+    if (not copiesFaithfully(schema, rootDef, sourceTable)) {
+      return {0, ApplyOutcome::Refused};
+    }
+    return {copyTableDeep(fbb, schema, rootDef, sourceTable, useStringPooling),
+            ApplyOutcome::Applied};
+  }
+
+  if (auto batch = batchScalars(
+          fbb, schema, sourceTable, patch, useStringPooling,
+          vectorGrowthBudget(fbb.GetSize(), largestGrownVectorBytes)))
+    return *batch;
+  auto result = flatbuffers::DetachedBuffer{};
+  const auto outcome = applyOperationList(
+      schema, sourceTable,
+      concatPath(std::span<const uint32_t>{}, patch->offsets()),
+      patch->updates_type(), updates, useStringPooling, fbb.GetSize(),
+      largestGrownVectorBytes, result);
+  if (outcome != ApplyOutcome::Applied) {
+    return {0, outcome};
+  }
+
+  // Fold the accumulated result into the caller's builder.
+  return {
+      copyTableDeep(fbb, schema, rootDef,
+                    flatbuffers::GetAnyRoot(result.data()), useStringPooling),
+      ApplyOutcome::Applied};
+}
+
+}  // namespace fbrequest::detail

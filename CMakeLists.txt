@@ -56,6 +56,11 @@ cpp_library(
             Builder.cpp
             Edit.cpp
             ElementIndex.hpp
+            ApplyInternal.hpp
+            ApplyPut.cpp
+            Plan.cpp
+            ApplyPatch.cpp
+            ApplyDelete.cpp
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
             PayloadValue.cpp
