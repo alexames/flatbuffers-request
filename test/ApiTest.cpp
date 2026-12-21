@@ -827,3 +827,71 @@ TEST(Inspection, DistinguishesSelectedAndActiveUnionAliases) {
   EXPECT_FALSE(none->stored);
   EXPECT_EQ(none->activeMember->value(), 0);
 }
+
+TEST(ApplicationDiagnostics, PreservesFailurePrecedenceAndNestedLocations) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Child { name:string (required); nums:[int]; }
+    union Choice { Child }
+    table Root { x:int; y:int; child:Child; choice:Choice; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto check = [&](std::string_view text, ErrorCode code,
+                         std::vector<size_t> indices, std::string_view path,
+                         EditOptions options = {}) {
+    SCOPED_TRACE(text);
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    auto replay = RequestView::fromBytes(request->bytes());
+    ASSERT_TRUE(replay);
+    flatbuffers::FlatBufferBuilder builder;
+    auto result = editInto(builder, schema, input, *replay, options);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, code);
+    EXPECT_EQ(result.error().path, path);
+    EXPECT_EQ(result.error().operations, indices);
+    EXPECT_EQ(builder.GetSize(), 0U);
+    auto direct = edit(schema, input, text, options);
+    ASSERT_FALSE(direct);
+    EXPECT_EQ(direct.error().code, code);
+    EXPECT_EQ(direct.error().path, path);
+    EXPECT_EQ(direct.error().operations, indices);
+  };
+  check("patch {put x 1; patch child {delete nums[2]}; delete y}",
+        ErrorCode::NotStored, {1, 0}, "nums[2]");
+  check("patch {delete x; patch child {put nums[1] 7}}", ErrorCode::Refused,
+        {1, 0}, "nums[1]");
+  check("delete choice.Child.nums[3]", ErrorCode::NotStored, {},
+        "choice.Child.nums[3]");
+  EditOptions options;
+  options.limits.maxVectorBytes = 4;
+  check("patch {put x 1; patch child {put name \"ok\"; put nums[2] 5}}",
+        ErrorCode::ResourceLimit, {1, 1}, "nums[2]", options);
+
+  // The envelope verifies, but the second batched scalar has a malformed
+  // FlexBuffers payload. Verify that the fast path locates that write.
+  auto request = parse(schema, "patch {put x 1;put y 2}");
+  ASSERT_TRUE(request);
+  auto bytes = std::move(*request).release();
+  const auto* patch = wire::GetRequest(bytes.data())->operation_as_Patch();
+  const auto* payload =
+      static_cast<const wire::Put*>(patch->updates()->Get(1))->payload();
+  bytes[static_cast<size_t>(payload->data() - bytes.data()) + payload->size()
+        - 1] = 0;
+  auto replay = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(replay);
+  auto result = edit(schema, input, *replay);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::Refused);
+  EXPECT_EQ(result.error().path, "y");
+  EXPECT_EQ(result.error().operations, std::vector<size_t>{1});
+  static_assert(toString(ErrorCode::NotStored) == "NotStored");
+  static_assert(toString(ApplyOutcome::Refused) == "Refused");
+}

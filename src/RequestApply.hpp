@@ -18,10 +18,21 @@ namespace detail {
 std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
     Operation operation, std::span<const uint32_t> path,
-    size_t* tableDepth = nullptr);
+    size_t* tableDepth = nullptr, std::string* spelling = nullptr);
+// Recover a canonical path relative to the failing operation's patch.
+void locateError(const reflection::Schema& schema, RequestView request,
+                 Error& error);
+
+inline Error applicationError(ApplyOutcome outcome) {
+  if (outcome == ApplyOutcome::NotStored)
+    return {ErrorCode::NotStored,
+            "the input does not store what the request deletes"};
+  return {ErrorCode::Refused, "the request cannot be applied faithfully"};
+}
 }  // namespace detail
 
-std::expected<void, Error> checkRequestLimits(RequestView request,
+std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
+                                              RequestView request,
                                               const Limits& limits);
 
 // `tryApplyRequest`, with the most bytes the vectors a request grows may take,

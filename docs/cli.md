@@ -78,3 +78,10 @@ The CLI uses the same checked edit path as the C++ API. Parse errors include
 a byte offset and the offending path where known. Nested operation indices
 start at zero. Failed validation or application returns before opening the
 destination for writing, including in-place edits.
+
+### Edit diagnostics
+
+On failure the CLI prints the error code and message to stderr, followed
+by the byte position, path and zero-based operation indices when available.
+For example, `(nums[2]) in operation[1] in operation[0]` points to the
+first child of the second operation. No edited bytes are written.

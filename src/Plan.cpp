@@ -559,7 +559,8 @@ std::span<const uint8_t> operationPayload(const Put* put) {
 // decided separately against the running source during classification.
 std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path, size_t* tableDepth) {
+    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
+    std::string* spelling) {
   const auto invalid = [] {
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
@@ -568,7 +569,15 @@ std::expected<const reflection::Object*, Error> validatePath(
   while (!path.empty()) {
     if (removing && scope->is_struct()) return invalid();
     const auto* field = fieldAtOffset(scope, path.front());
-    if (!field || isDiscriminator(field)) return invalid();
+    if (!field || isDiscriminator(field)) {
+      if (spelling)
+        *spelling += "<offset " + std::to_string(path.front()) + ">";
+      return invalid();
+    }
+    if (spelling) {
+      if (!spelling->empty()) *spelling += '.';
+      *spelling += field->name()->string_view();
+    }
     path = path.subspan(1);
     if (removing && path.empty() && field->required())
       return std::unexpected(
@@ -591,6 +600,7 @@ std::expected<const reflection::Object*, Error> validatePath(
         return nullptr;
       }
       const auto index = path.front();
+      if (spelling) *spelling += "[" + std::to_string(index) + "]";
       path = path.subspan(1);
       if (array) {
         if (index >= type->fixed_length()) return invalid();
@@ -613,6 +623,14 @@ std::expected<const reflection::Object*, Error> validatePath(
       }
       scope = getUnionTableDefFromEnumIndex(schema, field, path.front());
       if (!scope) return invalid();
+      if (spelling) {
+        const auto* entry = schema->enums()
+                                ->Get(type->index())
+                                ->values()
+                                ->LookupByKey(path.front());
+        *spelling += '.';
+        *spelling += entry->name()->string_view();
+      }
       path = path.subspan(1);
       // Removing the selected member clears a scalar union. For a vector
       // of unions it only removes one element, leaving the field stored.
@@ -629,6 +647,52 @@ std::expected<const reflection::Object*, Error> validatePath(
     if (tableDepth && !scope->is_struct()) ++*tableDepth;
   }
   return scope;
+}
+
+// Replay the failing branch only, without decoding payloads. Limit diagnostic
+// work even if the request failed the path-length check itself.
+void locateError(const reflection::Schema& schema, RequestView request,
+                 Error& error) {
+  const auto* scope = schema.root_table();
+  auto type = request.operation();
+  const auto* op = request.serialized().operation();
+  for (auto index : error.operations) {
+    if (!op || type != Operation::Patch) return;
+    const auto* patch = static_cast<const Patch*>(op);
+    if (!patch->offsets() || !patch->updates() || !patch->updates_type()
+        || index >= patch->updates()->size()
+        || index >= patch->updates_type()->size())
+      return;
+    const auto target =
+        validatePath(&schema, scope, type, operationPath(patch->offsets()));
+    if (!target || !*target) return;
+    scope = *target;
+    const auto i = static_cast<uoffset_t>(index);
+    type = patch->updates_type()->Get(i);
+    op = patch->updates()->Get(i);
+  }
+  if (!op) return;
+  const Vector<uint32_t>* offsets = nullptr;
+  switch (type) {
+    case Operation::Put:
+      offsets = static_cast<const Put*>(op)->offsets();
+      break;
+    case Operation::Delete:
+      offsets = static_cast<const Delete*>(op)->offsets();
+      break;
+    case Operation::Patch:
+      offsets = static_cast<const Patch*>(op)->offsets();
+      break;
+    default:
+      return;
+  }
+  if (!offsets) return;
+  auto path = operationPath(offsets);
+  constexpr size_t maxSteps = 256;
+  (void)validatePath(&schema, scope, type,
+                     path.first(std::min(path.size(), maxSteps)), nullptr,
+                     &error.path);
+  if (path.size() > maxSteps) error.path += "...";
 }
 
 bool wellFormed(const reflection::Schema* schema,

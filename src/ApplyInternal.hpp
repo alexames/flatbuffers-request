@@ -262,10 +262,8 @@ bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, std::optional<Error>* error,
                 size_t tableDepth = 1);
-fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
-                                         const reflection::Schema* schema,
-                                         const Table* sourceTable,
-                                         const Patch* patch,
-                                         bool useStringPooling,
-                                         GrowthBudget budget);
+fbrequest::ApplyResult applyRequestPatch(
+    FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const Table* sourceTable, const Patch* patch, bool useStringPooling,
+    GrowthBudget budget, std::vector<size_t>* failed);
 }  // namespace fbrequest::detail
