@@ -257,9 +257,9 @@ class TableCopyTest : public ::testing::Test {
   Applied applyBuilt(const std::vector<uint8_t>& initial,
                      const uint8_t* request) {
     flatbuffers::FlatBufferBuilder fbb;
-    const auto result =
-        tryApplyRequest(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-                        flatbuffers::GetRoot<serialized::Request>(request));
+    const auto result = tryApplyRequest(
+        fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request));
     if (result.outcome != ApplyOutcome::Applied) {
       EXPECT_EQ(fbb.GetSize(), 0U);
       return {result.outcome, {}};
@@ -285,10 +285,11 @@ class TableCopyTest : public ::testing::Test {
                    const std::vector<uint32_t>& path,
                    const std::vector<uint8_t>& payload) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Put,
-        serialized::CreatePut(requestBuilder, requestBuilder.CreateVector(path),
-                              requestBuilder.CreateVector(payload))
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Put,
+        fbrequest::wire::CreatePut(requestBuilder,
+                                   requestBuilder.CreateVector(path),
+                                   requestBuilder.CreateVector(payload))
             .Union()));
     return applyBuilt(initial, requestBuilder.GetBufferPointer());
   }

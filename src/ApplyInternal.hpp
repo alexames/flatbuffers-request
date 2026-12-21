@@ -18,6 +18,11 @@
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest::detail {
+using fbrequest::wire::Delete;
+using fbrequest::wire::FinishRequestBuffer;
+using fbrequest::wire::Operation;
+using fbrequest::wire::Patch;
+using fbrequest::wire::Put;
 using flatbuffers::FlatBufferBuilder;
 using flatbuffers::GetAnyRoot;
 using flatbuffers::GetTypeSize;
@@ -31,11 +36,6 @@ using flatbuffers::uoffset_t;
 using flatbuffers::Vector;
 using flatbuffers::VectorOfAny;
 using flatbuffers::voffset_t;
-using serialized::Delete;
-using serialized::FinishRequestBuffer;
-using serialized::Operation;
-using serialized::Patch;
-using serialized::Put;
 
 using fbrequest::ApplyOutcome;
 // The widest scalar a flatbuffer or a flexbuffer stores. A flexbuffer aligns

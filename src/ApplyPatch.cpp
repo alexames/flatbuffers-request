@@ -39,7 +39,7 @@ static std::vector<uint32_t> concatPath(std::span<const uint32_t> prefix,
 static ApplyOutcome applyOperationList(
     const reflection::Schema* schema, const Table* sourceTable,
     std::span<const uint32_t> prefix,
-    const Vector<serialized::Operation>* updateTypes,
+    const Vector<fbrequest::wire::Operation>* updateTypes,
     const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
     uint64_t bytesHeld, uint64_t largestGrownVectorBytes,
     flatbuffers::DetachedBuffer& result) {

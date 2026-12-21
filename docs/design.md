@@ -14,7 +14,7 @@
    (a whole vector of tables as a flexbuffer list of such flatbuffers).
    Which it is follows from what the path names in the target schema, so the
    `Request` schema gives the payload no `flexbuffer` or `nested_flatbuffer`
-   attribute: its generated verifier, `serialized::VerifyRequestBuffer`,
+   attribute: its generated verifier, `fbrequest::wire::VerifyRequestBuffer`,
    checks the payload only as bytes, and passes every request the parser
    writes. The apply verifies each payload as its path's kind before reading
    it.

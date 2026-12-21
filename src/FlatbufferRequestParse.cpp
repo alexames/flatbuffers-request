@@ -12,6 +12,15 @@
 #include "flatbuffers/idl.h"
 #include "flatbuffers/reflection.h"
 
+using fbrequest::wire::CreateDelete;
+using fbrequest::wire::CreatePatch;
+using fbrequest::wire::CreatePut;
+using fbrequest::wire::CreateRequest;
+using fbrequest::wire::Delete;
+using fbrequest::wire::FinishRequestBuffer;
+using fbrequest::wire::Operation;
+using fbrequest::wire::Patch;
+using fbrequest::wire::Put;
 using flatbuffers::FlatBufferBuilder;
 using flatbuffers::Offset;
 using flatbuffers::Parser;
@@ -20,15 +29,6 @@ using flatbuffers::Table;
 using flatbuffers::uoffset_t;
 using flatbuffers::Vector;
 using flatbuffers::VectorOfAny;
-using serialized::CreateDelete;
-using serialized::CreatePatch;
-using serialized::CreatePut;
-using serialized::CreateRequest;
-using serialized::Delete;
-using serialized::FinishRequestBuffer;
-using serialized::Operation;
-using serialized::Patch;
-using serialized::Put;
 
 namespace {
 

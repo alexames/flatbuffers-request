@@ -30,7 +30,8 @@ bool withinLimits(RequestView request, const Limits& limits);
 // @return As for `tryApplyRequest`.
 [[nodiscard]] ApplyResult tryApplyRequestGrowingWithin(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const flatbuffers::Table* sourceTable, const serialized::Request* request,
-    bool useStringPooling, uint64_t largestGrownVectorBytes);
+    const flatbuffers::Table* sourceTable,
+    const fbrequest::wire::Request* request, bool useStringPooling,
+    uint64_t largestGrownVectorBytes);
 
 }  // namespace fbrequest

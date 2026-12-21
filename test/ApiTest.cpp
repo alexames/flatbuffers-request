@@ -1,11 +1,16 @@
 #include <cstdint>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 using namespace fbrequest;
+
+#ifndef FBREQUEST_NO_LEGACY_NAMES
+static_assert(std::is_same_v<serialized::Request, fbrequest::wire::Request>);
+#endif
 TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
@@ -225,7 +230,7 @@ TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
     flatbuffers::FlatBufferBuilder dest;
     auto result = tryApplyRequest(
         dest, schema, flatbuffers::GetAnyRoot(source.GetBufferPointer()),
-        serialized::GetRequest(bytes->data()));
+        fbrequest::wire::GetRequest(bytes->data()));
     EXPECT_EQ(result.outcome, ApplyOutcome::Refused);
     EXPECT_EQ(dest.GetSize(), 0U);
   }

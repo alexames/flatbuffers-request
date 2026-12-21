@@ -63,7 +63,7 @@ int main() {
           auto result = fbrequest::tryApplyRequest(
               output, schema,
               flatbuffers::GetAnyRoot(source.GetBufferPointer()),
-              serialized::GetRequest(request->data()));
+              fbrequest::wire::GetRequest(request->data()));
           if (result.outcome != fbrequest::ApplyOutcome::Applied)
             return EXIT_FAILURE;
           fbrequest::finishBuffer(output, *schema, result.root);

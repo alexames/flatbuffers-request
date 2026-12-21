@@ -70,7 +70,7 @@ flatbuffers::Offset<const flatbuffers::Table*> copyTable(
 // Borrowed slices into the original text. A patch value includes its braces.
 // This checks token boundaries only. Parse against a schema before applying.
 struct RequestParts {
-  serialized::Operation operation;
+  fbrequest::wire::Operation operation;
   std::string_view path;
   std::string_view value;
 };
@@ -94,9 +94,9 @@ struct Limits {
 // Parses a textual request (`put` / `patch` / `delete`) against `schema` into a
 // serialized Request buffer. Returns nullopt when the request is malformed.
 // Only the bytes `requestString` views are read; it need not be terminated.
-// The buffer returned passes `serialized::VerifyRequestBuffer`, whatever kind
-// of payload it carries. Read the result with
-// flatbuffers::GetRoot<serialized::Request>(buffer.data()).
+// The buffer returned passes `fbrequest::wire::VerifyRequestBuffer`, whatever
+// kind of payload it carries. Read the result with
+// flatbuffers::GetRoot<fbrequest::wire::Request>(buffer.data()).
 std::optional<ByteBuffer> parseFlatbufferRequest(
     const reflection::Schema* schema, std::string_view requestString);
 
@@ -191,7 +191,7 @@ struct ApplyResult {
 //     type, in a buffer that `verifyBuffer` accepts. Read, not stored; it
 //     need not outlive the call.
 // @param request The request, in a buffer that passes
-//     `serialized::VerifyRequestBuffer`: as `parseFlatbufferRequest`
+//     `fbrequest::wire::VerifyRequestBuffer`: as `parseFlatbufferRequest`
 //     serializes one, or built by hand. What that verifier does not check
 //     is checked here: what its paths name, and what each payload holds,
 //     verified as the flatbuffer or flexbuffer its path calls for. Read, not
@@ -200,11 +200,10 @@ struct ApplyResult {
 //     output.
 // @return The root built and Applied, or a null root and why nothing was
 //     built.
-[[nodiscard]] ApplyResult tryApplyRequest(flatbuffers::FlatBufferBuilder& fbb,
-                                          const reflection::Schema* schema,
-                                          const flatbuffers::Table* sourceTable,
-                                          const serialized::Request* request,
-                                          bool useStringPooling = false);
+[[nodiscard]] ApplyResult tryApplyRequest(
+    flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const flatbuffers::Table* sourceTable,
+    const fbrequest::wire::Request* request, bool useStringPooling = false);
 
 // Applies `request` to `sourceTable`, as `tryApplyRequest` does, answering
 // only the root: the offset of the new root, or a null offset, with nothing
@@ -213,7 +212,7 @@ struct ApplyResult {
 // When `useStringPooling` is true, identical strings are shared in the output.
 [[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> applyRequest(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const flatbuffers::Table* sourceTable, const serialized::Request* request,
-    bool useStringPooling = false);
+    const flatbuffers::Table* sourceTable,
+    const fbrequest::wire::Request* request, bool useStringPooling = false);
 
 }  // namespace fbrequest

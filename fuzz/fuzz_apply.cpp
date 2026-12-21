@@ -101,7 +101,7 @@ Bytes buildSource(const reflection::Schema* schema,
     flatbuffers::FlatBufferBuilder next;
     const auto applied = fbrequest::tryApplyRequest(
         next, schema, flatbuffers::GetAnyRoot(source.data()),
-        flatbuffers::GetRoot<serialized::Request>(request->data()));
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
     if (applied.outcome != fbrequest::ApplyOutcome::Applied) {
       fail("a request building the fixture is not applied");
     }
@@ -320,7 +320,7 @@ flatbuffers::Offset<flatbuffers::Vector<uint8_t>> buildPayload(
 flatbuffers::Offset<void> buildOperation(flatbuffers::FlatBufferBuilder& fbb,
                                          Reader& reader, int depth,
                                          const reflection::Object* objectDef,
-                                         serialized::Operation* type) {
+                                         fbrequest::wire::Operation* type) {
   const reflection::Object* endDef = nullptr;
   const auto kind = reader.next();
   const auto flags = reader.next();
@@ -333,30 +333,30 @@ flatbuffers::Offset<void> buildOperation(flatbuffers::FlatBufferBuilder& fbb,
     case 0:
     case 1:
     case 2: {
-      *type = serialized::Operation::Put;
+      *type = fbrequest::wire::Operation::Put;
       const auto path =
           keep(0) ? buildPath(fbb, reader, objectDef, &endDef) : 0;
       const auto payload = keep(1) ? buildPayload(fbb, reader) : 0;
-      return serialized::CreatePut(fbb, path, payload).Union();
+      return fbrequest::wire::CreatePut(fbb, path, payload).Union();
     }
     case 3:
     case 4: {
-      *type = serialized::Operation::Delete;
+      *type = fbrequest::wire::Operation::Delete;
       const auto path =
           keep(0) ? buildPath(fbb, reader, objectDef, &endDef) : 0;
-      return serialized::CreateDelete(fbb, path).Union();
+      return fbrequest::wire::CreateDelete(fbb, path).Union();
     }
     case 5:
     case 6: {
-      *type = serialized::Operation::Patch;
+      *type = fbrequest::wire::Operation::Patch;
       const auto path =
           keep(0) ? buildPath(fbb, reader, objectDef, &endDef) : 0;
-      auto types = std::vector<serialized::Operation>{};
+      auto types = std::vector<fbrequest::wire::Operation>{};
       auto updates = std::vector<flatbuffers::Offset<void>>{};
       if (depth < kDeepestPatch) {
         for (auto count = reader.next() % (kMostUpdates + 1); count > 0;
              count--) {
-          auto nestedType = serialized::Operation::NONE;
+          auto nestedType = fbrequest::wire::Operation::NONE;
           updates.push_back(buildOperation(
               fbb, reader, depth + 1, (endDef != nullptr) ? endDef : objectDef,
               &nestedType));
@@ -366,17 +366,17 @@ flatbuffers::Offset<void> buildOperation(flatbuffers::FlatBufferBuilder& fbb,
       // The Request verifier takes the types and the operations only
       // together.
       if (not keep(1)) {
-        return serialized::CreatePatch(fbb, path).Union();
+        return fbrequest::wire::CreatePatch(fbb, path).Union();
       }
-      return serialized::CreatePatch(fbb, path, fbb.CreateVector(types),
-                                     fbb.CreateVector(updates))
+      return fbrequest::wire::CreatePatch(fbb, path, fbb.CreateVector(types),
+                                          fbb.CreateVector(updates))
           .Union();
     }
     default: {
       // NONE, or a type the union does not declare, which the Request
       // verifier takes with any table beside it.
-      *type = static_cast<serialized::Operation>((flags % 2 == 0) ? 0 : 4);
-      return serialized::CreateDelete(
+      *type = static_cast<fbrequest::wire::Operation>((flags % 2 == 0) ? 0 : 4);
+      return fbrequest::wire::CreateDelete(
                  fbb, buildPath(fbb, reader, objectDef, &endDef))
           .Union();
     }
@@ -396,7 +396,7 @@ void applyToEverySource(const uint8_t* request, size_t heldBytes) {
     const auto held = fbb.GetSize();
     const auto applied = fbrequest::tryApplyRequest(
         fbb, built.schema, flatbuffers::GetAnyRoot(source.data()),
-        flatbuffers::GetRoot<serialized::Request>(request));
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request));
     if (applied.outcome != fbrequest::ApplyOutcome::Applied) {
       if (fbb.GetSize() != held or not applied.root.IsNull()) {
         fail("a request that is not Applied built something");
@@ -428,18 +428,19 @@ void addPath(const flatbuffers::Vector<uint32_t>* offsets, uint64_t& total) {
 
 // Adds the values of every path `operation`, of type `type`, holds to
 // `total`.
-void addPaths(serialized::Operation type, const void* operation,
+void addPaths(fbrequest::wire::Operation type, const void* operation,
               uint64_t& total) {
   switch (type) {
-    case serialized::Operation::Put:
-      addPath(static_cast<const serialized::Put*>(operation)->offsets(), total);
-      return;
-    case serialized::Operation::Delete:
-      addPath(static_cast<const serialized::Delete*>(operation)->offsets(),
+    case fbrequest::wire::Operation::Put:
+      addPath(static_cast<const fbrequest::wire::Put*>(operation)->offsets(),
               total);
       return;
-    case serialized::Operation::Patch: {
-      const auto* patch = static_cast<const serialized::Patch*>(operation);
+    case fbrequest::wire::Operation::Delete:
+      addPath(static_cast<const fbrequest::wire::Delete*>(operation)->offsets(),
+              total);
+      return;
+    case fbrequest::wire::Operation::Patch: {
+      const auto* patch = static_cast<const fbrequest::wire::Patch*>(operation);
       addPath(patch->offsets(), total);
       if (patch->updates() == nullptr or patch->updates_type() == nullptr) {
         return;
@@ -476,11 +477,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (data[0] % 2 == 0) {
     const auto request = AlignedBytes(bytes);
     auto verifier = flatbuffers::Verifier(request.data(), request.size());
-    if (not serialized::VerifyRequestBuffer(verifier)) {
+    if (not fbrequest::wire::VerifyRequestBuffer(verifier)) {
       return 0;
     }
     const auto* root =
-        flatbuffers::GetRoot<serialized::Request>(request.data());
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request.data());
     auto total = uint64_t{0};
     if (root->operation() != nullptr) {
       addPaths(root->operation_type(), root->operation(), total);
@@ -493,16 +494,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   }
   auto reader = Reader{bytes};
   flatbuffers::FlatBufferBuilder fbb;
-  auto type = serialized::Operation::NONE;
+  auto type = fbrequest::wire::Operation::NONE;
   const auto operation =
       buildOperation(fbb, reader, 0, fixture().schema->root_table(), &type);
-  fbb.Finish(serialized::CreateRequest(fbb, type, operation));
+  fbb.Finish(fbrequest::wire::CreateRequest(fbb, type, operation));
   // The apply takes only a request that passes the Request verifier, which
   // every recipe is built to: each operation is paired with its type, or
   // with one the verifier does not read (NONE, or one the union does not
   // declare).
   auto verifier = flatbuffers::Verifier(fbb.GetBufferPointer(), fbb.GetSize());
-  if (not serialized::VerifyRequestBuffer(verifier)) {
+  if (not fbrequest::wire::VerifyRequestBuffer(verifier)) {
     fail("a request built from a recipe does not pass the Request verifier");
   }
   applyToEverySource(fbb.GetBufferPointer(), heldBytes);

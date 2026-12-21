@@ -24,7 +24,7 @@ flatbuffers::Offset<const flatbuffers::Table*> fbrequest::copyTable(
 
 fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const serialized::Request* request,
+    const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling, uint64_t largestGrownVectorBytes) {
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
@@ -77,7 +77,7 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
 
 fbrequest::ApplyResult fbrequest::tryApplyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const serialized::Request* request,
+    const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling) {
   return tryApplyRequestGrowingWithin(fbb, schema, sourceTable, request,
                                       useStringPooling,
@@ -92,7 +92,7 @@ bool fbrequest::verifyBuffer(const reflection::Schema* schema,
 
 flatbuffers::Offset<const flatbuffers::Table*> fbrequest::applyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const serialized::Request* request,
+    const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling) {
   return tryApplyRequest(fbb, schema, sourceTable, request, useStringPooling)
       .root;

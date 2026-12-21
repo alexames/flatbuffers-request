@@ -77,13 +77,13 @@ bool pathFits(const flatbuffers::Vector<uint32_t>* offsets) {
             });
 }
 
-bool operationFits(serialized::Operation type, const void* operation) {
+bool operationFits(fbrequest::wire::Operation type, const void* operation) {
   switch (type) {
-    case serialized::Operation::Put:
+    case fbrequest::wire::Operation::Put:
       return pathFits(
-          static_cast<const serialized::Put*>(operation)->offsets());
-    case serialized::Operation::Patch: {
-      const auto* patch = static_cast<const serialized::Patch*>(operation);
+          static_cast<const fbrequest::wire::Put*>(operation)->offsets());
+    case fbrequest::wire::Operation::Patch: {
+      const auto* patch = static_cast<const fbrequest::wire::Patch*>(operation);
       if (not pathFits(patch->offsets())) {
         return false;
       }
@@ -114,19 +114,19 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     // The apply takes only a request that passes the Request verifier, so
     // every request the parser writes must pass it.
     auto verifier = flatbuffers::Verifier(parsed->data(), parsed->size());
-    if (not serialized::VerifyRequestBuffer(verifier)) {
+    if (not fbrequest::wire::VerifyRequestBuffer(verifier)) {
       std::fputs("a parsed request does not pass the verifier\n", stderr);
       std::abort();
     }
     const auto* root =
-        flatbuffers::GetRoot<serialized::Request>(parsed->data());
+        flatbuffers::GetRoot<fbrequest::wire::Request>(parsed->data());
     if (not operationFits(root->operation_type(), root->operation())) {
       return 0;
     }
     flatbuffers::FlatBufferBuilder fbb;
     const auto applied = fbrequest::tryApplyRequest(
         fbb, schema, flatbuffers::GetAnyRoot(emptyRoot().data()),
-        flatbuffers::GetRoot<serialized::Request>(parsed->data()));
+        flatbuffers::GetRoot<fbrequest::wire::Request>(parsed->data()));
     if (applied.outcome == fbrequest::ApplyOutcome::Applied) {
       fbb.Finish(applied.root);
     }

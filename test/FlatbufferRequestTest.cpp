@@ -46,10 +46,10 @@ std::ostream& operator<<(std::ostream& out, const TestArgs& args) {
 TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
   flatbuffers::FlatBufferBuilder fbb;
   const auto path = fbb.CreateVector(std::vector<uint32_t>{4});
-  serialized::FinishRequestBuffer(
-      fbb,
-      serialized::CreateRequest(fbb, Operation::Delete,
-                                serialized::CreateDelete(fbb, path).Union()));
+  fbrequest::wire::FinishRequestBuffer(
+      fbb, fbrequest::wire::CreateRequest(
+               fbb, Operation::Delete,
+               fbrequest::wire::CreateDelete(fbb, path).Union()));
   auto bytes = ByteBuffer(fbb.GetBufferPointer(),
                           fbb.GetBufferPointer() + fbb.GetSize());
   auto borrowed = RequestView::fromBytes(bytes);
@@ -69,7 +69,7 @@ TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
 // verifier, which `tryApplyRequest` takes as its precondition.
 bool verifiesAsRequest(const ByteBuffer& request) {
   auto verifier = flatbuffers::Verifier(request.data(), request.size());
-  return serialized::VerifyRequestBuffer(verifier);
+  return fbrequest::wire::VerifyRequestBuffer(verifier);
 }
 
 // Applies `request` to `source` and finishes `fbb` with the result, failing
@@ -78,7 +78,7 @@ bool verifiesAsRequest(const ByteBuffer& request) {
 void finishApplied(flatbuffers::FlatBufferBuilder& fbb,
                    const reflection::Schema* schema,
                    const flatbuffers::Table* source,
-                   const serialized::Request* request) {
+                   const fbrequest::wire::Request* request) {
   const auto result = tryApplyRequest(fbb, schema, source, request);
   EXPECT_EQ(result.outcome, ApplyOutcome::Applied);
   if (result.outcome == ApplyOutcome::Applied) {
@@ -130,9 +130,9 @@ class RequestTestBase : public ::testing::TestWithParam<TestArgs> {
     }
     EXPECT_TRUE(verifiesAsRequest(*request)) << requestStr;
 
-    finishApplied(builder, schema_,
-                  flatbuffers::GetAnyRoot(emptyBuffer_.data()),
-                  flatbuffers::GetRoot<serialized::Request>(request->data()));
+    finishApplied(
+        builder, schema_, flatbuffers::GetAnyRoot(emptyBuffer_.data()),
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
 
     auto verifier =
         flatbuffers::Verifier(builder.GetBufferPointer(), builder.GetSize());
@@ -413,10 +413,10 @@ TEST_P(UpdateTableTest, PutScalarInRoot) {
 
   auto startingValue =
       flatbuffers::TypedBuffer(schema_, GetBuffer(args.initial));
-  finishApplied(fbb, schema_,
-                flatbuffers::GetAnyRoot(startingValue.buffer().data()),
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                flatbuffers::GetRoot<serialized::Request>(request->data()));
+  finishApplied(
+      fbb, schema_, flatbuffers::GetAnyRoot(startingValue.buffer().data()),
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
   auto updated = fbb.Release();
   auto expected = GetBuffer(args.final);
 
@@ -487,10 +487,10 @@ TEST_P(DeleteTableTest, Delete) {
 
   auto startingValue =
       flatbuffers::TypedBuffer(schema_, GetBuffer(args.initial));
-  finishApplied(fbb, schema_,
-                flatbuffers::GetAnyRoot(startingValue.buffer().data()),
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                flatbuffers::GetRoot<serialized::Request>(request->data()));
+  finishApplied(
+      fbb, schema_, flatbuffers::GetAnyRoot(startingValue.buffer().data()),
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
   auto updated = fbb.Release();
   auto expected = GetBuffer(args.final);
 
@@ -540,10 +540,10 @@ TEST_P(PatchTableTest, Patch) {
 
   auto startingValue =
       flatbuffers::TypedBuffer(schema_, GetBuffer(args.initial));
-  finishApplied(fbb, schema_,
-                flatbuffers::GetAnyRoot(startingValue.buffer().data()),
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                flatbuffers::GetRoot<serialized::Request>(request->data()));
+  finishApplied(
+      fbb, schema_, flatbuffers::GetAnyRoot(startingValue.buffer().data()),
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
   auto updated = fbb.Release();
   auto expected = GetBuffer(args.final);
 
@@ -621,7 +621,7 @@ TEST_P(NotStoredDeleteTest, BuildsNothing) {
   const auto result = tryApplyRequest(
       fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
       // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-      flatbuffers::GetRoot<serialized::Request>(request->data()));
+      flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
   EXPECT_EQ(result.outcome, ApplyOutcome::NotStored) << args.request;
   EXPECT_TRUE(result.root.IsNull()) << args.request;
   EXPECT_EQ(fbb.GetSize(), 0U) << args.request;
@@ -629,9 +629,10 @@ TEST_P(NotStoredDeleteTest, BuildsNothing) {
   // applyRequest answers the same with a null root.
   flatbuffers::FlatBufferBuilder legacy;
   EXPECT_TRUE(
-      applyRequest(legacy, schema_, flatbuffers::GetAnyRoot(initial.data()),
-                   // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                   flatbuffers::GetRoot<serialized::Request>(request->data()))
+      applyRequest(
+          legacy, schema_, flatbuffers::GetAnyRoot(initial.data()),
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()))
           .IsNull())
       << args.request;
   EXPECT_EQ(legacy.GetSize(), 0U) << args.request;
@@ -669,8 +670,9 @@ class BufferRequestTest : public ::testing::Test {
       return fbb.Release();
     }
     EXPECT_TRUE(verifiesAsRequest(*parsed)) << request;
-    finishApplied(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-                  flatbuffers::GetRoot<serialized::Request>(parsed->data()));
+    finishApplied(
+        fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
+        flatbuffers::GetRoot<fbrequest::wire::Request>(parsed->data()));
     auto result = fbb.Release();
     auto verifier = flatbuffers::Verifier(result.data(), result.size());
     EXPECT_TRUE(matcher_test::VerifyTestSchemaBuffer(verifier)) << request;
@@ -683,9 +685,9 @@ class BufferRequestTest : public ::testing::Test {
   ApplyOutcome outcomeOfRequest(const std::vector<uint8_t>& initial,
                                 const uint8_t* request) {
     flatbuffers::FlatBufferBuilder fbb;
-    const auto result =
-        tryApplyRequest(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-                        flatbuffers::GetRoot<serialized::Request>(request));
+    const auto result = tryApplyRequest(
+        fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request));
     if (result.outcome != ApplyOutcome::Applied) {
       EXPECT_TRUE(result.root.IsNull());
       EXPECT_EQ(fbb.GetSize(), 0U);
@@ -962,10 +964,11 @@ class HandBuiltTest : public BufferRequestTest {
                           const std::vector<uint32_t>& path,
                           const std::vector<uint8_t>& payload = {}) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Put,
-        serialized::CreatePut(requestBuilder, requestBuilder.CreateVector(path),
-                              requestBuilder.CreateVector(payload))
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Put,
+        fbrequest::wire::CreatePut(requestBuilder,
+                                   requestBuilder.CreateVector(path),
+                                   requestBuilder.CreateVector(payload))
             .Union()));
     return outcomeOfRequest(initial, requestBuilder.GetBufferPointer());
   }
@@ -973,10 +976,10 @@ class HandBuiltTest : public BufferRequestTest {
   ApplyOutcome deleteOutcome(const std::vector<uint8_t>& initial,
                              const std::vector<uint32_t>& path) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Delete,
-        serialized::CreateDelete(requestBuilder,
-                                 requestBuilder.CreateVector(path))
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Delete,
+        fbrequest::wire::CreateDelete(requestBuilder,
+                                      requestBuilder.CreateVector(path))
             .Union()));
     return outcomeOfRequest(initial, requestBuilder.GetBufferPointer());
   }
@@ -1210,10 +1213,10 @@ TEST_F(HandBuiltTest, RefusesATablePayloadThatIsNotThatTable) {
 TEST_F(HandBuiltTest, RefusesARequestCarryingNoOperation) {
   const auto initial = withUnion(kInteger);
   for (const auto type :
-       {serialized::Operation::Put, serialized::Operation::Patch,
-        serialized::Operation::Delete, serialized::Operation::NONE}) {
+       {fbrequest::wire::Operation::Put, fbrequest::wire::Operation::Patch,
+        fbrequest::wire::Operation::Delete, fbrequest::wire::Operation::NONE}) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    auto request = serialized::RequestBuilder{requestBuilder};
+    auto request = fbrequest::wire::RequestBuilder{requestBuilder};
     request.add_operation_type(type);
     requestBuilder.Finish(request.Finish());
     EXPECT_EQ(outcomeOfRequest(initial, requestBuilder.GetBufferPointer()),
@@ -1231,20 +1234,20 @@ TEST_F(HandBuiltTest,
   for (const auto& order :
        {std::vector{notStored, refused}, std::vector{refused, notStored}}) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    auto types = std::vector<serialized::Operation>{};
+    auto types = std::vector<fbrequest::wire::Operation>{};
     auto values = std::vector<flatbuffers::Offset<void>>{};
     for (const auto& path : order) {
-      types.push_back(serialized::Operation::Delete);
-      values.push_back(serialized::CreateDelete(
+      types.push_back(fbrequest::wire::Operation::Delete);
+      values.push_back(fbrequest::wire::CreateDelete(
                            requestBuilder, requestBuilder.CreateVector(path))
                            .Union());
     }
-    const auto patch = serialized::CreatePatch(
+    const auto patch = fbrequest::wire::CreatePatch(
         requestBuilder, requestBuilder.CreateVector(std::vector<uint32_t>{}),
         requestBuilder.CreateVector(types),
         requestBuilder.CreateVector(values));
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Patch, patch.Union()));
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Patch, patch.Union()));
     EXPECT_EQ(outcomeOfRequest(initial, requestBuilder.GetBufferPointer()),
               ApplyOutcome::Refused);
   }
@@ -1269,12 +1272,13 @@ TEST_F(HandBuiltTest, AddsNothingToABuilderThatAlreadyHoldsData) {
   // Applied leaves exactly as it was.
   const auto initial = GetBuffer(R"({"i32": 1})");
   flatbuffers::FlatBufferBuilder requestBuilder;
-  requestBuilder.Finish(serialized::CreateRequest(
-      requestBuilder, serialized::Operation::Put,
-      serialized::CreatePut(requestBuilder,
-                            requestBuilder.CreateVector(std::vector<uint32_t>{
-                                fieldOffset("number"), kNone}),
-                            requestBuilder.CreateVector(std::vector<uint8_t>{}))
+  requestBuilder.Finish(fbrequest::wire::CreateRequest(
+      requestBuilder, fbrequest::wire::Operation::Put,
+      fbrequest::wire::CreatePut(
+          requestBuilder,
+          requestBuilder.CreateVector(
+              std::vector<uint32_t>{fieldOffset("number"), kNone}),
+          requestBuilder.CreateVector(std::vector<uint8_t>{}))
           .Union()));
   const auto notStored = parseFlatbufferRequest(schema_, "delete i8");
   ASSERT_TRUE(notStored.has_value());
@@ -1283,9 +1287,9 @@ TEST_F(HandBuiltTest, AddsNothingToABuilderThatAlreadyHoldsData) {
     flatbuffers::FlatBufferBuilder fbb;
     fbb.CreateString("the caller's own");
     const auto before = fbb.GetSize();
-    const auto result =
-        tryApplyRequest(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-                        flatbuffers::GetRoot<serialized::Request>(request));
+    const auto result = tryApplyRequest(
+        fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request));
     EXPECT_NE(result.outcome, ApplyOutcome::Applied);
     EXPECT_EQ(fbb.GetSize(), before);
   }
@@ -1316,7 +1320,7 @@ class PayloadAlignmentTest : public BufferRequestTest {
     std::memcpy(shifted, parsed->data(), parsed->size());
 
     finishApplied(fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-                  flatbuffers::GetRoot<serialized::Request>(shifted));
+                  flatbuffers::GetRoot<fbrequest::wire::Request>(shifted));
     auto result = fbb.Release();
     auto verifier = flatbuffers::Verifier(result.data(), result.size());
     EXPECT_TRUE(matcher_test::VerifyTestSchemaBuffer(verifier)) << request;
@@ -1805,7 +1809,7 @@ TEST(RequestInspection, SplitsBorrowedTextAtTokenBoundaries) {
   constexpr std::string_view text = "put players[2].name  \"new name\" \n";
   const auto parts = fbrequest::split(text);
   ASSERT_TRUE(parts);
-  EXPECT_EQ(parts->operation, serialized::Operation::Put);
+  EXPECT_EQ(parts->operation, fbrequest::wire::Operation::Put);
   EXPECT_EQ(parts->path, "players[2].name");
   EXPECT_EQ(parts->value, "\"new name\"");
   EXPECT_EQ(parts->path.data(), text.data() + 4);
@@ -1870,8 +1874,9 @@ TEST(UnionStructMemberTest, KeepsAStoredStructMember) {
     auto request = parseFlatbufferRequest(schema, text);
     ASSERT_TRUE(request.has_value()) << text;
     flatbuffers::FlatBufferBuilder fbb;
-    finishApplied(fbb, schema, flatbuffers::GetAnyRoot(initial.data()),
-                  flatbuffers::GetRoot<serialized::Request>(request->data()));
+    finishApplied(
+        fbb, schema, flatbuffers::GetAnyRoot(initial.data()),
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request->data()));
     const auto& root = *flatbuffers::GetAnyRoot(fbb.GetBufferPointer());
     const auto* rootDef = schema->root_table();
     const auto* u = rootDef->fields()->LookupByKey("u");
@@ -3029,17 +3034,18 @@ TEST_F(HandBuiltTest, PatchesAnElementOfAVectorOfStructs) {
   const auto color = markerDef->fields()->LookupByKey("color")->offset();
   const auto patchOutcome = [&](uint32_t index, uint32_t member) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    const auto put = serialized::CreatePut(
+    const auto put = fbrequest::wire::CreatePut(
         requestBuilder, requestBuilder.CreateVector(std::vector{member}),
         requestBuilder.CreateVector(flexPayload("5")));
-    const auto patch = serialized::CreatePatch(
+    const auto patch = fbrequest::wire::CreatePatch(
         requestBuilder,
         requestBuilder.CreateVector(
             std::vector<uint32_t>{fieldOffset("marker_vector"), index}),
-        requestBuilder.CreateVector(std::vector{serialized::Operation::Put}),
+        requestBuilder.CreateVector(
+            std::vector{fbrequest::wire::Operation::Put}),
         requestBuilder.CreateVector(std::vector{put.Union()}));
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Patch, patch.Union()));
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Patch, patch.Union()));
     return outcomeOfRequest(initial, requestBuilder.GetBufferPointer());
   };
   EXPECT_EQ(patchOutcome(0, color), ApplyOutcome::Applied);
@@ -3128,10 +3134,11 @@ class GrowthBoundTest : public HandBuiltTest {
   static std::vector<uint8_t> putRequest(const std::vector<uint32_t>& path,
                                          const std::vector<uint8_t>& payload) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Put,
-        serialized::CreatePut(requestBuilder, requestBuilder.CreateVector(path),
-                              requestBuilder.CreateVector(payload))
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Put,
+        fbrequest::wire::CreatePut(requestBuilder,
+                                   requestBuilder.CreateVector(path),
+                                   requestBuilder.CreateVector(payload))
             .Union()));
     return {requestBuilder.GetBufferPointer(),
             requestBuilder.GetBufferPointer() + requestBuilder.GetSize()};
@@ -3141,16 +3148,17 @@ class GrowthBoundTest : public HandBuiltTest {
   static std::vector<uint8_t> patchRequest(
       const std::vector<uint32_t>& path, const std::vector<uint8_t>& payload) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    const auto put =
-        serialized::CreatePut(requestBuilder, requestBuilder.CreateVector(path),
-                              requestBuilder.CreateVector(payload))
-            .Union();
-    const auto patch = serialized::CreatePatch(
+    const auto put = fbrequest::wire::CreatePut(
+                         requestBuilder, requestBuilder.CreateVector(path),
+                         requestBuilder.CreateVector(payload))
+                         .Union();
+    const auto patch = fbrequest::wire::CreatePatch(
         requestBuilder, requestBuilder.CreateVector(std::vector<uint32_t>{}),
-        requestBuilder.CreateVector(std::vector{serialized::Operation::Put}),
+        requestBuilder.CreateVector(
+            std::vector{fbrequest::wire::Operation::Put}),
         requestBuilder.CreateVector(std::vector{put}));
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Patch, patch.Union()));
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Patch, patch.Union()));
     return {requestBuilder.GetBufferPointer(),
             requestBuilder.GetBufferPointer() + requestBuilder.GetSize()};
   }
@@ -3169,7 +3177,7 @@ class GrowthBoundTest : public HandBuiltTest {
     const auto held = fbb.GetSize();
     const auto result = tryApplyRequestGrowingWithin(
         fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
-        flatbuffers::GetRoot<serialized::Request>(request.data()), false,
+        flatbuffers::GetRoot<fbrequest::wire::Request>(request.data()), false,
         held + kBudget);
     if (result.outcome != ApplyOutcome::Applied) {
       EXPECT_EQ(fbb.GetSize(), held);
@@ -3337,15 +3345,15 @@ class RequestShapeTest : public GrowthBoundTest {
   template <typename Build>
   std::vector<uint8_t> patchOf(const std::vector<uint32_t>& path, Build build) {
     flatbuffers::FlatBufferBuilder requestBuilder;
-    auto types = std::vector<serialized::Operation>{};
+    auto types = std::vector<fbrequest::wire::Operation>{};
     auto values = std::vector<flatbuffers::Offset<void>>{};
     build(requestBuilder, types, values);
-    const auto patch = serialized::CreatePatch(
+    const auto patch = fbrequest::wire::CreatePatch(
         requestBuilder, requestBuilder.CreateVector(path),
         requestBuilder.CreateVector(types),
         requestBuilder.CreateVector(values));
-    requestBuilder.Finish(serialized::CreateRequest(
-        requestBuilder, serialized::Operation::Patch, patch.Union()));
+    requestBuilder.Finish(fbrequest::wire::CreateRequest(
+        requestBuilder, fbrequest::wire::Operation::Patch, patch.Union()));
     return {requestBuilder.GetBufferPointer(),
             requestBuilder.GetBufferPointer() + requestBuilder.GetSize()};
   }
@@ -3353,31 +3361,31 @@ class RequestShapeTest : public GrowthBoundTest {
   static auto putOf(const std::vector<uint32_t>& path,
                     const std::vector<uint8_t>& payload) {
     return [=](flatbuffers::FlatBufferBuilder& builder,
-               std::vector<serialized::Operation>& types,
+               std::vector<fbrequest::wire::Operation>& types,
                std::vector<flatbuffers::Offset<void>>& values) {
-      types.push_back(serialized::Operation::Put);
-      values.push_back(serialized::CreatePut(builder,
-                                             builder.CreateVector(path),
-                                             builder.CreateVector(payload))
+      types.push_back(fbrequest::wire::Operation::Put);
+      values.push_back(fbrequest::wire::CreatePut(builder,
+                                                  builder.CreateVector(path),
+                                                  builder.CreateVector(payload))
                            .Union());
     };
   }
 
   static auto deleteOf(const std::vector<uint32_t>& path) {
     return [=](flatbuffers::FlatBufferBuilder& builder,
-               std::vector<serialized::Operation>& types,
+               std::vector<fbrequest::wire::Operation>& types,
                std::vector<flatbuffers::Offset<void>>& values) {
-      types.push_back(serialized::Operation::Delete);
+      types.push_back(fbrequest::wire::Operation::Delete);
       values.push_back(
-          serialized::CreateDelete(builder, builder.CreateVector(path))
+          fbrequest::wire::CreateDelete(builder, builder.CreateVector(path))
               .Union());
     };
   }
 
   static auto nothing() {
-    return
-        [](flatbuffers::FlatBufferBuilder&, std::vector<serialized::Operation>&,
-           std::vector<flatbuffers::Offset<void>>&) {};
+    return [](flatbuffers::FlatBufferBuilder&,
+              std::vector<fbrequest::wire::Operation>&,
+              std::vector<flatbuffers::Offset<void>>&) {};
   }
 
   std::vector<uint8_t> initial_ = GetBuffer(
@@ -3392,16 +3400,16 @@ TEST_F(RequestShapeTest, RefusesAnOperationMissingWhatTheParserWrites) {
   // A put of the whole root, which an absent path would otherwise be read as.
   const auto root = GetBuffer(R"({"i32": 9})");
   flatbuffers::FlatBufferBuilder put;
-  put.Finish(serialized::CreateRequest(
-      put, serialized::Operation::Put,
-      serialized::CreatePut(put, 0, put.CreateVector(root)).Union()));
+  put.Finish(fbrequest::wire::CreateRequest(
+      put, fbrequest::wire::Operation::Put,
+      fbrequest::wire::CreatePut(put, 0, put.CreateVector(root)).Union()));
   EXPECT_EQ(outcomeOfRequest(initial_, put.GetBufferPointer()),
             ApplyOutcome::Refused);
 
   flatbuffers::FlatBufferBuilder noPayload;
-  noPayload.Finish(serialized::CreateRequest(
-      noPayload, serialized::Operation::Put,
-      serialized::CreatePut(
+  noPayload.Finish(fbrequest::wire::CreateRequest(
+      noPayload, fbrequest::wire::Operation::Put,
+      fbrequest::wire::CreatePut(
           noPayload,
           noPayload.CreateVector(std::vector<uint32_t>{fieldOffset("i32")}))
           .Union()));
@@ -3409,8 +3417,9 @@ TEST_F(RequestShapeTest, RefusesAnOperationMissingWhatTheParserWrites) {
             ApplyOutcome::Refused);
 
   flatbuffers::FlatBufferBuilder del;
-  del.Finish(serialized::CreateRequest(del, serialized::Operation::Delete,
-                                       serialized::CreateDelete(del).Union()));
+  del.Finish(fbrequest::wire::CreateRequest(
+      del, fbrequest::wire::Operation::Delete,
+      fbrequest::wire::CreateDelete(del).Union()));
   EXPECT_EQ(outcomeOfRequest(initial_, del.GetBufferPointer()),
             ApplyOutcome::Refused);
 
@@ -3423,26 +3432,28 @@ TEST_F(RequestShapeTest, RefusesAnOperationMissingWhatTheParserWrites) {
     for (const auto nested : {false, true}) {
       flatbuffers::FlatBufferBuilder builder;
       const auto inner =
-          serialized::CreateDelete(builder, builder.CreateVector(i8)).Union();
-      auto patch = serialized::CreatePatch(
+          fbrequest::wire::CreateDelete(builder, builder.CreateVector(i8))
+              .Union();
+      auto patch = fbrequest::wire::CreatePatch(
           builder,
           offsets ? builder.CreateVector(std::vector<uint32_t>{})
                   : flatbuffers::Offset<flatbuffers::Vector<uint32_t>>{},
-          types
-              ? builder.CreateVector(std::vector{serialized::Operation::Delete})
-              : flatbuffers::Offset<
-                    flatbuffers::Vector<serialized::Operation>>{},
+          types ? builder.CreateVector(
+                      std::vector{fbrequest::wire::Operation::Delete})
+                : flatbuffers::Offset<
+                      flatbuffers::Vector<fbrequest::wire::Operation>>{},
           updates ? builder.CreateVector(std::vector{inner})
                   : flatbuffers::Offset<
                         flatbuffers::Vector<flatbuffers::Offset<void>>>{});
       if (nested) {
-        patch = serialized::CreatePatch(
+        patch = fbrequest::wire::CreatePatch(
             builder, builder.CreateVector(std::vector<uint32_t>{}),
-            builder.CreateVector(std::vector{serialized::Operation::Patch}),
+            builder.CreateVector(
+                std::vector{fbrequest::wire::Operation::Patch}),
             builder.CreateVector(std::vector{patch.Union()}));
       }
-      builder.Finish(serialized::CreateRequest(
-          builder, serialized::Operation::Patch, patch.Union()));
+      builder.Finish(fbrequest::wire::CreateRequest(
+          builder, fbrequest::wire::Operation::Patch, patch.Union()));
       EXPECT_EQ(outcomeOfRequest(initial_, builder.GetBufferPointer()),
                 ApplyOutcome::Refused)
           << offsets << types << updates << nested;
@@ -3455,15 +3466,15 @@ TEST_F(RequestShapeTest, RefusesAnOperationMissingWhatTheParserWrites) {
     const auto request = patchOf(
         {fieldOffset("object")},
         [&](flatbuffers::FlatBufferBuilder& builder,
-            std::vector<serialized::Operation>& types,
+            std::vector<fbrequest::wire::Operation>& types,
             std::vector<flatbuffers::Offset<void>>& values) {
-          types.push_back(replaces ? serialized::Operation::Put
-                                   : serialized::Operation::Delete);
-          values.push_back(replaces
-                               ? serialized::CreatePut(
-                                     builder, 0, builder.CreateVector(root))
-                                     .Union()
-                               : serialized::CreateDelete(builder).Union());
+          types.push_back(replaces ? fbrequest::wire::Operation::Put
+                                   : fbrequest::wire::Operation::Delete);
+          values.push_back(
+              replaces ? fbrequest::wire::CreatePut(builder, 0,
+                                                    builder.CreateVector(root))
+                             .Union()
+                       : fbrequest::wire::CreateDelete(builder).Union());
         });
     EXPECT_EQ(outcomeOfRequest(initial_, request.data()), ApplyOutcome::Refused)
         << replaces;
@@ -3498,16 +3509,16 @@ TEST_F(RequestShapeTest, BoundsTheVectorsOneRequestGrowsTogether) {
             ApplyOutcome::Applied);
   const auto both = [&](uint32_t element) {
     return patchOf({}, [&](flatbuffers::FlatBufferBuilder& builder,
-                           std::vector<serialized::Operation>& types,
+                           std::vector<fbrequest::wire::Operation>& types,
                            std::vector<flatbuffers::Offset<void>>& values) {
       for (const auto& [path, json] :
            {std::pair{std::vector<uint32_t>{fieldOffset("i32_vector"), element},
                       "7"},
             std::pair{strings, R"("s")"}}) {
-        types.push_back(serialized::Operation::Put);
+        types.push_back(fbrequest::wire::Operation::Put);
         values.push_back(
-            serialized::CreatePut(builder, builder.CreateVector(path),
-                                  builder.CreateVector(flexPayload(json)))
+            fbrequest::wire::CreatePut(builder, builder.CreateVector(path),
+                                       builder.CreateVector(flexPayload(json)))
                 .Union());
       }
     });
@@ -3615,16 +3626,16 @@ TEST_F(RequestShapeTest, RefusesAPatchStoppingAtNoTableOrStruct) {
     // And the same patch inside a patch of the root.
     const auto outer =
         patchOf({}, [&](flatbuffers::FlatBufferBuilder& builder,
-                        std::vector<serialized::Operation>& types,
+                        std::vector<fbrequest::wire::Operation>& types,
                         std::vector<flatbuffers::Offset<void>>& values) {
-          types.push_back(serialized::Operation::Patch);
-          values.push_back(
-              serialized::CreatePatch(
-                  builder, builder.CreateVector(path),
-                  builder.CreateVector(std::vector<serialized::Operation>{}),
-                  builder.CreateVector(
-                      std::vector<flatbuffers::Offset<void>>{}))
-                  .Union());
+          types.push_back(fbrequest::wire::Operation::Patch);
+          values.push_back(fbrequest::wire::CreatePatch(
+                               builder, builder.CreateVector(path),
+                               builder.CreateVector(
+                                   std::vector<fbrequest::wire::Operation>{}),
+                               builder.CreateVector(
+                                   std::vector<flatbuffers::Offset<void>>{}))
+                               .Union());
         });
     EXPECT_EQ(outcomeOfRequest(initial_, outer.data()), ApplyOutcome::Refused)
         << ::testing::PrintToString(path);

@@ -29,7 +29,7 @@ ByteBuffer Value::encode() const {
 }
 
 namespace {
-using Update = serialized::OperationUnion;
+using Update = fbrequest::wire::OperationUnion;
 std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
                                         std::string_view name,
                                         const Value* value, size_t skip = 0) {
@@ -39,7 +39,7 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
   const auto offsets = path->offsets().subspan(skip);
   Update update;
   if (value) {
-    serialized::PutT p;
+    fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
     p.payload = value->encode();
     if (!payloadFits(&schema, path->field().type(), path->isElement(),
@@ -54,7 +54,7 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
     if (path->field().required() && !path->isElement())
       return std::unexpected(
           Error{ErrorCode::RequiredField, "cannot delete required field"});
-    serialized::DeleteT d;
+    fbrequest::wire::DeleteT d;
     d.offsets.assign(offsets.begin(), offsets.end());
     update.Set(std::move(d));
   }
@@ -63,7 +63,8 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
 std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
                                             Operation type,
                                             flatbuffers::Offset<void> op) {
-  serialized::FinishRequestBuffer(b, serialized::CreateRequest(b, type, op));
+  fbrequest::wire::FinishRequestBuffer(
+      b, fbrequest::wire::CreateRequest(b, type, op));
   auto req = Request::fromBytes(
       ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()));
   if (!req)
@@ -136,9 +137,9 @@ std::expected<Request, Error> PatchBuilder::finish() const {
     types.push_back(update.type);
     operations.push_back(update.Pack(b));
   }
-  auto patch =
-      serialized::CreatePatch(b, b.CreateVector(prefix_), b.CreateVector(types),
-                              b.CreateVector(operations));
+  auto patch = fbrequest::wire::CreatePatch(b, b.CreateVector(prefix_),
+                                            b.CreateVector(types),
+                                            b.CreateVector(operations));
   return finishRequest(b, Operation::Patch, patch.Union());
 }
 }  // namespace fbrequest
