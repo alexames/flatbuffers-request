@@ -111,8 +111,18 @@ flatbuffers::Offset<const flatbuffers::Table*> fbrequest::applyRequest(
 flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
     FlatBufferBuilder& builder, const reflection::Schema& schema,
     std::span<const uint8_t> source, bool useStringPooling) {
-  if (!verifyBuffer(&schema, source)) return 0;
-  const auto* table = flatbuffers::GetAnyRoot(source.data());
+  const auto view = DocumentView::fromBytes(schema, source);
+  if (!view) return 0;
+  return tryCopyTable(builder, *view, useStringPooling);
+}
+
+flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
+    FlatBufferBuilder& builder, DocumentView view, bool useStringPooling) {
+  const auto& schema = view.schema();
+  if (builder.GetSize()
+      && builder.GetCurrentBufferPointer() == view.bytes().data())
+    return 0;
+  const auto* table = flatbuffers::GetAnyRoot(view.bytes().data());
   if (!copiesFaithfully(&schema, schema.root_table(), table)) return 0;
   return copyTableDeep(builder, &schema, schema.root_table(), table,
                        useStringPooling);
@@ -121,8 +131,16 @@ flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
 std::optional<fbrequest::ByteBuffer> fbrequest::copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     bool useStringPooling) {
+  auto view = DocumentView::fromBytes(schema, source);
+  if (!view) return std::nullopt;
+  return copyBuffer(*view, useStringPooling);
+}
+
+std::optional<fbrequest::ByteBuffer> fbrequest::copyBuffer(
+    DocumentView source, bool useStringPooling) {
+  const auto& schema = source.schema();
   FlatBufferBuilder builder;
-  const auto root = tryCopyTable(builder, schema, source, useStringPooling);
+  const auto root = tryCopyTable(builder, source, useStringPooling);
   if (root.IsNull()) return std::nullopt;
   finishBuffer(builder, schema, root);
   const auto* bytes = builder.GetBufferPointer();

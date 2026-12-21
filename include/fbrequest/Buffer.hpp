@@ -3,6 +3,7 @@
 #include <optional>
 #include <span>
 
+#include "fbrequest/Inspect.hpp"
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
 
@@ -24,6 +25,13 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 [[nodiscard]] std::optional<ByteBuffer> copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     bool useStringPooling = false);
+
+// Reuse structural verification while still checking copy fidelity.
+[[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> tryCopyTable(
+    flatbuffers::FlatBufferBuilder& builder, DocumentView source,
+    bool useStringPooling = false);
+[[nodiscard]] std::optional<ByteBuffer> copyBuffer(
+    DocumentView source, bool useStringPooling = false);
 
 // Whether `buffer` is a finished flatbuffer whose root is a table of
 // `schema`'s root type, every field within the buffer and read as its type

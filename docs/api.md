@@ -334,6 +334,35 @@ cannot detect changes to the backing memory. Temporary owning containers
 are rejected. Use the free `get` and `exists` functions to check the source
 on every call.
 
+### Reuse verified edits and copies
+
+Pass a `DocumentView` to `edit`, `editInto`, `copyBuffer` or `tryCopyTable`
+to reuse input verification. Copies still check fidelity. Edits still
+validate the request, enforce limits and check the finished output.
+The view overload of `editInto` returns a verified borrow of the finished
+destination. Alternate independent builders to reuse each checked result.
+
+```cpp
+flatbuffers::FlatBufferBuilder scratch[2];
+auto current = fbrequest::DocumentView::fromBytes(schema, bytes);
+if (current) {
+  size_t index = 0;
+  for (const auto& request : requests) {
+    auto next = fbrequest::editInto(scratch[index], *current, request.view());
+    if (!next) break;  // Handle next.error(). The input is unchanged.
+    current = *next;
+    index ^= 1;
+  }
+  auto saved = fbrequest::copyBuffer(*current);
+}
+```
+
+Release old borrows, including strings, before reusing their builder.
+A view has no owner tracking. An attempt to edit directly into the same
+finished builder fails with `InvalidArgument`. This check cannot detect
+arbitrary aliasing or stale views. Keep schema, request, source and
+scratch storage independent and recreate any view after a storage swap.
+
 ## Diagnostics and budgets
 
 Use `Error::code` for control flow. `toString(ErrorCode)` and

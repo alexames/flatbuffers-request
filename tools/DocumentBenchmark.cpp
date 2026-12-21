@@ -1,0 +1,104 @@
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <optional>
+#include <vector>
+
+#include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/idl.h"
+
+// Compiled into the library only when building benchmarks.
+namespace fbrequest::detail {
+extern thread_local size_t verificationPasses;
+}
+
+namespace {
+constexpr int steps = 16;
+constexpr int trials = 10;
+void measure(size_t count, const char* scenario, bool reuse, size_t expected,
+             auto run) {
+  using fbrequest::detail::verificationPasses;
+  if (!run()) std::exit(EXIT_FAILURE);
+  verificationPasses = 0;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < trials; ++i)
+    if (!run()) std::exit(EXIT_FAILURE);
+  const auto elapsed = std::chrono::duration<double, std::micro>(
+      std::chrono::steady_clock::now() - start);
+  if (verificationPasses != trials * expected) std::exit(EXIT_FAILURE);
+  std::cout << count << ',' << scenario << ',' << (reuse ? "view" : "span")
+            << ',' << verificationPasses / trials << ','
+            << elapsed.count() / trials << '\n';
+}
+}  // namespace
+
+int main() {
+  using namespace fbrequest;
+  flatbuffers::Parser parser;
+  if (!parser.Parse("table Item { n:int; } table Root { items:[Item]; x:int; } "
+                    "root_type Root;"))
+    return EXIT_FAILURE;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto change = put(schema, "x", 42);
+  if (!change) return EXIT_FAILURE;
+  std::vector<Path> paths;
+  for (int i = 0; i < steps; ++i)
+    paths.push_back(
+        resolvePath(schema, "items[" + std::to_string(i) + "].n").value());
+  std::cout << "items,scenario,source,passes,loop_us\n";
+  for (size_t count : {32u, 2048u}) {
+    flatbuffers::FlatBufferBuilder b;
+    std::vector<flatbuffers::Offset<flatbuffers::Table>> items;
+    for (size_t i = 0; i < count; ++i) {
+      auto start = b.StartTable();
+      b.AddElement<int32_t>(4, static_cast<int32_t>(i));
+      items.emplace_back(b.EndTable(start));
+    }
+    const auto list = b.CreateVector(items);
+    const auto start = b.StartTable();
+    b.AddOffset(4, list);
+    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+    const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+    for (bool reuse : {false, true}) {
+      measure(count, "read", reuse, reuse ? 1 : steps, [&] {
+        std::optional<DocumentView> view;
+        if (reuse) view = DocumentView::fromBytes(schema, input).value();
+        for (int i = 0; i < steps; ++i) {
+          auto result =
+              view ? view->get(paths[i]) : fbrequest::get(paths[i], input);
+          if (!result || std::get<int64_t>(result->value) != i) return false;
+        }
+        return true;
+      });
+      measure(count, "copy", reuse, reuse ? 1 : steps, [&] {
+        std::optional<DocumentView> view;
+        if (reuse) view = DocumentView::fromBytes(schema, input).value();
+        for (int i = 0; i < steps; ++i) {
+          auto result = view ? copyBuffer(*view) : copyBuffer(schema, input);
+          if (!result) return false;
+        }
+        return true;
+      });
+      measure(count, "edit", reuse, reuse ? steps + 1 : steps * 2, [&] {
+        flatbuffers::FlatBufferBuilder scratch[2];
+        auto current = input;
+        std::optional<DocumentView> view;
+        if (reuse) view = DocumentView::fromBytes(schema, input).value();
+        for (int i = 0; i < steps; ++i) {
+          auto& dest = scratch[i % 2];
+          if (view) {
+            auto next = editInto(dest, *view, change->view());
+            if (!next) return false;
+            view = *next;
+          } else {
+            if (!editInto(dest, schema, current, change->view())) return false;
+            current = {dest.GetBufferPointer(), dest.GetSize()};
+          }
+        }
+        return true;
+      });
+    }
+  }
+}

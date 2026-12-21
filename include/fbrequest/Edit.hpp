@@ -4,6 +4,7 @@
 #include <span>
 #include <string_view>
 
+#include "fbrequest/Inspect.hpp"
 #include "fbrequest/Parse.hpp"
 #include "flatbuffers/reflection.h"
 
@@ -26,4 +27,17 @@ struct EditOptions {
 [[nodiscard]] std::expected<ByteBuffer, Error> edit(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     std::string_view text, EditOptions options = {});
+
+// Reuse input verification. The successful editInto result borrows the
+// destination until it is cleared, modified or destroyed. Alternate two
+// independent builders to use that result as the next input.
+[[nodiscard]] std::expected<DocumentView, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView source,
+    RequestView request, EditOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> edit(DocumentView source,
+                                                    RequestView request,
+                                                    EditOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> edit(DocumentView source,
+                                                    std::string_view text,
+                                                    EditOptions options = {});
 }  // namespace fbrequest

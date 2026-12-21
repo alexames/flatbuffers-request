@@ -95,14 +95,24 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
                                     const reflection::Schema& schema,
                                     std::span<const uint8_t> source,
                                     RequestView request, EditOptions options) {
-  if (!schema.root_table() || schema.root_table()->is_struct())
-    return std::unexpected(
-        Error{ErrorCode::InvalidSchema, "schema needs a root table"});
-  if (!verifyBuffer(&schema, source))
-    return std::unexpected(Error{ErrorCode::InvalidSource,
-                                 "source does not verify against the schema"});
+  auto view = DocumentView::fromBytes(schema, source);
+  if (!view) return std::unexpected(std::move(view.error()));
+  auto result = editInto(destination, *view, request, options);
+  if (!result) return std::unexpected(std::move(result.error()));
+  return {};
+}
+
+std::expected<DocumentView, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView view,
+    RequestView request, EditOptions options) {
+  const auto& schema = view.schema();
+  const auto source = view.bytes();
+  if (destination.GetSize()
+      && destination.GetCurrentBufferPointer() == source.data())
+    return std::unexpected(Error{ErrorCode::InvalidArgument,
+                                 "source and destination must be independent"});
   if (auto check = checkRequestLimits(schema, request, options.limits); !check)
-    return check;
+    return std::unexpected(std::move(check.error()));
   destination.Clear();
   std::optional<Error> failure;
   VectorUsage usage{options.limits.maxOutputBytes};
@@ -142,18 +152,33 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
     return std::unexpected(
         Error{ErrorCode::Refused,
               "changed vector keys must be in nondecreasing order"});
-  return {};
+  return DocumentView(schema,
+                      {destination.GetBufferPointer(), destination.GetSize()});
 }
 
 std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,
                                       std::span<const uint8_t> source,
                                       RequestView request,
                                       EditOptions options) {
+  auto view = DocumentView::fromBytes(schema, source);
+  if (!view) return std::unexpected(std::move(view.error()));
+  return edit(*view, request, options);
+}
+
+std::expected<ByteBuffer, Error> edit(DocumentView source, RequestView request,
+                                      EditOptions options) {
   flatbuffers::FlatBufferBuilder dest;
-  if (auto result = editInto(dest, schema, source, request, options); !result)
-    return std::unexpected(std::move(result.error()));
-  return ByteBuffer(dest.GetBufferPointer(),
-                    dest.GetBufferPointer() + dest.GetSize());
+  auto result = editInto(dest, source, request, options);
+  if (!result) return std::unexpected(std::move(result.error()));
+  return ByteBuffer(result->bytes().begin(), result->bytes().end());
+}
+
+std::expected<ByteBuffer, Error> edit(DocumentView source,
+                                      std::string_view text,
+                                      EditOptions options) {
+  auto request = parse(source.schema(), text, options.limits);
+  if (!request) return std::unexpected(std::move(request.error()));
+  return edit(source, request->view(), options);
 }
 
 std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,

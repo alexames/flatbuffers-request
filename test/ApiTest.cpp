@@ -983,6 +983,62 @@ TEST(Inspection, DocumentViewBindsVerifiedSourceAndSchema) {
       ErrorCode::InvalidSchema);
 }
 
+TEST(Inspection, ReusesVerifiedOutputAcrossIndependentBuilders) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      R"(table Root { n:int; text:string; } root_type Root; file_identifier "ROOT";)"));
+  ASSERT_TRUE(parser.Parse(R"({n:1,text:"keep"})"));
+  ByteBuffer bytes(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto current = DocumentView::fromBytes(schema, bytes);
+  ASSERT_TRUE(current);
+  flatbuffers::FlatBufferBuilder builders[2];
+  for (int i = 0; i < 6; ++i) {
+    auto request = put(schema, "n", i + 2);
+    ASSERT_TRUE(request);
+    auto expected = edit(schema, current->bytes(), request->view());
+    ASSERT_TRUE(expected);
+    EXPECT_EQ(edit(*current, request->view()).value(), *expected);
+    EXPECT_EQ(edit(*current, "put n " + std::to_string(i + 2)).value(),
+              *expected);
+    auto& scratch = builders[i % 2];
+    auto next = editInto(scratch, *current, request->view());
+    ASSERT_TRUE(next);
+    EXPECT_EQ(next->bytes().data(), scratch.GetBufferPointer());
+    EXPECT_TRUE(std::ranges::equal(next->bytes(), *expected));
+    EXPECT_EQ(std::get<int64_t>(next->get("n").value().value), i + 2);
+    EXPECT_EQ(std::get<std::string_view>(next->get("text").value().value),
+              "keep");
+    EXPECT_EQ(copyBuffer(*next, true), copyBuffer(schema, *expected, true));
+    EXPECT_TRUE(tryCopyTable(scratch, *next).IsNull());
+    EXPECT_EQ(editInto(scratch, *next, request->view()).error().code,
+              ErrorCode::InvalidArgument);
+    // Drop the old borrow before its builder becomes scratch again.
+    current = next;
+  }
+  EditOptions limited;
+  limited.limits.maxOutputBytes = 1;
+  auto request = put(schema, "n", 12);
+  ASSERT_TRUE(request);
+  EXPECT_EQ(
+      editInto(builders[0], *current, request->view(), limited).error().code,
+      ErrorCode::ResourceLimit);
+  EXPECT_EQ(std::get<int64_t>(current->get("n").value().value), 7);
+  ByteBuffer replacement(current->bytes().begin(), current->bytes().end());
+  current = DocumentView::fromBytes(schema, replacement);
+  builders[1].Clear();
+  bytes.swap(replacement);
+  current = DocumentView::fromBytes(schema, bytes);
+  ASSERT_TRUE(current);
+  EXPECT_EQ(std::get<int64_t>(current->get("n").value().value), 7);
+  EXPECT_EQ(edit(*current, "delete missing").error().code,
+            ErrorCode::InvalidPath);
+}
+
 TEST(Inspection, DistinguishesSelectedAndActiveUnionAliases) {
   flatbuffers::IDLOptions options;
   options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
