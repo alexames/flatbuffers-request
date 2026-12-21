@@ -182,7 +182,13 @@ TEST_F(InsertTest, AppendsTypedWritesWithinScopeAndPreservesUnionMembers) {
   auto child = fbrequest::insert(*schema, "object_vector[1].i32_vector[0]", 3);
   ASSERT_TRUE(child);
   PatchBuilder scoped(*schema, "object_vector[1]");
-  scoped.append(child->view()).insert("i32_vector[0]", 2);
+  auto indexed = resolvePath(*schema, "object_vector[1].i32_vector[0]");
+  ASSERT_TRUE(indexed);
+  scoped.append(child->view()).insert(*indexed, 2);
+  auto sibling =
+      PatchBuilder(*schema, "object_vector[0]").insert(*indexed, 4).finish();
+  ASSERT_FALSE(sibling);
+  EXPECT_EQ(sibling.error().code, ErrorCode::InvalidPath);
   auto request =
       PatchBuilder(*schema).append(member->view()).append(scoped).finish();
   ASSERT_TRUE(request);

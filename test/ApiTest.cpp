@@ -967,6 +967,60 @@ TEST(TypedRequests, DistinguishesBooleansStringsAndCharacterCodes) {
             int64_t{'a'});
 }
 
+TEST(TypedRequests, ScopedResolvedPathsCheckSchemaAndNumericPrefix) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Child { n:byte; data:[int]; }
+    union Choice { A:Child, B:Child }
+    table Root { items:[Child]; choice:Choice; }
+    root_type Root;
+  )")) << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto field = resolvePath(schema, "items[1].n");
+  auto vector = resolvePath(schema, "items[1].data");
+  auto sibling = resolvePath(schema, "items[10].n");
+  auto parent = resolvePath(schema, "items[1]");
+  auto a = resolvePath(schema, "choice.A.n");
+  auto b = resolvePath(schema, "choice.B.n");
+  ASSERT_TRUE(field && vector && sibling && parent && a && b);
+  auto element = vector->append("[2]");
+  ASSERT_TRUE(element);
+  auto scoped = PatchBuilder(schema, "items[01]")
+                    .put(*field, 4)
+                    .put(*element, 7)
+                    .remove(*field)
+                    .finish();
+  auto strings = PatchBuilder(schema, "items[1]")
+                     .put("n", 4)
+                     .put("data[2]", 7)
+                     .remove("n")
+                     .finish();
+  ASSERT_TRUE(scoped && strings);
+  EXPECT_TRUE(std::ranges::equal(scoped->bytes(), strings->bytes()));
+  EXPECT_TRUE(PatchBuilder(schema).put(*a, 1).finish());
+  auto other = PatchBuilder(schema, "choice.A").put(*a, 1).put(*b, 2).finish();
+  ASSERT_FALSE(other);
+  EXPECT_EQ(other.error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(other.error().operations, (std::vector<size_t>{1}));
+  EXPECT_FALSE(PatchBuilder(schema, "items[1]").remove(*parent).finish());
+  PatchBuilder nested(schema, "items[1]");
+  nested.put(*field, 1).remove(*sibling).put(*field, 999);
+  auto failed = PatchBuilder(schema).append(nested).finish();
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().path, sibling->text());
+  EXPECT_EQ(failed.error().operations, (std::vector<size_t>{0, 1}));
+  const ByteBuffer copy(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  auto mismatch = PatchBuilder(*reflection::GetSchema(copy.data()), "items[1]")
+                      .remove(*field)
+                      .finish();
+  ASSERT_FALSE(mismatch);
+  EXPECT_EQ(mismatch.error().code, ErrorCode::SchemaMismatch);
+}
+
 TEST(TypedRequests, ConstructsAndAppliesScopedOperationsWithoutText) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(

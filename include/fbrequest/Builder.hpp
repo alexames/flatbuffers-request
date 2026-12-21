@@ -90,7 +90,7 @@ class Value {
                                                 const Value& value);
 [[nodiscard]] std::expected<Request, Error> remove(const Path& path);
 
-// Operations resolve relative to scope. A construction failure poisons the
+// String paths resolve relative to scope. A construction failure poisons the
 // entire patch. finish reports the first error instead of silently omitting it.
 class PatchBuilder {
  public:
@@ -99,6 +99,11 @@ class PatchBuilder {
   PatchBuilder& put(std::string_view path, const Value& value);
   PatchBuilder& insert(std::string_view path, const Value& value);
   PatchBuilder& remove(std::string_view path);
+  // Resolved paths start at the schema root. They must borrow this exact
+  // schema and name a descendant of this builder's scope.
+  PatchBuilder& put(const Path& path, const Value& value);
+  PatchBuilder& insert(const Path& path, const Value& value);
+  PatchBuilder& remove(const Path& path);
   // Copy an existing root-relative operation under this scope. Its path must
   // begin with the scope. Match raw requests to the same schema before use.
   PatchBuilder& append(RequestView request);
@@ -109,6 +114,8 @@ class PatchBuilder {
  private:
   PatchBuilder& add(std::string_view path, const Value* value,
                     bool inserting = false);
+  PatchBuilder& add(const Path& path, const Value* value,
+                    std::string_view spelling, bool inserting = false);
   PatchBuilder& appendRoot(wire::OperationUnion update);
   PatchBuilder& fail(Error error);
   const reflection::Schema* schema_;
