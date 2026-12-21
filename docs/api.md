@@ -79,8 +79,12 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
 
 - `tokenize` preserves partial editor input. `split` requires operation,
   path and value boundaries appropriate for a complete request.
-- `resolvePath` and `append` probe schema paths. To diagnose a failed read,
-  `get` and `exists` distinguish an invalid path from an invalid source.
+- `resolvePath` and `append` probe schema paths. Checked string paths
+  require a table root (`InvalidSchema`) before
+  resolving names (`InvalidPath`). Free `get` and `exists` resolve the path
+  before checking source bytes (`InvalidSource`). Text `edit` likewise
+  parses the request first. With a `RequestView`, `edit` verifies the
+  source before checking the operation paths.
   A successful `exists` reports storage. Use `get` for the effective value
   and its storage flag together.
 - Raw `fromBytes` loaders give an empty optional for unusable bytes.

@@ -133,13 +133,27 @@ TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
   const auto* schema =
       reflection::GetSchema(parser.builder_.GetBufferPointer());
   ASSERT_EQ(schema->root_table(), nullptr);
-  EXPECT_FALSE(parse(*schema, "patch {}"));
+  EXPECT_EQ(parse(*schema, "patch {}").error().code, ErrorCode::InvalidSchema);
+  auto checkPaths = [](const reflection::Schema& s, ErrorCode code) {
+    EXPECT_EQ(put(s, "missing", 1).error().code, code);
+    EXPECT_EQ(remove(s, "missing").error().code, code);
+    EXPECT_EQ(insert(s, "missing[0]", 1).error().code, code);
+    EXPECT_EQ(get(s, {}, "missing").error().code, code);
+    EXPECT_EQ(exists(s, {}, "missing").error().code, code);
+    EXPECT_EQ(edit(s, {}, "put missing 1").error().code, code);
+    EXPECT_EQ(PatchBuilder(s).remove("missing").finish().error().code, code);
+  };
+  checkPaths(*schema, ErrorCode::InvalidSchema);
   EXPECT_FALSE(verifyBuffer(*schema, {}));
   EXPECT_EQ(copyBuffer(*schema, {}).error().code, ErrorCode::InvalidSchema);
   flatbuffers::Parser rooted;
   ASSERT_TRUE(rooted.Parse("table Root { x:int; xs:[int]; } root_type Root;"));
   rooted.Serialize();
   schema = reflection::GetSchema(rooted.builder_.GetBufferPointer());
+  checkPaths(*schema, ErrorCode::InvalidPath);
+  EXPECT_EQ(get(*schema, {}, "x").error().code, ErrorCode::InvalidSource);
+  EXPECT_EQ(edit(*schema, {}, "put x 1").error().code,
+            ErrorCode::InvalidSource);
   for (auto text : {"putx 5", "deletex", "put xs[0]5", "patch {putx 1}"})
     EXPECT_FALSE(parse(*schema, text)) << text;
   EXPECT_TRUE(parse(*schema, "put xs[0] 5"));

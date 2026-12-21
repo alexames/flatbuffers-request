@@ -5,6 +5,7 @@
 
 #include "ApplyInternal.hpp"
 #include "ReflectionLayout.hpp"
+#include "SchemaPath.hpp"
 #include "TableJson.hpp"
 
 namespace fbrequest {
@@ -331,9 +332,8 @@ std::string RequestDescription::format() const {
 
 std::expected<RequestDescription, Error> describe(
     const reflection::Schema& schema, RequestView request) {
-  if (!schema.root_table() || schema.root_table()->is_struct())
-    return std::unexpected(
-        Error{ErrorCode::InvalidSchema, "schema needs a root table"});
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
   if (auto check = checkRequestLimits(schema, request, {}); !check)
     return std::unexpected(check.error());
   std::optional<Error> error;

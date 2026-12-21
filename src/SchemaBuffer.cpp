@@ -1,5 +1,7 @@
 #include "fbrequest/SchemaBuffer.hpp"
 
+#include "SchemaPath.hpp"
+
 namespace fbrequest {
 std::expected<SchemaBuffer, Error> SchemaBuffer::fromBytes(
     std::vector<uint8_t> bytes) {
@@ -10,10 +12,8 @@ std::expected<SchemaBuffer, Error> SchemaBuffer::fromBytes(
   if (!reflection::VerifySchemaBuffer(verifier))
     return std::unexpected(
         Error{ErrorCode::InvalidSchema, "invalid binary schema (.bfbs)"});
-  const auto* root = reflection::GetSchema(bytes.data())->root_table();
-  if (!root || root->is_struct())
-    return std::unexpected(
-        Error{ErrorCode::InvalidSchema, "schema needs a root table"});
+  if (auto error = detail::rootError(*reflection::GetSchema(bytes.data())))
+    return std::unexpected(std::move(*error));
   return SchemaBuffer(std::move(bytes));
 }
 }  // namespace fbrequest
