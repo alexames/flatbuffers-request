@@ -167,29 +167,26 @@ inline uoffset_t copyUnionMember(FlatBufferBuilder& fbb,
                                  const reflection::Schema* schema,
                                  const reflection::Field* fieldDef,
                                  uint32_t member, const Table* stored,
-                                 bool useStringPooling) {
+                                 BuildOptions build) {
   return copyUnionValue(fbb, schema, fieldDef->type()->index(), member, stored,
-                        useStringPooling);
+                        build);
 }
 
 inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
-                              std::string_view str, bool useStringPooling) {
-  return useStringPooling ? fbb.CreateSharedString(str).o
-                          : fbb.CreateString(str).o;
+                              std::string_view str, BuildOptions build) {
+  return build.pool ? fbb.CreateSharedString(str).o : fbb.CreateString(str).o;
 }
 
 inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
                               const flatbuffers::String* str,
-                              bool useStringPooling) {
-  return createString(fbb, std::string_view(str->c_str(), str->size()),
-                      useStringPooling);
+                              BuildOptions build) {
+  return createString(fbb, std::string_view(str->c_str(), str->size()), build);
 }
 
 inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
                               const flexbuffers::String& str,
-                              bool useStringPooling) {
-  return createString(fbb, std::string_view(str.c_str(), str.size()),
-                      useStringPooling);
+                              BuildOptions build) {
+  return createString(fbb, std::string_view(str.c_str(), str.size()), build);
 }
 
 // The edit passes generate offsets in field order. Union vector tags
@@ -246,13 +243,13 @@ uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
                           const reflection::Object* tableDef,
                           const Table* sourceTable, WritePayload payload,
                           const std::span<const uint32_t> path,
-                          bool useStringPooling);
+                          BuildOptions build);
 uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
                              const reflection::Schema* schema,
                              const reflection::Object* tableDef,
                              const Table* sourceTable,
                              std::span<const uint32_t> path,
-                             bool useStringPooling);
+                             BuildOptions build);
 std::span<const uint32_t> updatePath(std::span<const uint32_t> path);
 bool canCreateTable(const reflection::Object* def,
                     const reflection::Field* written = nullptr);
@@ -262,18 +259,17 @@ uoffset_t copyStoredField(FlatBufferBuilder& fbb,
                           const reflection::Schema* schema,
                           const reflection::Object* tableDef,
                           const reflection::Field* fieldDef,
-                          const Table* sourceTable, bool useStringPooling);
-std::vector<uoffset_t> applyRequestPut_GenerateOffsets(
+                          const Table* sourceTable, BuildOptions build);
+OffsetVector<uoffset_t> applyRequestPut_GenerateOffsets(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const Table* sourceTable,
-    WritePayload payload, std::span<const uint32_t> path,
-    bool useStringPooling);
+    WritePayload payload, std::span<const uint32_t> path, BuildOptions build);
 void applyRequestPut_BuildTableField(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, std::span<const uint8_t> payload,
     std::span<const uint32_t> path,
-    const std::vector<flatbuffers::uoffset_t>& offsets, size_t& offsetIndex);
+    std::span<const flatbuffers::uoffset_t> offsets, size_t& offsetIndex);
 using layout::fieldAtOffset;
 ApplyOutcome classifyDelete(const reflection::Schema* schema,
                             const reflection::Object* tableDef,
@@ -295,8 +291,10 @@ bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
                 std::optional<Error>* error);
-fbrequest::ApplyResult applyRequestPatch(
-    FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Patch* patch, bool useStringPooling,
-    GrowthBudget budget, std::vector<size_t>* failed);
+fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
+                                         const reflection::Schema* schema,
+                                         const Table* sourceTable,
+                                         const Patch* patch, BuildOptions build,
+                                         GrowthBudget budget,
+                                         std::vector<size_t>* failed);
 }  // namespace fbrequest::detail

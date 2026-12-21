@@ -9,6 +9,7 @@
 // name a bound small enough to reach.
 
 struct VectorLimit;
+class BuilderBudget;
 
 namespace fbrequest {
 
@@ -56,6 +57,6 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling,
     uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr,
-    const VectorLimit* limit = nullptr);
+    const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr);
 
 }  // namespace fbrequest

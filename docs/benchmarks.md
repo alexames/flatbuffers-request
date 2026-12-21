@@ -315,27 +315,25 @@ The pass counts are deterministic. Timings depend on the machine and load.
 `PatchBenchmark` also runs `editInto` with `Limits::external()` on the
 nested scalar and sequential delete scenarios. The `checked` phase
 includes source verification. The `late-limit` phase lowers `maxOutputBytes`
-to one byte below the finished size. The benchmark requires `ResourceLimit`
-and verifies that the destination reached that size.
+to one byte below the finished size. The `builder-limit` phase leaves
+the output allowance unchanged and sets `maxBuilderBytes` to 2 KiB.
+Both refusal phases require `ResourceLimit` and an empty destination.
 
-These byte counts were identical across three Windows x64 MSVC Release
-runs with four operations on the same input. Both phases had the same
-peaks. The live peak includes the destination. Scratch writes sum the
-finished sizes of intermediates across the edit.
+Here are the measured peaks in bytes for four operations. Counts matched
+across three Windows x64 MSVC Release runs. The live peak includes the
+destination. Scratch writes sum finished patch intermediates and exclude
+the private final builder.
 
-| Vector | Operations | Temporary peak | Live peak | Scratch writes | Output bytes |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 4 KiB | Nested writes | 6,156 | 11,288 | 4,164 | 4,164 |
-| 4 KiB | Sequential deletes | 11,276 | 11,276 | 12,492 | 4,160 |
-| 1 MiB | Nested writes | 1,050,636 | 2,100,248 | 1,048,644 | 1,048,644 |
-| 1 MiB | Sequential deletes | 2,100,236 | 2,100,236 | 3,145,932 | 1,048,640 |
+| Vector | Operations | Checked peak | Late-limit peak | Builder-limit peak | Checked scratch writes | Published bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB | Nested writes | 11,288 | 11,288 | 1,036 | 4,164 | 4,164 |
+| 4 KiB | Sequential deletes | 11,276 | 11,276 | 1,048 | 12,492 | 4,160 |
+| 1 MiB | Nested writes | 2,100,248 | 2,100,248 | 1,036 | 1,048,644 | 1,048,644 |
+| 1 MiB | Sequential deletes | 2,100,236 | 2,100,236 | 1,048 | 3,145,932 | 1,048,640 |
 
-A destination allocator sees only the final builder. Two temporary
-documents can coexist during sequential edits. Restricting the destination
-alone would miss that peak. A shared allocator for intermediate builders
-would still miss parsing, payloads and standard containers. An enforceable
-library-wide cap would require allocation accounting and consistent failure
-handling across all these paths. For now, bound input size, operations and
-concurrency separately. Use an isolated worker with an OS memory limit
-where a hard ceiling is required. These measurements exclude the source
-and prebuilt request and do not give a worst-case multiplier.
+The one-byte output shortfall still permits building each intermediate.
+With the 2 KiB capacity limit, both scenarios stopped before the first
+intermediate finished. The destination allocator saw no allocations
+on either refusal. These measurements exclude the source and prebuilt
+request. See [edit budgets](design.md#edit-budgets) for the distinction
+between live construction capacity and total memory.

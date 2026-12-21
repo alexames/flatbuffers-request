@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+#include "BuilderBudget.hpp"
 #include "ElementIndex.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/reflection.h"
@@ -42,7 +43,7 @@ template <class T>
 flatbuffers::uoffset_t writeOffsetVector(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Field* fieldDef,
-    const std::vector<flatbuffers::Offset<T>>& elements) {
+    const OffsetVector<flatbuffers::Offset<T>>& elements) {
   fbb.ForceVectorAlignment(elements.size(), sizeof(flatbuffers::uoffset_t),
                            vectorAlignment(schema, fieldDef));
   return fbb.CreateVector(elements).o;
@@ -157,18 +158,18 @@ bool verifyTableBuffer(const reflection::Schema* schema,
 //     element of a vector of unions becomes an empty table; a vector of unions
 //     keeps the elements its discriminants pair with, the discriminants whole;
 //     an undeclared field is dropped). Read, not stored.
-// @param useStringPooling Whether identical strings share one copy in `fbb`.
+// @param build String sharing and offset storage policy.
 // @return The copy's offset in `fbb`, measured from the end of its buffer as
 //     every builder offset is; 0 for a null `table`.
 flatbuffers::uoffset_t copyTableDeep(flatbuffers::FlatBufferBuilder& fbb,
                                      const reflection::Schema* schema,
                                      const reflection::Object* objectDef,
                                      const flatbuffers::Table* table,
-                                     bool useStringPooling);
+                                     BuildOptions build);
 
 // Copies the field `fieldDef` of `table`, a table of `objectDef`, that is
 // built from an offset (see isOffsetField) into `fbb`, deep as copyTableDeep
-// copies. `table` may be null. `useStringPooling` shares identical strings.
+// copies. `table` may be null. `build.pool` shares identical strings.
 // Answers the copy's offset in `fbb`; 0 for a field stored inline, not
 // stored, or a union whose payload cannot be read. Add it to the table being
 // built with addFieldOffset.
@@ -177,7 +178,7 @@ flatbuffers::uoffset_t copyFieldOffset(flatbuffers::FlatBufferBuilder& fbb,
                                        const reflection::Object* objectDef,
                                        const flatbuffers::Table* table,
                                        const reflection::Field* fieldDef,
-                                       bool useStringPooling);
+                                       BuildOptions build);
 
 // Write one stored scalar, discriminator or inline struct from wire bytes.
 // Tracking the field explicitly preserves presence even for schema defaults.
@@ -195,10 +196,10 @@ void addFieldOffset(flatbuffers::FlatBufferBuilder& fbb,
 // Copies `value`, the value of a member with discriminant `member` of the
 // union whose enum `enumIndex` names, answering its offset: a table copied
 // deep, a struct as its bytes at its alignment, a string as a string, with
-// `useStringPooling` sharing identical strings. `value` points into a verified
+// `build.pool` sharing identical strings. `value` points into a verified
 // buffer and is not stored. Answers 0, building nothing, for NONE and for a
 // member the union does not declare.
 flatbuffers::uoffset_t copyUnionValue(flatbuffers::FlatBufferBuilder& fbb,
                                       const reflection::Schema* schema,
                                       int32_t enumIndex, uint32_t member,
-                                      const void* value, bool useStringPooling);
+                                      const void* value, BuildOptions build);

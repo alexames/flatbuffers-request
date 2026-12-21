@@ -585,12 +585,18 @@ auto result = fbrequest::edit(schema, input, text, options);
 | `maxPathDepth` | 32 | Composed wire offsets after serialization and before checked execution |
 | `maxVectorBytes` | 1 MiB | Element storage per new, replaced or grown vector before rebuilding that put |
 | `maxOutputBytes` | 4 MiB | Cumulative new vector storage during execution and finished size after building |
+| `maxBuilderBytes` | 32 MiB automatic | Live builder capacity and offset arrays before each allocation |
 
 Small requests can still cause substantial copying or vector growth.
 The preset leaves room for existing document data alongside new vectors.
 Limit source and envelope sizes before loading them. Pass the limits to
 `parse` when parsing separately, and pass options again on replay.
-Low-level `tryApplyRequest` bypasses this policy.
+For a bounded copy, pass `copyBuffer(view, false, limits)` or
+`copyBuffer(schema, bytes, false, limits)`. The boolean enables string
+pooling when true. Only the output and builder caps apply to copies.
+Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
+Description checks request limits. Bound its text output and formatting
+memory separately.
 See [budget accounting](design.md#edit-budgets) and
 [measured memory use](benchmarks.md#checked-edit-limits) for scratch costs.
 

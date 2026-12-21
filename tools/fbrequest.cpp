@@ -68,6 +68,9 @@ std::optional<Budgets> budgets(const cxxopts::ParseResult& args) {
       || !set("max-request-bytes", result.limits.maxRequestBytes)
       || !set("max-output-bytes", result.limits.maxOutputBytes))
     return {};
+  if (args.count("max-builder-bytes")
+      && !set("max-builder-bytes", result.limits.maxBuilderBytes.emplace()))
+    return {};
   return result;
 }
 
@@ -236,6 +239,7 @@ int main(int argc, char** argv) {
     ("max-document-bytes", "Limit document bytes from stdin or file", cxxopts::value<std::string>(), "N")
     ("max-request-bytes", "Limit text and serialized request bytes", cxxopts::value<std::string>(), "N")
     ("max-output-bytes", "Limit binary output, including passthrough", cxxopts::value<std::string>(), "N")
+    ("max-builder-bytes", "Limit live builder and offset storage for edits", cxxopts::value<std::string>(), "N")
     ("bind", "Save a text request as a binary envelope with this schema ID",
      cxxopts::value<std::string>(), "ID")
     ("describe", "Format a bound request file with this expected schema ID",
@@ -341,6 +345,7 @@ int main(int argc, char** argv) {
 
   const auto budget = budgets(args);
   if (!budget || ((get || exists || describe) && args.count("max-output-bytes"))
+      || ((get || exists || requestOnly) && args.count("max-builder-bytes"))
       || ((get || exists) && args.count("max-request-bytes"))
       || (requestOnly && args.count("max-document-bytes"))) {
     std::cerr << "fbrequest: invalid, repeated or inapplicable limit option\n";

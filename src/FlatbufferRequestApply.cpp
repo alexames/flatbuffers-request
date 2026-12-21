@@ -22,7 +22,9 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling, uint64_t largestGrownVectorBytes,
-    std::optional<Error>* error, const VectorLimit* limit) {
+    std::optional<Error>* error, const VectorLimit* limit,
+    BuilderBudget* storage) {
+  const BuildOptions build{useStringPooling, storage};
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
@@ -56,14 +58,14 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
         return {0, outcome};
       }
       return {applyRequestPut(fbb, schema, rootTableDef, sourceTable, payload,
-                              path, useStringPooling),
+                              path, build),
               ApplyOutcome::Applied};
     }
     case Operation::Patch: {
       std::vector<size_t> failed;
       const auto applied = applyRequestPatch(
-          fbb, schema, sourceTable, request->operation_as_Patch(),
-          useStringPooling, budget, error ? &failed : nullptr);
+          fbb, schema, sourceTable, request->operation_as_Patch(), build,
+          budget, error ? &failed : nullptr);
       if (error && applied.outcome != ApplyOutcome::Applied) {
         *error = applicationError(applied.outcome);
         (*error)->operations = std::move(failed);
@@ -79,7 +81,7 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
         return {0, outcome};
       }
       return {applyRequestDelete(fbb, schema, rootTableDef, sourceTable, path,
-                                 useStringPooling),
+                                 build),
               ApplyOutcome::Applied};
     }
     default:
@@ -118,26 +120,46 @@ flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
   const auto* table = flatbuffers::GetAnyRoot(view.bytes().data());
   if (!copiesFaithfully(&schema, schema.root_table(), table)) return 0;
   return copyTableDeep(builder, &schema, schema.root_table(), table,
-                       useStringPooling);
+                       {useStringPooling});
 }
 
 std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     bool useStringPooling) {
+  return copyBuffer(schema, source, useStringPooling, {});
+}
+
+std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    bool useStringPooling, const Limits& limits) {
   auto view = DocumentView::fromBytes(schema, source);
   if (!view) return std::unexpected(std::move(view.error()));
-  return copyBuffer(*view, useStringPooling);
+  return copyBuffer(*view, useStringPooling, limits);
 }
 
 std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
     DocumentView source, bool useStringPooling) {
+  return copyBuffer(source, useStringPooling, {});
+}
+
+std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
+    DocumentView source, bool useStringPooling, const Limits& limits) try {
   const auto& schema = source.schema();
-  FlatBufferBuilder builder;
-  const auto root = tryCopyTable(builder, source, useStringPooling);
-  if (root.IsNull())
+  const auto* table = flatbuffers::GetAnyRoot(source.bytes().data());
+  if (!copiesFaithfully(&schema, schema.root_table(), table))
     return std::unexpected(
         Error{ErrorCode::Refused, "cannot copy all stored fields faithfully"});
+  BuilderBudget storage(limits);
+  FlatBufferBuilder builder(1024, storage.active());
+  const auto root = copyTableDeep(builder, &schema, schema.root_table(), table,
+                                  {useStringPooling, storage.active()});
   finishBuffer(builder, schema, root);
+  if (builder.GetSize() > limits.maxOutputBytes)
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
   const auto* bytes = builder.GetBufferPointer();
   return ByteBuffer(bytes, bytes + builder.GetSize());
+} catch (const BuilderBudget::Exceeded&) {
+  return std::unexpected(
+      Error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"});
 }

@@ -69,16 +69,15 @@ static uoffset_t deleteStringVectorElement(FlatBufferBuilder& fbb,
                                            const reflection::Schema* schema,
                                            const reflection::Field* fieldDef,
                                            const Table* sourceTable,
-                                           size_t index,
-                                           bool useStringPooling) {
+                                           size_t index, BuildOptions build) {
   const auto* vector = getFieldVS(sourceTable, fieldDef);
   const auto existingSize = (vector != nullptr) ? vector->size() : uoffset_t{0};
-  auto elements = std::vector<Offset<const String*>>{};
+  auto elements = OffsetVector<Offset<const String*>>{build.budget};
   for (uoffset_t i = 0; i < existingSize; i++) {
     if (i == index) {
       continue;
     }
-    elements.push_back(createString(fbb, vector->Get(i), useStringPooling));
+    elements.push_back(createString(fbb, vector->Get(i), build));
   }
   return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
@@ -86,21 +85,21 @@ static uoffset_t deleteStringVectorElement(FlatBufferBuilder& fbb,
 static uoffset_t deleteObjectVectorElement(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Field* fieldDef, const Table* sourceTable, size_t index,
-    std::span<const uint32_t> deeperPath, bool useStringPooling) {
+    std::span<const uint32_t> deeperPath, BuildOptions build) {
   const auto* subDef = schema->objects()->Get(fieldDef->type()->index());
   const auto* vector = getFieldVT(sourceTable, fieldDef);
   const auto existingSize = (vector != nullptr) ? vector->size() : uoffset_t{0};
-  auto elements = std::vector<Offset<Table>>{};
+  auto elements = OffsetVector<Offset<Table>>{build.budget};
   for (uoffset_t i = 0; i < existingSize; i++) {
     if (i == index) {
       if (deeperPath.empty()) {
         continue;  // remove this element
       }
       elements.push_back(Offset<Table>(applyRequestDelete(
-          fbb, schema, subDef, vector->Get(i), deeperPath, useStringPooling)));
+          fbb, schema, subDef, vector->Get(i), deeperPath, build)));
     } else {
-      elements.push_back(Offset<Table>(copyTableDeep(
-          fbb, schema, subDef, vector->Get(i), useStringPooling)));
+      elements.push_back(Offset<Table>(
+          copyTableDeep(fbb, schema, subDef, vector->Get(i), build)));
     }
   }
   return writeOffsetVector(fbb, schema, fieldDef, elements);
@@ -110,7 +109,7 @@ static uoffset_t deleteUnionVectorElement(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, size_t index,
-    std::span<const uint32_t> deeperPath, bool useStringPooling) {
+    std::span<const uint32_t> deeperPath, BuildOptions build) {
   const auto* vector = getFieldVT(sourceTable, fieldDef);
   const auto* unionTypeFieldDef = layout::discriminantField(tableDef, fieldDef);
   const auto* typeVector = getFieldVI<uint8_t>(sourceTable, unionTypeFieldDef);
@@ -123,7 +122,7 @@ static uoffset_t deleteUnionVectorElement(
       deeperPath.empty() ? deeperPath : deeperPath.subspan(1);
   const auto removesElement =
       deletesWholeUnionElement(vector, typeVector, index, deeperPath);
-  auto elements = std::vector<Offset<Table>>{};
+  auto elements = OffsetVector<Offset<Table>>{build.budget};
   for (uoffset_t i = 0; i < existingSize; i++) {
     if (i == index and removesElement) {
       continue;
@@ -134,13 +133,12 @@ static uoffset_t deleteUnionVectorElement(
         schema, unionTypeFieldDef, typeVector->Get(i));
     if (unionDef != nullptr and i == index and not memberPath.empty()
         and typeVector->Get(i) == deeperPath.front()) {
-      elements.push_back(Offset<Table>(
-          applyRequestDelete(fbb, schema, unionDef, vector->Get(i), memberPath,
-                             useStringPooling)));
+      elements.push_back(Offset<Table>(applyRequestDelete(
+          fbb, schema, unionDef, vector->Get(i), memberPath, build)));
     } else {
       elements.push_back(Offset<Table>(
           copyUnionMember(fbb, schema, unionTypeFieldDef, typeVector->Get(i),
-                          vector->Get(i), useStringPooling)));
+                          vector->Get(i), build)));
     }
   }
   return writeOffsetVector(fbb, schema, fieldDef, elements);
@@ -150,7 +148,7 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, std::span<const uint32_t> path,
-    bool useStringPooling) {
+    BuildOptions build) {
   const auto baseType = fieldDef->type()->base_type();
 
   // Union type scalars/vectors are emitted alongside their union field.
@@ -178,7 +176,7 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
         }
         return applyRequestDelete(fbb, schema, subDef,
                                   GetFieldT(*sourceTable, *fieldDef),
-                                  updatePath(path), useStringPooling);
+                                  updatePath(path), build);
       }
       case reflection::Union: {
         if (deletesWholeUnion(tableDef, fieldDef, sourceTable, path)) {
@@ -192,11 +190,11 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
           // nothing to delete, whole or in part. Reading the stored member as
           // another would read its fields at the other's offsets.
           return copyStoredField(fbb, schema, tableDef, fieldDef, sourceTable,
-                                 useStringPooling);
+                                 build);
         }
         return applyRequestDelete(fbb, schema, unionDef,
                                   GetFieldT(*sourceTable, *fieldDef),
-                                  path.subspan(2), useStringPooling);
+                                  path.subspan(2), build);
       }
       case reflection::Vector: {
         if (path.size() == 1) {
@@ -208,7 +206,7 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
         switch (elementType) {
           case reflection::String:
             return deleteStringVectorElement(fbb, schema, fieldDef, sourceTable,
-                                             index, useStringPooling);
+                                             index, build);
           case reflection::Obj: {
             const auto* subDef =
                 schema->objects()->Get(fieldDef->type()->index());
@@ -220,20 +218,19 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
                   fieldDef->offset());
               if (not deeperPath.empty()) {
                 return copyStoredField(fbb, schema, tableDef, fieldDef,
-                                       sourceTable, useStringPooling);
+                                       sourceTable, build);
               }
               return deleteInlineVectorElement(
                   fbb, vector, index, subDef->bytesize(),
                   vectorAlignment(schema, fieldDef));
             }
             return deleteObjectVectorElement(fbb, schema, fieldDef, sourceTable,
-                                             index, deeperPath,
-                                             useStringPooling);
+                                             index, deeperPath, build);
           }
           case reflection::Union:
             return deleteUnionVectorElement(fbb, schema, tableDef, fieldDef,
                                             sourceTable, index, deeperPath,
-                                            useStringPooling);
+                                            build);
           default: {
             const auto* vector =
                 sourceTable->GetPointer<const VectorOfAny*>(fieldDef->offset());
@@ -250,20 +247,19 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
 
   if (inSource) {
     // Copy the field unchanged. Scalars/structs are inlined in the build phase.
-    return copyStoredField(fbb, schema, tableDef, fieldDef, sourceTable,
-                           useStringPooling);
+    return copyStoredField(fbb, schema, tableDef, fieldDef, sourceTable, build);
   }
   return 0;
 }
 
-static std::vector<uoffset_t> applyRequestDelete_GenerateOffsets(
+static OffsetVector<uoffset_t> applyRequestDelete_GenerateOffsets(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const Table* sourceTable,
-    std::span<const uint32_t> path, bool useStringPooling) {
-  auto offsets = std::vector<uoffset_t>{};
+    std::span<const uint32_t> path, BuildOptions build) {
+  auto offsets = OffsetVector<uoffset_t>{build.budget};
   for (const auto* fieldDef : *tableDef->fields()) {
     auto offset = applyRequestDelete_GenerateFieldOffset(
-        fbb, schema, tableDef, fieldDef, sourceTable, path, useStringPooling);
+        fbb, schema, tableDef, fieldDef, sourceTable, path, build);
 
     // A surviving union vector needs a matching type vector rebuilt too.
     if (offset != 0 and fieldDef->type()->base_type() == reflection::Vector
@@ -288,7 +284,7 @@ static std::vector<uoffset_t> applyRequestDelete_GenerateOffsets(
                                                GetTypeSize(reflection::UType));
       } else {
         typeOffset = copyStoredField(fbb, schema, tableDef, unionTypeFieldDef,
-                                     sourceTable, useStringPooling);
+                                     sourceTable, build);
       }
       offsets.push_back(typeOffset);
     }
@@ -304,7 +300,7 @@ static void applyRequestDelete_BuildTableField(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, std::span<const uint32_t> path,
-    const std::vector<uoffset_t>& offsets, size_t& offsetIndex) {
+    std::span<const uoffset_t> offsets, size_t& offsetIndex) {
   const auto baseType = fieldDef->type()->base_type();
   const bool inPath = not path.empty() and path.front() == fieldDef->offset();
   const bool inSource =
@@ -348,9 +344,9 @@ uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
                              const reflection::Object* tableDef,
                              const Table* sourceTable,
                              std::span<const uint32_t> path,
-                             bool useStringPooling) {
-  auto offsets = applyRequestDelete_GenerateOffsets(
-      fbb, schema, tableDef, sourceTable, path, useStringPooling);
+                             BuildOptions build) {
+  auto offsets = applyRequestDelete_GenerateOffsets(fbb, schema, tableDef,
+                                                    sourceTable, path, build);
   auto start = fbb.StartTable();
   auto offsetIndex = size_t{0};
   for (const auto* fieldDef : *tableDef->fields()) {

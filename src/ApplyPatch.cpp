@@ -150,7 +150,7 @@ static ApplyOutcome applyOperationList(
     const reflection::Schema* schema, const Table* sourceTable,
     std::span<const uint32_t> prefix,
     const Vector<fbrequest::wire::Operation>* updateTypes,
-    const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
+    const Vector<flatbuffers::Offset<void>>* updates, BuildOptions build,
     GrowthBudget budget, flatbuffers::DetachedBuffer& result,
     std::vector<size_t>* failed, FinalWrite* final = nullptr,
     const reflection::Object* localRoot = nullptr) {
@@ -163,9 +163,9 @@ static ApplyOutcome applyOperationList(
     if (not copiesFaithfully(schema, rootDef, sourceTable)) {
       return ApplyOutcome::Refused;
     }
-    FlatBufferBuilder builder;
-    builder.Finish(Offset<Table>(copyTableDeep(builder, schema, rootDef,
-                                               sourceTable, useStringPooling)));
+    FlatBufferBuilder builder(1024, build.budget);
+    builder.Finish(Offset<Table>(
+        copyTableDeep(builder, schema, rootDef, sourceTable, build)));
     result = releaseScratch(builder);
     return ApplyOutcome::Applied;
   }
@@ -179,107 +179,113 @@ static ApplyOutcome applyOperationList(
     source = flatbuffers::GetAnyRoot(result.data());
   };
   for (uoffset_t i = 0; i < updates->size(); i++) {
-    const auto* operation = updates->Get(i);
-    // After classifying the last child there can be no later failure.
-    // A previous missing delete still forbids touching the caller's builder.
-    const bool commit =
-        final && i + 1 == updates->size() && outcome == ApplyOutcome::Applied;
-    // Keep the first missing delete unless a later refusal takes precedence.
-    const auto record = [&](ApplyOutcome status,
-                            std::vector<size_t> child = {}) {
-      if (!failed || status == ApplyOutcome::Applied
-          || (status == ApplyOutcome::NotStored
-              && outcome == ApplyOutcome::NotStored))
-        return;
-      child.insert(child.begin(), i);
-      *failed = std::move(child);
-    };
-    switch (updateTypes->Get(i)) {
-      case Operation::Patch: {
-        const auto* subpatch = static_cast<const Patch*>(operation);
-        auto nested = flatbuffers::DetachedBuffer{};
-        std::vector<size_t> child;
-        const auto nestedOutcome = applyOperationList(
-            schema, source, concatPath(prefix, subpatch->offsets()),
-            subpatch->updates_type(), subpatch->updates(), useStringPooling,
-            budget.after(result.size()), nested, failed ? &child : nullptr);
-        record(nestedOutcome, std::move(child));
-        if (nestedOutcome == ApplyOutcome::Refused) {
+    try {
+      const auto* operation = updates->Get(i);
+      // After classifying the last child there can be no later failure.
+      // A previous missing delete still forbids touching the caller's builder.
+      const bool commit =
+          final && i + 1 == updates->size() && outcome == ApplyOutcome::Applied;
+      // Keep the first missing delete unless a later refusal takes precedence.
+      const auto record = [&](ApplyOutcome status,
+                              std::vector<size_t> child = {}) {
+        if (!failed || status == ApplyOutcome::Applied
+            || (status == ApplyOutcome::NotStored
+                && outcome == ApplyOutcome::NotStored))
+          return;
+        child.insert(child.begin(), i);
+        *failed = std::move(child);
+      };
+      switch (updateTypes->Get(i)) {
+        case Operation::Patch: {
+          const auto* subpatch = static_cast<const Patch*>(operation);
+          auto nested = flatbuffers::DetachedBuffer{};
+          std::vector<size_t> child;
+          const auto nestedOutcome = applyOperationList(
+              schema, source, concatPath(prefix, subpatch->offsets()),
+              subpatch->updates_type(), subpatch->updates(), build,
+              budget.after(result.size()), nested, failed ? &child : nullptr);
+          record(nestedOutcome, std::move(child));
+          if (nestedOutcome == ApplyOutcome::Refused) {
+            return ApplyOutcome::Refused;
+          }
+          if (nestedOutcome == ApplyOutcome::NotStored) {
+            outcome = ApplyOutcome::NotStored;
+          }
+          if (nested.size() != 0) {
+            advance(std::move(nested));
+          }
+          break;
+        }
+        case Operation::Insert:
+        case Operation::Put: {
+          const auto kind = updateTypes->Get(i);
+          const auto write = wireWrite(kind, operation);
+          auto storage = std::vector<PayloadWord>{};
+          const WritePayload payload{alignPayload(write.bytes(), storage),
+                                     kind == Operation::Insert};
+          const auto path = concatPath(prefix, write.offsets);
+          auto status = classifyPut(schema, rootDef, source, payload, path,
+                                    budget.after(result.size()));
+          record(status);
+          if (status == ApplyOutcome::Refused) return status;
+          if (status == ApplyOutcome::NotStored) {
+            outcome = status;
+            break;
+          }
+          if (reuse) {
+            const auto [address, type] = slots[i];
+            const auto bytes =
+                scalarBytes(payloadFlexRoot(payload.bytes), type);
+            // The addresses belong to this detached buffer, never the input.
+            const auto offset = address - result.data();
+            std::memcpy(result.data() + offset, bytes.data(),
+                        GetTypeSize(type));
+            break;
+          }
+          if (commit && directFinalPath(rootDef, path)) {
+            final->root = applyRequestPut(final->builder, schema, rootDef,
+                                          source, payload, path, build);
+            return ApplyOutcome::Applied;
+          }
+          FlatBufferBuilder builder(1024, build.budget);
+          builder.Finish(Offset<Table>(applyRequestPut(
+              builder, schema, rootDef, source, payload, path, build)));
+          advance(releaseScratch(builder));
+          if (i == 0 && !localRoot)
+            reuse = planStoredScalars(schema, sourceTable, source, prefix,
+                                      updateTypes, updates, slots);
+          break;
+        }
+        case Operation::Delete: {
+          const auto* del = static_cast<const Delete*>(operation);
+          const auto path = concatPath(prefix, del->offsets());
+          const auto deleteOutcome =
+              classifyDelete(schema, rootDef, source, path);
+          record(deleteOutcome);
+          if (deleteOutcome == ApplyOutcome::Refused) {
+            return ApplyOutcome::Refused;
+          }
+          if (deleteOutcome == ApplyOutcome::NotStored) {
+            outcome = ApplyOutcome::NotStored;
+            break;
+          }
+          if (commit && directFinalPath(rootDef, path)) {
+            final->root = applyRequestDelete(final->builder, schema, rootDef,
+                                             source, path, build);
+            return ApplyOutcome::Applied;
+          }
+          FlatBufferBuilder builder(1024, build.budget);
+          builder.Finish(Offset<Table>(applyRequestDelete(
+              builder, schema, rootDef, source, path, build)));
+          advance(releaseScratch(builder));
+          break;
+        }
+        default:
           return ApplyOutcome::Refused;
-        }
-        if (nestedOutcome == ApplyOutcome::NotStored) {
-          outcome = ApplyOutcome::NotStored;
-        }
-        if (nested.size() != 0) {
-          advance(std::move(nested));
-        }
-        break;
       }
-      case Operation::Insert:
-      case Operation::Put: {
-        const auto kind = updateTypes->Get(i);
-        const auto write = wireWrite(kind, operation);
-        auto storage = std::vector<PayloadWord>{};
-        const WritePayload payload{alignPayload(write.bytes(), storage),
-                                   kind == Operation::Insert};
-        const auto path = concatPath(prefix, write.offsets);
-        auto status = classifyPut(schema, rootDef, source, payload, path,
-                                  budget.after(result.size()));
-        record(status);
-        if (status == ApplyOutcome::Refused) return status;
-        if (status == ApplyOutcome::NotStored) {
-          outcome = status;
-          break;
-        }
-        if (reuse) {
-          const auto [address, type] = slots[i];
-          const auto bytes = scalarBytes(payloadFlexRoot(payload.bytes), type);
-          // The addresses belong to this detached buffer, never the input.
-          const auto offset = address - result.data();
-          std::memcpy(result.data() + offset, bytes.data(), GetTypeSize(type));
-          break;
-        }
-        if (commit && directFinalPath(rootDef, path)) {
-          final->root = applyRequestPut(final->builder, schema, rootDef, source,
-                                        payload, path, useStringPooling);
-          return ApplyOutcome::Applied;
-        }
-        FlatBufferBuilder builder;
-        builder.Finish(
-            Offset<Table>(applyRequestPut(builder, schema, rootDef, source,
-                                          payload, path, useStringPooling)));
-        advance(releaseScratch(builder));
-        if (i == 0 && !localRoot)
-          reuse = planStoredScalars(schema, sourceTable, source, prefix,
-                                    updateTypes, updates, slots);
-        break;
-      }
-      case Operation::Delete: {
-        const auto* del = static_cast<const Delete*>(operation);
-        const auto path = concatPath(prefix, del->offsets());
-        const auto deleteOutcome =
-            classifyDelete(schema, rootDef, source, path);
-        record(deleteOutcome);
-        if (deleteOutcome == ApplyOutcome::Refused) {
-          return ApplyOutcome::Refused;
-        }
-        if (deleteOutcome == ApplyOutcome::NotStored) {
-          outcome = ApplyOutcome::NotStored;
-          break;
-        }
-        if (commit && directFinalPath(rootDef, path)) {
-          final->root = applyRequestDelete(final->builder, schema, rootDef,
-                                           source, path, useStringPooling);
-          return ApplyOutcome::Applied;
-        }
-        FlatBufferBuilder builder;
-        builder.Finish(Offset<Table>(applyRequestDelete(
-            builder, schema, rootDef, source, path, useStringPooling)));
-        advance(releaseScratch(builder));
-        break;
-      }
-      default:
-        return ApplyOutcome::Refused;
+    } catch (BuilderBudget::Exceeded& failure) {
+      failure.operations.insert(failure.operations.begin(), i);
+      throw;
     }
   }
   return outcome;
@@ -290,8 +296,8 @@ static ApplyOutcome applyOperationList(
 // nullopt leaves ordered, nested or overlapping edits to the general path.
 static std::optional<fbrequest::ApplyResult> batchScalars(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* source, const Patch* patch, bool pooling, GrowthBudget budget,
-    std::vector<size_t>* failed) {
+    const Table* source, const Patch* patch, BuildOptions build,
+    GrowthBudget budget, std::vector<size_t>* failed) {
   const auto count = patch->updates()->size();
   if (patch->offsets()->size() != 0 || count < 2 || count > 32)
     return std::nullopt;
@@ -328,7 +334,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
   }
   const auto& first = writes.front();
   auto offsets = applyRequestPut_GenerateOffsets(
-      fbb, schema, root, source, {first.payload}, first.path, pooling);
+      fbb, schema, root, source, {first.payload}, first.path, build);
   const auto start = fbb.StartTable();
   size_t index = 0;
   for (const auto* field : *root->fields()) {
@@ -347,12 +353,10 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
 // when no operation changes the path to a later target or charges vector
 // growth. Restrict siblings to inline scalars and ordinary scalar vectors,
 // excluding foreign table references, union pairs and wide offsets.
-static std::optional<ApplyResult> editChild(FlatBufferBuilder& builder,
-                                            const reflection::Schema* schema,
-                                            const Table* source,
-                                            const Patch* patch, bool pooling,
-                                            GrowthBudget budget,
-                                            std::vector<size_t>* failed) {
+static std::optional<ApplyResult> editChild(
+    FlatBufferBuilder& builder, const reflection::Schema* schema,
+    const Table* source, const Patch* patch, BuildOptions build,
+    GrowthBudget budget, std::vector<size_t>* failed) {
   if (patch->offsets()->size() != 1 || patch->updates()->size() < 2)
     return std::nullopt;
   const auto* root = schema->root_table();
@@ -412,19 +416,21 @@ static std::optional<ApplyResult> editChild(FlatBufferBuilder& builder,
   // as a new replacement payload.
   flatbuffers::DetachedBuffer result;
   auto outcome = applyOperationList(schema, child, {}, patch->updates_type(),
-                                    patch->updates(), pooling, budget, result,
+                                    patch->updates(), build, budget, result,
                                     failed, nullptr, def);
   if (outcome != ApplyOutcome::Applied) return ApplyResult{0, outcome};
   return ApplyResult{applyRequestPut(builder, schema, root, source,
                                      {{result.data(), result.size()}},
-                                     operationPath(patch->offsets()), pooling),
+                                     operationPath(patch->offsets()), build),
                      ApplyOutcome::Applied};
 }
 
-fbrequest::ApplyResult applyRequestPatch(
-    FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Patch* patch, bool useStringPooling,
-    GrowthBudget budget, std::vector<size_t>* failed) {
+fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
+                                         const reflection::Schema* schema,
+                                         const Table* sourceTable,
+                                         const Patch* patch, BuildOptions build,
+                                         GrowthBudget budget,
+                                         std::vector<size_t>* failed) {
   const auto* rootDef = schema->root_table();
   const auto* updates = patch->updates();
   if (updates->size() == 0) {
@@ -432,23 +438,22 @@ fbrequest::ApplyResult applyRequestPatch(
     if (not copiesFaithfully(schema, rootDef, sourceTable)) {
       return {0, ApplyOutcome::Refused};
     }
-    return {copyTableDeep(fbb, schema, rootDef, sourceTable, useStringPooling),
+    return {copyTableDeep(fbb, schema, rootDef, sourceTable, build),
             ApplyOutcome::Applied};
   }
 
-  if (auto batch = batchScalars(fbb, schema, sourceTable, patch,
-                                useStringPooling, budget, failed))
+  if (auto batch =
+          batchScalars(fbb, schema, sourceTable, patch, build, budget, failed))
     return *batch;
-  if (auto grouped = editChild(fbb, schema, sourceTable, patch,
-                               useStringPooling, budget, failed))
+  if (auto grouped =
+          editChild(fbb, schema, sourceTable, patch, build, budget, failed))
     return *grouped;
   auto result = flatbuffers::DetachedBuffer{};
   FinalWrite final{fbb};
   const auto outcome = applyOperationList(
       schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
-      patch->updates_type(), updates, useStringPooling, budget, result, failed,
-      &final);
+      patch->updates_type(), updates, build, budget, result, failed, &final);
   if (outcome != ApplyOutcome::Applied) {
     return {0, outcome};
   }
@@ -456,10 +461,9 @@ fbrequest::ApplyResult applyRequestPatch(
   if (final.root) return {final.root, ApplyOutcome::Applied};
 
   // Fold the accumulated result into the caller's builder.
-  return {
-      copyTableDeep(fbb, schema, rootDef,
-                    flatbuffers::GetAnyRoot(result.data()), useStringPooling),
-      ApplyOutcome::Applied};
+  return {copyTableDeep(fbb, schema, rootDef,
+                        flatbuffers::GetAnyRoot(result.data()), build),
+          ApplyOutcome::Applied};
 }
 
 }  // namespace fbrequest::detail

@@ -5,6 +5,7 @@
 
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Inspect.hpp"
+#include "fbrequest/Limits.hpp"
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
 
@@ -34,6 +35,16 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
     bool useStringPooling = false);
 [[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
     DocumentView source, bool useStringPooling = false);
+
+// Bound construction capacity and finished bytes. The request and vector
+// growth limits do not apply to a copy. Over-budget copies return
+// ResourceLimit.
+[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    bool useStringPooling, const Limits& limits);
+[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(DocumentView source,
+                                                          bool useStringPooling,
+                                                          const Limits& limits);
 
 // Whether `buffer` is a finished flatbuffer whose root is a table of
 // `schema`'s root type, every field within the buffer and read as its type

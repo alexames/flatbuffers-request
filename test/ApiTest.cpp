@@ -483,6 +483,113 @@ TEST(EditLimits, ExternalPresetBoundaries) {
   limited(parse(schema, "put x 1", options.limits));
 }
 
+TEST(EditLimits, CountsRepeatedOffsetsAndPublishesOnlySuccessfulBuilds) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { x:int; names:[string]; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder source;
+  const auto str = source.CreateString(std::string(300, 's'));
+  const auto names = source.CreateVector(std::vector(64, str));
+  const auto start = source.StartTable();
+  source.AddOffset(6, names);
+  source.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+  const std::span<const uint8_t> bytes(source.GetBufferPointer(),
+                                       source.GetSize());
+  const auto doc = DocumentView::fromBytes(schema, bytes);
+  ASSERT_TRUE(doc);
+  const auto request = parse(schema, "put x 2");
+  ASSERT_TRUE(request);
+  const auto limited = [](const auto& result) {
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+  };
+
+  // Each occurrence gets an offset. Pooling reuses the single string body.
+  Limits limits;
+  limits.maxBuilderBytes = 1536;
+  limits.maxVectorBytes = 0;
+  limited(copyBuffer(schema, bytes, false, limits));
+  const auto copy = copyBuffer(*doc, true, limits);
+  ASSERT_TRUE(copy);
+  limits.maxOutputBytes = copy->size();
+  EXPECT_EQ(copyBuffer(schema, bytes, true, limits).value(), *copy);
+  --limits.maxOutputBytes;
+  limited(copyBuffer(*doc, true, limits));
+
+  struct CountingAllocator final : flatbuffers::Allocator {
+    size_t allocations = 0;
+    uint8_t* allocate(size_t size) override {
+      ++allocations;
+      return new uint8_t[size];
+    }
+    void deallocate(uint8_t* p, size_t) override { delete[] p; }
+  } allocator;
+  flatbuffers::FlatBufferBuilder output(1024, &allocator);
+  EditOptions options;
+  options.limits.maxVectorBytes = 0;
+  options.limits.maxBuilderBytes = 1536;
+  const auto apply = [&] {
+    return editInto(output, *doc, request->view(), options);
+  };
+  limited(apply());
+  EXPECT_EQ(allocator.allocations, 0U);
+  options.useStringPooling = true;
+  auto ok = apply();
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(allocator.allocations, 1U);
+  const ByteBuffer published(ok->bytes().begin(), ok->bytes().end());
+  // The builder and the entire offset array are live simultaneously.
+  constexpr size_t peak = 1024 + 64 * sizeof(flatbuffers::uoffset_t);
+  options.limits.maxBuilderBytes = peak;
+  options.limits.maxOutputBytes = published.size();
+  ASSERT_TRUE(apply());
+  options.limits.maxBuilderBytes = peak - 1;
+  limited(apply());
+  options.limits.maxBuilderBytes = peak;
+  --options.limits.maxOutputBytes;
+  limited(apply());
+  EXPECT_EQ(allocator.allocations, 1U);
+  ASSERT_EQ(output.GetSize(), published.size());
+  EXPECT_TRUE(std::ranges::equal(
+      published, std::span(output.GetBufferPointer(), output.GetSize())));
+}
+
+TEST(EditLimits, SharesCapacityAcrossPatchBuildersAndAllowsShrinkingDeletes) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; s:string; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse(R"({s:"hello"})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  EditOptions options;
+  options.limits.maxBuilderBytes = 1536;
+  EXPECT_TRUE(edit(schema, input, "put x 2", options));
+  auto patch = R"(patch {put s "1";patch {put s "2"};put x 3})";
+  auto result = edit(schema, input, patch, options);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 0}));
+  EXPECT_EQ(result.error().path, "s");
+  options.limits.maxBuilderBytes = 4096;
+  EXPECT_TRUE(edit(schema, input, patch, options));
+  auto large = edit(schema, input, "put s \"" + std::string(16384, 'x') + "\"");
+  ASSERT_TRUE(large);
+  options.limits.maxBuilderBytes.reset();
+  options.limits.maxOutputBytes = 64;
+  auto refused = edit(schema, *large, "put x 2", options);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::ResourceLimit);
+  EXPECT_NE(refused.error().message.find("builder"), std::string::npos);
+  EXPECT_TRUE(edit(schema, *large, "delete s", options));
+}
+
 TEST(EditLimits, EnforcesTextReplayAndOutputBudgets) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; v:[int]; } root_type Root;"));
