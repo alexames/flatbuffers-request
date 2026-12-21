@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The CLI now replaces an in-place file after successfully closing a
+  temporary sibling. A symlink destination for `--in-place` or an
+  `--output` alias of the input now fails. Pass the target path directly.
+  See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
+  and hard link behavior.
+
 - The CLI now prefixes edit failures on stderr with the error code
   (`fbrequest: <Code>: <message>`) and includes available path and
   patch operation details. Update scripts that parse these messages.
