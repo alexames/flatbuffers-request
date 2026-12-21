@@ -3,6 +3,7 @@
 #include "flatbuffers/idl.h"
 
 int main() {
+  if (fbrequest::Value(1).encode().empty()) return 5;
   flatbuffers::Parser parser;
   if (!parser.Parse("table Root { x:int; } root_type Root;")) return 1;
   parser.Serialize();

@@ -52,6 +52,38 @@ explicitly during migration.
 | Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
 | Schema, source span and text path | get, exists | ReadResult or presence flag, or Error |
 
+## Checked API conventions
+
+Pass an existing schema by reference and finished source bytes by
+`std::span<const uint8_t>`. Use `RequestView` for a verified envelope
+whose storage you retain, and `Request` when transferring ownership.
+`verifyBuffer(schema, source)` checks a span. The pointer overload remains
+available for callers with nullable schemas. Low-level
+`tryApplyRequest(builder, schema, table, view)` accepts a trusted table
+reference. A verified request cannot establish the validity or lifetime of
+that source. Use `edit` to perform both checks.
+
+Use `EditOptions` for string pooling and edit limits. Individual copy and
+low-level builder calls take a single pooling flag, defaulting to false.
+An `expected` result carries a diagnostic when the caller can act on
+different errors. For wrapper diagnostics, pass an explicit `ErrorCode`
+and an owned message, for example
+`Error{ErrorCode::InvalidArgument, std::string("Unknown field ") + name}`
+where `name` is a string. Use `std::optional<Error>` for no failure.
+
+- `tokenize` preserves partial editor input. `split` requires operation,
+  path and value boundaries appropriate for a complete request.
+- `resolvePath` and `append` probe schema paths. To diagnose a failed read,
+  `get` and `exists` distinguish an invalid path from an invalid source.
+  A successful `exists` reports storage. Use `get` for the effective value
+  and its storage flag together.
+- Raw `fromBytes` loaders give an empty optional for unusable bytes.
+  Callers must provide aligned, live storage to a borrowed loader.
+  For schema identity diagnostics use a bound envelope and `readBound`.
+- `copyBuffer` and `tryCopyTable` give a single refusal result. On failure,
+  call `verifyBuffer` to distinguish malformed input from a valid layout
+  that the library cannot copy faithfully.
+
 ## Typed values
 
 For repeated typed writes, resolve once and use `put(*path, value)` or
@@ -60,6 +92,11 @@ reuse the offsets and the exact schema instance borrowed by the path.
 Keep that schema alive and unchanged through construction. Each write
 still validates the operation and value. The resulting request owns its
 bytes and requires a compatible schema for replay.
+
+`Value::encode()` is a compatibility method for a private payload format.
+It is deprecated under `FBREQUEST_WARN_DEPRECATED`. Pass values directly to
+`put` or `PatchBuilder::put` and persist the resulting request's `bytes()`
+or transfer ownership with `std::move(request).release()`.
 
 Both `put` and `PatchBuilder::put` accept actual booleans, numbers and
 narrow strings. A non-null `const char*` is a null-terminated string.

@@ -1,5 +1,7 @@
 #include "fbrequest/Inspect.hpp"
 
+#include <utility>
+
 #include "ReflectionLayout.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 
@@ -134,8 +136,11 @@ std::expected<ReadResult, Error> get(const reflection::Schema& schema,
                                      std::span<const uint8_t> source,
                                      std::string_view name) {
   const auto path = resolvePath(schema, name);
-  if (!path)
-    return std::unexpected(Error{ErrorCode::InvalidPath, "unknown path"});
+  if (!path) {
+    Error error{ErrorCode::InvalidPath, "unknown path"};
+    error.path = name;
+    return std::unexpected(std::move(error));
+  }
   return get(*path, source);
 }
 std::expected<bool, Error> exists(const Path& path,

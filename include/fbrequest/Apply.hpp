@@ -90,4 +90,14 @@ struct ApplyResult {
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling = false);
+
+// A verified request view still requires a trusted source table. As above,
+// the caller must check the outcome before finishing the returned root.
+[[nodiscard]] inline ApplyResult tryApplyRequest(
+    flatbuffers::FlatBufferBuilder& builder, const reflection::Schema& schema,
+    const flatbuffers::Table& source, RequestView request,
+    bool useStringPooling = false) {
+  return tryApplyRequest(builder, &schema, &source, &request.serialized(),
+                         useStringPooling);
+}
 }  // namespace fbrequest
