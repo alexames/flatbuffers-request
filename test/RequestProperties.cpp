@@ -1,3 +1,4 @@
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <future>
@@ -426,6 +427,56 @@ TEST(TypedComposites, TableListsOwnAndVerifyEveryElementBeforeReplay) {
   for (auto path :
        {"by_id[0]", "object", "i32_vector", "aligned_vector", "by_name"})
     EXPECT_FALSE(put(schema, path, rows)) << path;
+}
+
+TEST(RequestProperties, DecimalFloatRoundingUsesDestinationWidth) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  auto check = [&](const std::string& digits, uint32_t bits) {
+    SCOPED_TRACE(digits);
+    const auto text = "patch {put f32 " + digits + "; put f32_vector [" + digits
+                      + "]; insert f32_vector[0] " + digits
+                      + "; put scalars {f32:" + digits
+                      + "}; put wide.f32_array [" + digits
+                      + "]; put object {f32:" + digits + "}}";
+    auto req = parse(schema, text);
+    ASSERT_TRUE(req) << toString(req.error());
+    auto formatted = describe(schema, req->view());
+    ASSERT_TRUE(formatted) << toString(formatted.error());
+    auto output = edit(schema, input, req->view());
+    ASSERT_TRUE(output) << toString(output.error());
+    EXPECT_EQ(*output, edit(schema, input, formatted->format()).value());
+    for (auto path : {"f32", "f32_vector[0]", "f32_vector[1]", "scalars.f32",
+                      "wide.f32_array[0]", "object.f32"}) {
+      auto read = get(schema, *output, path);
+      ASSERT_TRUE(read) << path;
+      EXPECT_EQ(std::bit_cast<uint32_t>(
+                    static_cast<float>(std::get<double>(read->value))),
+                bits)
+          << path;
+    }
+  };
+  check("16777217.000000001", 0x4b800001u);
+  check("16777217", 0x4b800000u);
+  check("16777216.999999999", 0x4b800000u);
+  check("-0", 0x80000000u);
+  check("1e-45", 1u);
+  check("-1e-100", 0x80000000u);
+  check("340282356779733661637539395458142568447", 0x7f7fffffu);
+  for (auto text : {"put f32 340282356779733661637539395458142568448",
+                    "put object {f32:340282356779733661637539395458142568448}",
+                    "put f32 0xFF", "put f64 0xFF", "put object {f64:0xFF}",
+                    "put f32_vector [0x1]", "insert f32_vector[0] 0x1"}) {
+    EXPECT_FALSE(parse(schema, text)) << text;
+  }
+  EXPECT_TRUE(parse(schema, "put i32 0xFF"));
+  auto zero = edit(schema, input, "put f64 -0");
+  ASSERT_TRUE(zero);
+  EXPECT_TRUE(std::signbit(matcher_test::GetTestSchema(zero->data())->f64()));
 }
 
 TEST(RequestProperties, ReusesTableSchemaOnlyWithinOneCall) {

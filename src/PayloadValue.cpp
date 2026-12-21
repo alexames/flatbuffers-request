@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+
 #include "ElementIndex.hpp"
 #include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
@@ -258,13 +262,31 @@ bool takeString(std::string_view& text, std::string& out) {
   return false;
 }
 
-// The double `numeral` spells, or nullopt where it spells none, or a finite
-// value a double does not hold. A value too small for one reads as the
-// nearest it holds, 0 or a subnormal, as strtod rounds it.
-std::optional<double> readDouble(std::string_view numeral) {
-  auto number = 0.0;
-  // StringToNumber is locale-independent, which strtod alone is not, and
-  // builds where a floating std::from_chars does not.
+// Parse at the target width. Going through a double can move a decimal
+// onto the wrong side of a float midpoint.
+template <class T>
+std::optional<T> readFinite(std::string_view numeral) {
+  T number{};
+  const auto* first = numeral.data();
+  const auto* last = first + numeral.size();
+  if constexpr (requires { std::from_chars(first, last, number); }) {
+    const auto parsed = std::from_chars(first, last, number);
+    if (parsed.ptr != last) return std::nullopt;
+    if (parsed.ec == std::errc{}) return number;
+    if (parsed.ec != std::errc::result_out_of_range) return std::nullopt;
+  }
+  // Underflow to zero is allowed. Older libc++ also lacks floating
+  // from_chars. FlatBuffers can fall back to strtod for float on Apple.
+#ifdef __APPLE__
+  if constexpr (std::is_same_v<T, float>) {
+    const std::string text(numeral);
+    char* end = nullptr;
+    number = strtof_l(text.c_str(), &end, LC_C_LOCALE);
+    if (end != text.c_str() + text.size() || !std::isfinite(number))
+      return std::nullopt;
+    return number;
+  }
+#endif
   if (not flatbuffers::StringToNumber(std::string{numeral}.c_str(), &number)
       or not std::isfinite(number)) {
     return std::nullopt;
@@ -282,12 +304,25 @@ size_t digitsAt(std::string_view text, size_t from, bool hex) {
   return end - from;
 }
 
-// Reads the number at the front of `text`: an integer as the narrowest of a
-// signed or unsigned 64-bit one that holds it, and anything else -- one with
-// a fraction or an exponent, or a decimal integer past both 64-bit ranges --
-// as a double. A numeral no double holds is refused, as is one that runs on
-// into a name or a second point.
-bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
+// A direct payload can contain nested struct maps and scalar arrays.
+// Table JSON defers field selection until all union tags are available.
+struct Destination {
+  const reflection::Schema* schema = nullptr;
+  const reflection::Type* type = nullptr;
+  bool element = false;
+  reflection::BaseType kind() const {
+    if (!type) return reflection::None;
+    return element ? type->element() : type->base_type();
+  }
+  Destination member(const std::string& key) const {
+    if (kind() != reflection::Obj) return {};
+    const auto* object = fbrequest::layout::objectOf(schema, type);
+    const auto* field = object->fields()->LookupByKey(key.c_str());
+    return field ? Destination{schema, field->type()} : Destination{};
+  }
+};
+bool takeNumber(std::string_view& text, flexbuffers::Builder& builder,
+                reflection::BaseType kind, bool tableJson) {
   auto rest = text;
   const auto negative = rest.starts_with("-");
   if (negative or rest.starts_with("+")) {
@@ -340,6 +375,18 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
     return false;
   }
   const auto numeral = rest.substr(0, length);
+  if (kind == reflection::Float || kind == reflection::Double) {
+    if (hex) return false;
+    std::optional<double> value;
+    if (kind == reflection::Float)
+      value = readFinite<float>(numeral);
+    else
+      value = readFinite<double>(numeral);
+    if (!value) return false;
+    builder.Double(negative ? -*value : *value);
+    text = rest.substr(length);
+    return true;
+  }
 
   auto magnitude = uint64_t{0};
   const auto* digits = numeral.data() + prefix;
@@ -365,7 +412,19 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
     if (hex) {
       return false;
     }
-    const auto number = readDouble(numeral);
+    // Keep the original decimal in the private validation tokens. The
+    // table field's width determines whether a finite value overflows.
+    if (tableJson) {
+      const auto signedDigits =
+          text.substr(0, text.size() - rest.size() + length);
+      const auto digits =
+          signedDigits.starts_with("+") ? signedDigits.substr(1) : signedDigits;
+      builder.Blob(reinterpret_cast<const uint8_t*>(digits.data()),
+                   digits.size());
+      text = rest.substr(length);
+      return true;
+    }
+    const auto number = readFinite<double>(numeral);
     if (not number) {
       return false;
     }
@@ -377,7 +436,7 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
 }
 
 bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
-               bool tableJson = false) {
+               bool tableJson = false, Destination target = {}) {
   skipWhitespace(text);
   if (text.empty() or depth > kMaxPayloadDepth) {
     return false;
@@ -402,7 +461,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
       }
       text.remove_prefix(1);
       builder.Key(key);
-      return takeValue(text, builder, depth + 1, tableJson);
+      return takeValue(text, builder, depth + 1, tableJson, target.member(key));
     });
     if (not read) {
       return false;
@@ -414,7 +473,8 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     text.remove_prefix(1);
     const auto start = builder.StartVector();
     if (not takeItems(text, ']', [&] {
-          return takeValue(text, builder, depth + 1, tableJson);
+          return takeValue(text, builder, depth + 1, tableJson,
+                           {target.schema, target.type, true});
         })) {
       return false;
     }
@@ -430,7 +490,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     return true;
   }
   if (isDigit(c) or c == '-' or c == '+' or c == '.') {
-    return takeNumber(text, builder);
+    return takeNumber(text, builder, target.kind(), tableJson);
   }
   auto rest = text;
   const auto name = takeIdentifier(rest);
@@ -450,7 +510,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     text = rest;
     return true;
   }
-  return takeNumber(text, builder);
+  return takeNumber(text, builder, target.kind(), tableJson);
 }
 
 // A flexbuffer list. `IsVector` is true of a map too, and a typed vector
@@ -608,11 +668,10 @@ struct TableTokens {
   const reflection::Schema& schema;
   using Value = flexbuffers::Reference;
 
-  bool negativeNaN = false;
+  bool restoreFloats = false;
   bool embeddedBytes = false;
 
-  // First validate token kinds. Only a negative NaN needs a second walk
-  // over the parsed document to restore the sign discarded by ParseJson.
+  // Validate first. Only touch verified bytes when restoring float values.
   bool object(const reflection::Object& def, Value token,
               uint8_t* bytes = nullptr) {
     if (!token.IsMap()) return false;
@@ -714,9 +773,34 @@ struct TableTokens {
       }
       case reflection::Float:
       case reflection::Double:
+        if (token.IsBlob()) {
+          const auto digits = token.AsBlob();
+          const std::string_view text(
+              reinterpret_cast<const char*>(digits.data()), digits.size());
+          if (kind == reflection::Double)
+            return readFinite<double>(text).has_value();
+          auto rounded = readFinite<float>(text);
+          if (!rounded) return false;
+          // ParseJson may convert through double even when the target is
+          // float. Restore the single-rounded value in its private buffer.
+          restoreFloats = true;
+          if (data) flatbuffers::WriteScalar(data, *rounded);
+          return true;
+        }
+        if (kind == reflection::Float && (token.IsInt() || token.IsUInt())) {
+          // Integers beyond double precision can also be rounded twice.
+          const auto value = token.AsDouble();
+          if (std::abs(value) >= 0x1p53) {
+            restoreFloats = true;
+            if (data)
+              flatbuffers::WriteScalar(
+                  data, token.IsInt() ? static_cast<float>(token.AsInt64())
+                                      : static_cast<float>(token.AsUInt64()));
+          }
+        }
         if (token.IsFloat() && std::isnan(token.AsDouble())
             && std::signbit(token.AsDouble())) {
-          negativeNaN = true;
+          restoreFloats = true;
           if (data) {
             if (kind == reflection::Float)
               flatbuffers::WriteScalar(data,
@@ -952,8 +1036,10 @@ bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
   }
 }
 
-bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder) {
-  return takeValue(text, builder, 0);
+bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
+                    const reflection::Schema& schema,
+                    const reflection::Type& type, bool element) {
+  return takeValue(text, builder, 0, false, {&schema, &type, element});
 }
 
 bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
@@ -977,11 +1063,11 @@ bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
   TableTokens check{schema};
   if (!check.object(root, value) || !parser.ParseJson(text.data()))
     return false;
-  if (!check.negativeNaN && !check.embeddedBytes) return true;
+  if (!check.restoreFloats && !check.embeddedBytes) return true;
   auto* data = parser.builder_.GetBufferPointer();
   if (!verifyTableStructure(&schema, &root, {data, parser.builder_.GetSize()}))
     return false;
-  return !check.negativeNaN
+  return !check.restoreFloats
          || check.object(root, value,
                          flatbuffers::GetMutableRoot<uint8_t>(data));
 }
