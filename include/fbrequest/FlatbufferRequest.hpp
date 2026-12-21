@@ -5,13 +5,10 @@
 #include <string_view>
 #include <vector>
 
-#include "fbrequest/FlatbufferRequest_generated.h"
+#include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
-
-// Owned storage for a serialized flatbuffer.
-using ByteBuffer = std::vector<uint8_t>;
 
 // Finish an applied root using the schema's four-byte file identifier, if
 // declared. This also restores the identifier on previously untagged data.
@@ -63,6 +60,15 @@ flatbuffers::Offset<const flatbuffers::Table*> copyTable(
 //     root offset, and for a buffer of FLATBUFFERS_MAX_BUFFER_SIZE or more.
 [[nodiscard]] bool verifyBuffer(const reflection::Schema* schema,
                                 std::span<const uint8_t> buffer);
+
+// Borrowed slices into the original text. A patch value includes its braces.
+// This checks token boundaries only. Parse against a schema before applying.
+struct RequestParts {
+  serialized::Operation operation;
+  std::string_view path;
+  std::string_view value;
+};
+[[nodiscard]] std::optional<RequestParts> split(std::string_view text);
 
 // Parses a textual request (`put` / `patch` / `delete`) against `schema` into a
 // serialized Request buffer. Returns nullopt when the request is malformed.

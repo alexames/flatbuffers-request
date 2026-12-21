@@ -117,6 +117,28 @@ std::ostream& operator<<(std::ostream& out, const TestArgs& args) {
   return out;
 }
 
+TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto path = fbb.CreateVector(std::vector<uint32_t>{4});
+  serialized::FinishRequestBuffer(
+      fbb,
+      serialized::CreateRequest(fbb, Operation::Delete,
+                                serialized::CreateDelete(fbb, path).Union()));
+  auto bytes = ByteBuffer(fbb.GetBufferPointer(),
+                          fbb.GetBufferPointer() + fbb.GetSize());
+  auto borrowed = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(borrowed);
+  EXPECT_EQ(borrowed->bytes().data(), bytes.data());
+  auto owned = fbrequest::Request::fromBytes(bytes);
+  ASSERT_TRUE(owned);
+  EXPECT_NE(owned->bytes().data(), bytes.data());
+  EXPECT_EQ(owned->operation(), Operation::Delete);
+  EXPECT_EQ(owned->serialized().operation_as_Delete()->offsets()->Get(0), 4U);
+  bytes.resize(3);
+  EXPECT_FALSE(RequestView::fromBytes(bytes));
+  EXPECT_FALSE(fbrequest::Request::fromBytes(bytes));
+}
+
 // Whether `request`, a serialized Request, passes the generated Request
 // verifier, which `tryApplyRequest` takes as its precondition.
 bool verifiesAsRequest(const ByteBuffer& request) {
@@ -1851,6 +1873,21 @@ TEST_F(PathResolutionTest, RefusesTextAfterTheRequest) {
   EXPECT_FALSE(parses("patch { put i8 1 } delete i16"));
   EXPECT_TRUE(parses("delete i8 "));
   EXPECT_TRUE(parses("put i8 5\n"));
+}
+
+TEST(RequestInspection, SplitsBorrowedTextAtTokenBoundaries) {
+  constexpr std::string_view text = "put players[2].name  \"new name\" \n";
+  const auto parts = fbrequest::split(text);
+  ASSERT_TRUE(parts);
+  EXPECT_EQ(parts->operation, serialized::Operation::Put);
+  EXPECT_EQ(parts->path, "players[2].name");
+  EXPECT_EQ(parts->value, "\"new name\"");
+  EXPECT_EQ(parts->path.data(), text.data() + 4);
+  EXPECT_TRUE(fbrequest::split("patch {put x 1}"));
+  EXPECT_TRUE(fbrequest::split("delete x"));
+  for (auto bad : {"deletex", "delete x y", "put a[2]5", "put x", "put .x 2",
+                   "put x[2]. 5", "patch x"})
+    EXPECT_FALSE(fbrequest::split(bad)) << bad;
 }
 
 // A union may hold a struct in a schema generated for C++ alone. The apply
