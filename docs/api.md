@@ -117,6 +117,11 @@ integral code unit value. This keeps byte-sized integers usable on
 platforms where they alias character types. Use `"a"` for a string and
 `'a'` for a numeric code unit.
 
+Enum values and spans of enums supply their underlying integers, including
+for generated scoped enums. The builder checks numeric compatibility and
+range. It cannot match a C++ enum type to a particular schema enum or
+require a declared ordinal. Indexed inserts accept enum values too.
+
 ### Insert an element
 
 `fbrequest::insert(schema, "scores[1]", 20)` inserts before the current
@@ -133,6 +138,9 @@ A `std::span` of booleans, integers, floating-point values, `std::string`
 or `std::string_view` replaces a whole scalar or string vector. Pass an
 empty span to store an empty vector. The usual element range and type
 checks apply. A byte span means a vector of numbers.
+
+For fixed scalar arrays a span writes a nonempty prefix, preserving
+remaining elements. Empty and oversized spans fail with `InvalidValue`.
 
 ```cpp
 int scores[] = {1, 3, 5};
@@ -155,8 +163,8 @@ omitted from the new table. Use a scoped patch for partial edits.
 Struct maps currently update selected members, while replacing a whole
 vector of structs requires complete images. Combine typed member writes
 with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
-Use a parsed request for
-struct maps, fixed arrays or whole table and struct lists.
+Use a parsed request for struct maps and whole struct lists. Arrays of
+structs are unsupported.
 
 ## Inspect and format a request
 

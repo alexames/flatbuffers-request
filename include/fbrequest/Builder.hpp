@@ -29,6 +29,9 @@ class Value {
   template <std::unsigned_integral T>
     requires(!std::same_as<T, bool>)
   Value(T value) : data_(static_cast<uint64_t>(value)) {}
+  template <class T>
+    requires std::is_enum_v<T>
+  Value(T value) : Value(static_cast<std::underlying_type_t<T>>(value)) {}
   template <std::floating_point T>
   Value(T value) : data_(static_cast<double>(value)) {}
   Value(std::string_view value) : data_(std::string(value)) {}
@@ -36,10 +39,11 @@ class Value {
   Value(const char* value) : Value(std::string_view(value)) {}
   Value(std::nullptr_t) = delete;
 
-  // A span replaces an entire scalar or string vector. Copy the elements,
-  // including the characters of string views, before returning.
+  // Replace a scalar or string vector or update a fixed scalar array
+  // prefix. Copy all elements, including the characters of string views,
+  // before returning.
   template <class T, size_t N>
-    requires(std::integral<T> || std::floating_point<T>
+    requires(std::integral<T> || std::floating_point<T> || std::is_enum_v<T>
              || std::same_as<std::remove_cv_t<T>, std::string>
              || std::same_as<std::remove_cv_t<T>, std::string_view>)
   Value(std::span<T, N> values) : data_(copyElements(values)) {}
@@ -55,7 +59,15 @@ class Value {
 
   template <class T, size_t N>
   static auto copyElements(std::span<T, N> values) {
-    if constexpr (std::same_as<std::remove_cv_t<T>, bool>)
+    if constexpr (std::is_enum_v<T>) {
+      using Integer = std::underlying_type_t<T>;
+      using Stored =
+          std::conditional_t<std::is_signed_v<Integer>, int64_t, uint64_t>;
+      std::vector<Stored> result;
+      result.reserve(values.size());
+      for (auto item : values) result.push_back(static_cast<Integer>(item));
+      return result;
+    } else if constexpr (std::same_as<std::remove_cv_t<T>, bool>)
       return std::vector<bool>(values.begin(), values.end());
     else if constexpr (std::signed_integral<T>)
       return std::vector<int64_t>(values.begin(), values.end());
