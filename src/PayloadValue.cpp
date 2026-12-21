@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ElementIndex.hpp"
+#include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/util.h"
@@ -374,11 +375,8 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
   return true;
 }
 
-bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
-               int depth);
-
-bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
-               int depth) {
+bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
+               bool tableJson = false) {
   skipWhitespace(text);
   if (text.empty() or depth > kMaxPayloadDepth) {
     return false;
@@ -403,7 +401,7 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
       }
       text.remove_prefix(1);
       builder.Key(key);
-      return takeValue(text, builder, depth + 1);
+      return takeValue(text, builder, depth + 1, tableJson);
     });
     if (not read) {
       return false;
@@ -414,8 +412,9 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
   if (c == '[') {
     text.remove_prefix(1);
     const auto start = builder.StartVector();
-    if (not takeItems(text, ']',
-                      [&] { return takeValue(text, builder, depth + 1); })) {
+    if (not takeItems(text, ']', [&] {
+          return takeValue(text, builder, depth + 1, tableJson);
+        })) {
       return false;
     }
     builder.EndVector(start, false, false);
@@ -436,6 +435,17 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
   const auto name = takeIdentifier(rest);
   if (name == "true" or name == "false") {
     builder.Bool(name == "true");
+    text = rest;
+    return true;
+  }
+  if (tableJson && !name.empty() && name != "inf" && name != "infinity"
+      && name != "nan") {
+    // A table can omit an optional value with null, and union tags can
+    // be unquoted. ParseJson still checks the original token syntax.
+    if (name == "null")
+      builder.Null();
+    else
+      builder.String(name.data(), name.size());
     text = rest;
     return true;
   }
@@ -589,6 +599,86 @@ bool structListFits(const reflection::Schema* schema,
   }
   return true;
 }
+
+// Preserve the incoming token kinds until the scalar checks have run.
+// FlatBuffers' JSON reader otherwise accepts strings as numbers, nonzero
+// integers as true and overflowing finite floats as infinity.
+struct TableTokens {
+  const reflection::Schema& schema;
+  using Value = flexbuffers::Reference;
+
+  bool object(const reflection::Object& def, Value token) const {
+    if (!token.IsMap()) return false;
+    const auto map = token.AsMap();
+    const auto keys = map.Keys();
+    const auto values = map.Values();
+    for (size_t i = 0; i < keys.size(); ++i) {
+      const auto* field = def.fields()->LookupByKey(keys[i].AsKey());
+      if (!field) return false;
+      const auto& type = *field->type();
+      auto value = values[i];
+      if (value.IsNull() && !field->required() && !def.is_struct()
+          && (field->optional() || !IsScalar(type.base_type())))
+        continue;
+      const bool list = type.base_type() == reflection::Vector
+                        || type.base_type() == reflection::Vector64
+                        || type.base_type() == reflection::Array;
+      const auto kind = list ? type.element() : type.base_type();
+      Value tags;
+      if (kind == reflection::Union) {
+        const auto* tag = fbrequest::layout::discriminantField(&def, field);
+        if (!tag) return false;
+        tags = map[tag->name()->c_str()];
+      }
+      if (list) {
+        if (!isList(value)) return false;
+        auto elements = value.AsVector();
+        if (kind == reflection::Union
+            && (!isList(tags) || tags.AsVector().size() != elements.size()))
+          return false;
+        for (size_t j = 0; j < elements.size(); ++j) {
+          if (!fits(type, kind, elements[j],
+                    kind == reflection::Union ? tags.AsVector()[j] : Value{}))
+            return false;
+        }
+      } else if (!fits(type, kind, value, tags))
+        return false;
+    }
+    return true;
+  }
+
+  bool fits(const reflection::Type& type, reflection::BaseType kind,
+            Value token, Value tag) const {
+    switch (kind) {
+      case reflection::Obj:
+        return object(*fbrequest::layout::objectOf(&schema, &type), token);
+      case reflection::String:
+        return token.IsString();
+      case reflection::UType:
+        return token.IsString() || scalarFits(token, reflection::UByte);
+      case reflection::Union: {
+        const auto* members = schema.enums()->Get(type.index())->values();
+        const reflection::EnumVal* selected = nullptr;
+        if (tag.IsString()) {
+          for (const auto* member : *members) {
+            if (member->name()->string_view() == tag.AsString().str()) {
+              selected = member;
+              break;
+            }
+          }
+        } else if (scalarFits(tag, reflection::UByte)) {
+          selected = members->LookupByKey(tag.AsUInt8());
+        }
+        if (!selected || !selected->union_type()) return false;
+        const auto& member = *selected->union_type();
+        if (member.base_type() == reflection::None) return token.IsNull();
+        return fits(member, member.base_type(), token, {});
+      }
+      default:
+        return scalarFits(token, kind);
+    }
+  }
+};
 
 }  // namespace
 
@@ -802,4 +892,13 @@ bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
 
 bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder) {
   return takeValue(text, builder, 0);
+}
+
+bool tableJsonFits(const reflection::Schema& schema,
+                   const reflection::Object& root, std::string_view text) {
+  flexbuffers::Builder tokens;
+  if (!takeValue(text, tokens, 0, true)) return false;
+  tokens.Finish();
+  return TableTokens{schema}.object(root,
+                                    flexbuffers::GetRoot(tokens.GetBuffer()));
 }

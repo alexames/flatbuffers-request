@@ -27,6 +27,10 @@
 // FlatBuffers parser's depth.
 bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder);
 
+// Check the types of tokens in the leading table before JSON coercion.
+bool tableJsonFits(const reflection::Schema& schema,
+                   const reflection::Object& root, std::string_view text);
+
 // Whether `value` is a value a scalar of `type` holds. A bool takes `true`,
 // `false`, 0 or 1. An integer type takes an integer within its range, never a
 // bool or a float. A float32 takes any integer, an infinity or NaN, or a

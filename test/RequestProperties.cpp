@@ -163,6 +163,37 @@ TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
   }
 }
 
+TEST(RequestProperties, TableScalarsFollowDirectPutRules) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  for (
+      auto text :
+      {"put object.f32 1e39", "put object {f32:1e39}", "put object {f64:1e309}",
+       "put object {object:{b:2}}", "put object {i8:128}",
+       R"(put object {i32:"21"})", "put object {ui32:-1}",
+       "put object {b_vector:[true,2]}", "put object {i32:1e2}",
+       "put object {i32:true}", "put object_vector [{i32:1},{f32:1e39}]",
+       "put number.FloatingPoint {value:1e39}",
+       R"(put object {number_type:"Integer",number:{value:"3"}})",
+       R"(put object {number_vector_type:["FloatingPoint"],number_vector:[{value:1e39}]})"}) {
+    SCOPED_TRACE(text);
+    auto result = parse(schema, text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  }
+  for (
+      auto text :
+      {"put object {i8:-128,ui64:18446744073709551615,b:1}",
+       "put object_vector [{f32:3.4028235e38},{b:false}]",
+       "put object {f32:-inf,f64:nan}", "put number.FloatingPoint {value:inf}",
+       R"(put object {number_type:Integer,number:{value:3}})",
+       R"(put object {number_vector_type:["FloatingPoint"],number_vector:[{value:1.25}]})"}) {
+    SCOPED_TRACE(text);
+    ASSERT_TRUE(parse(schema, text));
+  }
+}
+
 TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

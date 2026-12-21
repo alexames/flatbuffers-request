@@ -71,12 +71,13 @@ whitespace between its path and value, even after a closing bracket.
 Embedded NULs are invalid. Nothing may follow the operation but whitespace.
 
 `value` is parsed as JSON against the field's type:
-tables, union members and vectors of tables go through the FlatBuffers JSON
-parser, and everything else -- scalars, enums, strings, structs, vectors
-and arrays of scalars, and vectors of structs -- as a flexbuffer, read by the
-library itself. A value
-of the wrong kind is refused rather than coerced, so an enum takes its
-ORDINAL and not its name: a name would read as 0.
+tables, union members and lists of tables are checked against the reflected
+field types before FlatBuffers converts the JSON. The same scalar rules
+apply inside nested objects, structs and arrays. For example, `b:2`,
+`i32:"21"` and `f32:1e39` fail with `InvalidValue`. Use ordinals for enum
+fields. Union discriminators can name a member, as in
+`{number_type:"Integer",number:{value:3}}`. Other values are encoded
+directly as FlexBuffers.
 
 ## Editing incomplete text
 

@@ -262,7 +262,9 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
   auto flexBuilder = flexbuffers::Builder{};
   auto start = flexBuilder.StartVector();
   const auto parsed = takeItems(*requestString, ']', [&] {
-    if (!parser.ParseJson(requestString->data())) return false;
+    if (!tableJsonFits(*schema, *typeObject, *requestString)
+        || !parser.ParseJson(requestString->data()))
+      return false;
     requestString->remove_prefix(parser.BytesConsumed());
     auto span = parser.builder_.GetBufferSpan();
     flexBuilder.Blob(span.data(), span.size());
@@ -284,6 +286,7 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseTable(
   parser.opts.require_json_eof = false;
   if ((typeObject == nullptr)
       or not fbrequest::detail::prepareTableParser(parser, *schema, *typeObject)
+      or not tableJsonFits(*schema, *typeObject, *requestString)
       or not parser.ParseJson(requestString->data())) {
     return std::nullopt;
   }
