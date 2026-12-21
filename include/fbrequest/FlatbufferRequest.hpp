@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "fbrequest/Error.hpp"
+#include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
 

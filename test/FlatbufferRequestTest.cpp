@@ -3724,6 +3724,30 @@ TEST_F(RequestShapeTest, RefusesAPatchStoppingAtNoTableOrStruct) {
             ApplyOutcome::Applied);
 }
 
+TEST(PathResolution, ComparesResolvedIndicesAndChecksParents) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table Child { n:int; } table Root { items:[Child]; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto items = resolvePath(schema, "items");
+  ASSERT_TRUE(items);
+  auto child = items->append("[1]");
+  ASSERT_TRUE(child);
+  EXPECT_TRUE(child->isElement());
+  auto n = child->append("n");
+  ASSERT_TRUE(n);
+  EXPECT_EQ(n->text(), "items[1].n");
+  EXPECT_EQ(n->type(), reflection::Int);
+  EXPECT_TRUE(n->isDescendantOf(*items));
+  EXPECT_FALSE(n->isDescendantOf(*n));
+  EXPECT_EQ(n, resolvePath(schema, "items[01].n"));
+  EXPECT_NE(n, resolvePath(schema, "items[10].n"));
+  EXPECT_FALSE(items->append("n"));
+  EXPECT_FALSE(resolvePath(schema, "items[1].unknown"));
+}
+
 TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
   auto bfbs = std::string{};
   ASSERT_TRUE(flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs));

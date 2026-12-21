@@ -10,6 +10,7 @@ project(FlatbuffersRequest
 # Options
 # ---------------------------------------------------------------------------
 option(FBREQUEST_BUILD_TESTS "Build FlatbuffersRequest tests" ${PROJECT_IS_TOP_LEVEL})
+option(FBREQUEST_BUILD_BENCHMARKS "Build the patch benchmark" OFF)
 option(FBREQUEST_BUILD_FUZZERS "Build FlatbuffersRequest fuzz targets" OFF)
 option(FBREQUEST_BUILD_TOOLS "Build the fbrequest command-line tool" ${PROJECT_IS_TOP_LEVEL})
 option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL})
@@ -47,6 +48,7 @@ cpp_library(
     SOURCES
         PUBLIC
             fbrequest/Error.hpp
+            fbrequest/Path.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
         PRIVATE
@@ -78,6 +80,19 @@ target_compile_features(FlatbuffersRequest PUBLIC cxx_std_23)
 # ---------------------------------------------------------------------------
 # Command-line tool
 # ---------------------------------------------------------------------------
+if(FBREQUEST_BUILD_BENCHMARKS)
+  cpp_binary(
+      TARGET PatchBenchmark
+      SOURCE_DIR "tools"
+      SOURCES
+          "PatchBenchmark.cpp"
+      DEPENDENCIES
+          PRIVATE
+              FlatbuffersRequest
+              flatbuffers::flatbuffers
+  )
+endif()
+
 if(FBREQUEST_BUILD_TOOLS)
   find_package(cxxopts CONFIG REQUIRED)
   cpp_binary(
