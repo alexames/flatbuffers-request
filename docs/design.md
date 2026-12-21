@@ -284,6 +284,19 @@ it:
   `force_align`), since the alignment its buffer was built with is not
   recorded.
 
+When the BFBS retains built-in attributes, verification checks each present
+`nested_flatbuffer` byte vector against its declared root. The embedded
+verifier reads only that vector's bytes. All such roots share the containing
+document's depth and table-count limits. An unresolved root or a present
+empty payload fails verification. An absent optional vector is valid.
+The vector byte budget counts the embedded bytes once. The editor treats
+the contents as bytes for path traversal and key-order checks.
+
+A `flexbuffer` attribute selects the FlexBuffers verifier instead. Each
+payload has its own FlexBuffers limits. Without either attribute the
+field is an ordinary byte vector and the library cannot check its contents.
+Use `flatc --bfbs-builtins` when readers depend on embedded verification.
+
 Some payloads have no layout the schema gives, so no copy of them can come
 out as it went in: a union payload stored under NONE or under a member its
 union does not declare (which a buffer written with a newer schema may hold),

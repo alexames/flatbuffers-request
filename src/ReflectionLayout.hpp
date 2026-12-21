@@ -12,6 +12,23 @@ using flatbuffers::String;
 using flatbuffers::Table;
 using flatbuffers::uoffset64_t;
 using flatbuffers::uoffset_t;
+
+inline const flatbuffers::String* attributeValue(
+    const reflection::Field* fieldDef, std::string_view key, bool& present) {
+  present = false;
+  if (fieldDef->attributes() == nullptr) {
+    return nullptr;
+  }
+  for (const auto* attribute : *fieldDef->attributes()) {
+    if (attribute->key() != nullptr
+        and attribute->key()->string_view() == key) {
+      present = true;
+      return attribute->value();
+    }
+  }
+  return nullptr;
+}
+
 // The discriminant field FlatBuffers pairs with the union, or vector of
 // unions, `fieldDef` names; null where `objectDef` declares none.
 inline const reflection::Field* discriminantField(

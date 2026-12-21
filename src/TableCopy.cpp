@@ -23,22 +23,6 @@ using namespace fbrequest::layout;
 
 namespace {
 
-const flatbuffers::String* attributeValue(const reflection::Field* fieldDef,
-                                          std::string_view key, bool& present) {
-  present = false;
-  if (fieldDef->attributes() == nullptr) {
-    return nullptr;
-  }
-  for (const auto* attribute : *fieldDef->attributes()) {
-    if (attribute->key() != nullptr
-        and attribute->key()->string_view() == key) {
-      present = true;
-      return attribute->value();
-    }
-  }
-  return nullptr;
-}
-
 bool isValidAlignment(size_t alignment) {
   return alignment != 0 and (alignment & (alignment - 1)) == 0
          and alignment <= FLATBUFFERS_MAX_ALIGNMENT;

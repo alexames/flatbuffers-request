@@ -6,6 +6,7 @@
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "test_schema_generated.h"
 using namespace fbrequest;
 
 #ifndef FBREQUEST_NO_LEGACY_NAMES
@@ -185,6 +186,82 @@ TEST(RequestGrammar, SkipsWhitespaceInPatchesAndTableLists) {
   ASSERT_FALSE(failed);
   EXPECT_EQ(failed.error().code, ErrorCode::InvalidRequest);
   EXPECT_EQ(failed.error().position, separator.find("delete"));
+}
+
+TEST(NestedDocument, ChecksEmbeddedRootsWithSharedDepthBudget) {
+  constexpr auto source = R"(namespace matcher_test;
+  table NestedDocument {
+  v:int;
+  payload:[ubyte] (nested_flatbuffer: "NestedDocument");
+}
+  root_type NestedDocument;)";
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(source)) << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto wrap = [](const ByteBuffer& child) {
+    flatbuffers::FlatBufferBuilder b;
+    b.Finish(matcher_test::CreateNestedDocument(b, 123, b.CreateVector(child)));
+    return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  };
+  auto generated = [](const ByteBuffer& bytes) {
+    flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+    return verifier.VerifyBuffer<matcher_test::NestedDocument>(nullptr);
+  };
+  flatbuffers::FlatBufferBuilder b;
+  b.Finish(matcher_test::CreateNestedDocument(b, 5));
+  ByteBuffer leaf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  auto input = wrap(leaf);
+  ASSERT_TRUE(generated(input));
+  ASSERT_TRUE(verifyBuffer(schema, input));
+  std::string replacement = "put payload [";
+  for (auto byte : input) replacement += std::to_string(byte) + ",";
+  replacement += "]";
+  for (const auto& text : {std::string("patch {}"), replacement}) {
+    auto result = edit(schema, input, text);
+    ASSERT_TRUE(result) << result.error().message;
+    EXPECT_TRUE(generated(*result));
+  }
+  auto truncated = leaf;
+  truncated.erase(truncated.begin());
+  for (const auto& bad : {ByteBuffer{}, ByteBuffer{1, 2, 3}, truncated}) {
+    auto invalid = wrap(bad);
+    EXPECT_FALSE(generated(invalid));
+    EXPECT_FALSE(verifyBuffer(schema, invalid));
+    EXPECT_FALSE(edit(schema, invalid, "patch {}"));
+  }
+  for (const char* text :
+       {"put payload []", "put payload [1,2,3]", "delete payload[0]"})
+    EXPECT_FALSE(edit(schema, input, text)) << text;
+  flatbuffers::Parser stripped;
+  ASSERT_TRUE(stripped.Parse(source));
+  stripped.Serialize();
+  const auto& opaque =
+      *reflection::GetSchema(stripped.builder_.GetBufferPointer());
+  EXPECT_TRUE(verifyBuffer(opaque, wrap({1, 2, 3})));
+  for (unsigned depth = 2; depth < 64; ++depth) input = wrap(input);
+  EXPECT_TRUE(verifyBuffer(schema, input));
+  EXPECT_FALSE(verifyBuffer(schema, wrap(input)));
+}
+
+TEST(NestedDocument, FlexbufferAttributesUseTheirOwnVerifier) {
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(
+      "table Root { data:[ubyte] (flexbuffer); } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder b;
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(b.StartTable())));
+  const std::span<const uint8_t> empty(b.GetBufferPointer(), b.GetSize());
+  EXPECT_TRUE(edit(schema, empty, "put data [1,4,1]"));
+  EXPECT_FALSE(edit(schema, empty, "put data [1,2,3]"));
+  EXPECT_FALSE(edit(schema, empty, "put data []"));
 }
 
 TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
