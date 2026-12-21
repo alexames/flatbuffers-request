@@ -576,7 +576,23 @@ TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
       ASSERT_FALSE(result);
       EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
       EXPECT_EQ(scratch.GetSize(), 0U);
-      if (nested) EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+      std::vector<size_t> indices;
+      if (nested) indices.push_back(0);
+      EXPECT_EQ(result.error().operations, indices);
+      auto description = describe(schema, *request);
+      ASSERT_FALSE(description);
+      EXPECT_EQ(description.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(description.error().operations, indices);
+      auto appended = PatchBuilder(schema)
+                          .remove("x")
+                          .append(*request)
+                          .remove("bad")
+                          .finish();
+      ASSERT_FALSE(appended);
+      indices.insert(indices.begin(), 1);
+      EXPECT_EQ(appended.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(appended.error().operations, indices);
+      EXPECT_EQ(appended.error().path, result.error().path);
     }
   }
 }
