@@ -55,14 +55,11 @@ borrowed `std::string_view`. A table or struct yields an `Object` with
 a borrowed definition. Keep aliases distinct by tag even when they name
 the same object.
 
-The proposed read extension is to accept `u.Text` and `u.Point.x`
-in the same resolver as table selectors. Return a missing result on
-selector mismatch and retain the active tag at the selector itself.
-Struct navigation starts at the stored member address. A string ends the
-path. These extensions grant no new write permissions. Until supported,
-disable individual struct-member widgets for such a union. Editing the
-containing field and selecting a different table alternative follow
-existing write rules.
+Read a string with `u.Text` and a struct field with `u.Point.x`.
+A string ends the path. A mismatched selector returns a missing value.
+Read the selector itself to inspect the actual tag. Only table alternatives
+support writes through a selector, so keep individual struct-member
+widgets read-only.
 
 ## Lifetime and API decision
 
@@ -75,5 +72,4 @@ string values and every index after editing or swapping storage.
 Keep enumeration and duplicate selection as editor policies. A generic
 library lookup would need an ordering guarantee, a key type and a
 duplicate policy. The example implements the linear scan without adding
-another public result type. Extending read selectors fills the remaining
-navigation gap without a second inspection interface.
+another public result type.

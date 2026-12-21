@@ -518,7 +518,6 @@ For inspection, `u.Text` selects a string and `us[0].Point.x` reads
 a struct member. A string ends the path. Reading the unqualified union
 also returns its active value. Only table alternatives support edits
 through a selector.
-A selector such as `u.Text` does not resolve for a string alternative.
 
 Read `u` or `us[0]` to discover the actual alternative without naming one.
 `ReadResult::activeMember` points to its enum entry, including `NONE` for
