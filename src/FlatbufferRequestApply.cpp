@@ -590,9 +590,18 @@ static uoffset_t applyRequestPut_GenerateObjectVectorOffset(
   return fbb.CreateVector(elements).o;
 }
 
+// A nested put can create a table only if it supplies all mandatory fields.
+static bool canCreateTable(const reflection::Object* def,
+                           const reflection::Field* written = nullptr) {
+  for (const auto* field : *def->fields()) {
+    if (field->required() and field != written) return false;
+  }
+  return true;
+}
+
 // The discriminant of the first member of `fieldDef`'s union that holds a
 // table, which is what the padding elements of a grown union vector are: an
-// empty table is a valid one of any table member. Not necessarily 1, since a
+// empty table must satisfy the chosen member. Not necessarily 1, since a
 // union's members may be given values.
 static uint8_t firstTableMember(const reflection::Schema* schema,
                                 const reflection::Field* fieldDef) {
@@ -600,7 +609,8 @@ static uint8_t firstTableMember(const reflection::Schema* schema,
   for (const auto* enumValue : *enumDef->values()) {
     const auto* memberType = enumValue->union_type();
     if (memberType != nullptr and memberType->base_type() == reflection::Obj
-        and not schema->objects()->Get(memberType->index())->is_struct()) {
+        and not schema->objects()->Get(memberType->index())->is_struct()
+        and canCreateTable(schema->objects()->Get(memberType->index()))) {
       return static_cast<uint8_t>(enumValue->value());
     }
   }
@@ -1247,6 +1257,7 @@ static ApplyOutcome classifyDeleteField(const reflection::Schema* schema,
                                         const reflection::Field* fieldDef,
                                         const Table* table,
                                         std::span<const uint32_t> rest) {
+  if (rest.empty() and fieldDef->required()) return ApplyOutcome::Refused;
   const auto stored = storesField(table, fieldDef);
   const auto* type = fieldDef->type();
   switch (type->base_type()) {
@@ -1274,7 +1285,8 @@ static ApplyOutcome classifyDeleteField(const reflection::Schema* schema,
       const auto held =
           stored and storedUnionMember(tableDef, fieldDef, table) == member;
       if (rest.size() == 1) {
-        return storedIf(held);
+        return held and fieldDef->required() ? ApplyOutcome::Refused
+                                             : storedIf(held);
       }
       return classifyDelete(schema, memberDef,
                             held ? GetFieldT(*table, *fieldDef) : nullptr,
@@ -1437,6 +1449,9 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
       otherElementsCopyFaithfully(schema, tableDef, fieldDef, table, index);
   if (elementDef != nullptr) {
     const auto* vector = getFieldVT(table, fieldDef);
+    if (index > (vector ? vector->size() : 0U)
+        and not canCreateTable(elementDef))
+      return ApplyOutcome::Refused;
     const auto* element = (vector != nullptr and index < vector->size())
                               ? vector->Get(index)
                               : nullptr;
@@ -1457,6 +1472,9 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
     const auto* vector = getFieldVT(table, fieldDef);
     const auto* types =
         getFieldVI<uint8_t>(table, getUnionTypeField(tableDef, fieldDef));
+    if (index > (vector ? vector->size() : 0U)
+        and firstTableMember(schema, fieldDef) == 0)
+      return ApplyOutcome::Refused;
     const auto holdsMember = vector != nullptr and types != nullptr
                              and index < std::min(vector->size(), types->size())
                              and types->Get(index) == member;
@@ -1550,6 +1568,8 @@ static ApplyOutcome classifyPut(const reflection::Schema* schema,
   if (fieldDef == nullptr or isDiscriminator(fieldDef)) {
     return ApplyOutcome::Refused;
   }
+  if (table == nullptr and not canCreateTable(tableDef, fieldDef))
+    return ApplyOutcome::Refused;
   return refusedUnlessFaithful(
       classifyPutField(schema, tableDef, fieldDef, table, payload,
                        path.subspan(1), growthBudget),
