@@ -57,16 +57,28 @@ inline bool vectorCanGrowTo(reflection::BaseType elementType, uint64_t index,
   return grownVectorBytes(elementType, index) <= budget;
 }
 
-// The checked API limits each vector's element storage independently.
-// Offsets count at wire width. Their targets are separate objects.
+// All nested and sibling puts in one checked edit share this counter.
+struct VectorUsage {
+  uint64_t remaining;
+  bool exceeded = false;
+};
+
 struct VectorLimit {
   uint64_t bytes = FLATBUFFERS_MAX_BUFFER_SIZE;
-  bool* exceeded = nullptr;
+  VectorUsage* usage = nullptr;
 
-  bool allows(uint64_t count, uint64_t stride) const {
-    if (count == 0 || stride <= bytes / count) return true;
-    if (exceeded) *exceeded = true;
-    return false;
+  // Cap the resulting vector, but only charge newly added elements to the
+  // aggregate limit when extending an existing vector. A replacement
+  // supplies all of its elements anew. Divide before multiplying.
+  bool charge(uint64_t count, uint64_t stride, uint64_t previous = 0) const {
+    if (!usage || count <= previous) return true;
+    const auto added = count - previous;
+    if (stride > bytes / count || stride > usage->remaining / added) {
+      usage->exceeded = true;
+      return false;
+    }
+    usage->remaining -= added * stride;
+    return true;
   }
 };
 

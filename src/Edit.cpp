@@ -64,17 +64,18 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
         Error{ErrorCode::ResourceLimit, "request exceeds configured limits"});
   destination.Clear();
   std::optional<Error> failure;
-  bool vectorExceeded = false;
+  VectorUsage usage{options.limits.maxOutputBytes};
   const VectorLimit limit{std::min<uint64_t>(options.limits.maxVectorBytes,
                                              options.limits.maxOutputBytes),
-                          &vectorExceeded};
+                          &usage};
   auto applied = tryApplyRequestGrowingWithin(
       destination, &schema, flatbuffers::GetAnyRoot(source.data()),
       &request.serialized(), options.useStringPooling, kLargestGrownVectorBytes,
       &failure, &limit);
-  if (vectorExceeded)
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "vector exceeds configured byte limit"});
+  if (usage.exceeded)
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit,
+              "vector storage exceeds configured byte limit"});
   if (failure) return std::unexpected(std::move(*failure));
   if (applied.outcome == ApplyOutcome::NotStored)
     return std::unexpected(

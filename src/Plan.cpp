@@ -357,15 +357,18 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
                                               : sizeof(uoffset_t);
   if (!rest.empty()) {
     const auto* existing = getFieldVA(table, fieldDef);
-    if ((!existing || rest.front() >= existing->size())
-        && !budget.perVector.allows(uint64_t{rest.front()} + 1, stride))
+    const auto previous = existing ? existing->size() : 0U;
+    const auto count = uint64_t{rest.front()} + 1;
+    if (!budget.perVector.charge(count, stride, previous)
+        || (elementType == reflection::Union
+            && !budget.perVector.charge(count, sizeof(uint8_t), previous)))
       return ApplyOutcome::Refused;
   }
   if (structs) {
     if (rest.empty()) {
       return appliedIf(flexPayloadFits(payload, [&](auto root) {
         return payloadFits(schema, type, false, root)
-               and budget.perVector.allows(root.AsVector().size(), stride)
+               and budget.perVector.charge(root.AsVector().size(), stride)
                and structVectorCanHold(elementDef, root.AsVector().size(),
                                        budget.remaining);
       }));
@@ -389,7 +392,7 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
           (elementDef != nullptr)
               ? tableListFits(schema, elementDef, root, budget.perVector)
               : payloadFits(schema, type, false, root);
-      return fits and budget.perVector.allows(root.AsVector().size(), stride)
+      return fits and budget.perVector.charge(root.AsVector().size(), stride)
              and wholeVectorBytes(type, root) <= budget.remaining;
     }));
   }

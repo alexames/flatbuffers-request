@@ -90,7 +90,7 @@ bool verifyVector(const Verification& check,
     return false;
   }
   const auto count = vectorLength(vector, wideLength);
-  if (!limit.allows(count, elementSize(schema, type))) return false;
+  if (!limit.charge(count, elementSize(schema, type))) return false;
   if (hasInlineElements(schema, type)) {
     if (!count) return true;
     const auto alignment =
@@ -126,11 +126,13 @@ bool verifyVector(const Verification& check,
       return true;
     case reflection::Union: {
       // The discriminants are read here, before the field loop may reach
-      // them, so they are verified first.
+      // them, so verify them first. Charge their bytes only in the
+      // normal field walk.
       const auto* typeFieldDef = discriminantField(objectDef, fieldDef);
       if (typeFieldDef == nullptr or not isDiscriminant(typeFieldDef)
           or not table->CheckField(typeFieldDef->offset())
-          or not verifyField(check, objectDef, table, typeFieldDef)) {
+          or not verifyField({verifier, schema, {}}, objectDef, table,
+                             typeFieldDef)) {
         return false;
       }
       const auto* types =

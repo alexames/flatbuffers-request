@@ -271,6 +271,13 @@ Existing vectors copied unchanged, shortened by deletion or edited without
 growth do not consume this allowance. A violation returns `ResourceLimit`
 before rebuilding that put. Parsing and payload storage can allocate earlier.
 
+The sum of new vector element bytes across the request also cannot
+exceed `maxOutputBytes`. Extending a vector charges only the added
+elements. Replacing a vector or supplying it in a table charges all its
+elements. This is a conservative allocation guard, so later deletes
+and replacements do not refund earlier allocations. A patch stops before
+building the operation that would exceed the limit.
+
 Separately, the internal cumulative growth guard reserves at most half of
 FlatBuffers' addressable space for the builder, live patch intermediates and
 estimated vector growth along the path. This conservative guard includes

@@ -171,6 +171,37 @@ TEST(EditLimits, CapsIndividualVectorsAcrossPatchesAndTablePayloads) {
   EXPECT_FALSE(edit(schema, *existing, "put v[2] 7", zero));
 }
 
+TEST(EditLimits, StopsAggregateVectorGrowthBeforeFinishingThePatch) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Item { nums:[int]; } table Root { items:[Item]; } "
+                   "root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  EditOptions options;
+  options.limits.maxOutputBytes = 4096;
+  for (auto text :
+       {"patch {put items[0].nums[599] 1; patch items[1] {put nums[599] 1}}",
+        "patch {put items[0].nums[599] 1; put items[1].nums[599] 1}"}) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    flatbuffers::FlatBufferBuilder scratch;
+    auto result = editInto(scratch, schema, input, request->view(), options);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(scratch.GetSize(), 0U);
+  }
+  // Growing the same vector twice charges the first 400 elements only once.
+  EXPECT_TRUE(edit(schema, input,
+                   "patch {put items[0].nums[399] 1; put items[0].nums[799] 2}",
+                   options));
+}
+
 TEST(CheckedEdit, EditsFinishedBuffersAndReusesScratchStorage) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
