@@ -34,6 +34,52 @@ with a known nonzero tag. Shift both vectors in lockstep, preserving
 untouched members. Reject unsupported new alternatives. Preserve forced
 alignment, field presence and the requested string pooling policy.
 
+## Struct values in typed applications
+
+Use a typed member write for a partial edit. For example,
+`put("points[0].position.coords[0]", 7)` preserves the rest of the point.
+For insertion or vector replacement, parse complete struct values and
+append their request views. The [installed drawing example](../examples/installed/structs.cpp)
+builds both operations from integer coordinates, combines them with a
+member edit, and checks the result against a partial map and formatted
+replay. Its text adapter only interpolates integers into a fixed schema.
+
+| Destination | Required value | Effect |
+| --- | --- | --- |
+| Struct field or existing vector element | Map of selected members | Merge recursively. A nonempty scalar array prefix preserves the suffix. |
+| Inserted element | Complete map | Supply every nested field and every element of each fixed scalar array. |
+| Whole vector | List of complete maps | Replace in order. An empty list clears the vector. |
+
+Unknown or duplicate names fail at any depth. An empty map is accepted
+for an indexed struct put. Arrays of structs cannot be written through
+these maps. A complete value containing such an array is unsupported.
+
+### Decision on typed maps
+
+Defer a general struct constructor on `Value`. The smallest candidate
+is an owned sequence of name/value pairs. Keep duplicates until validation
+so the caller sees an error for a repeated name. Allow nested sequences
+and scalar spans. Use the operation and resolved destination to select
+the rules above. A single map type could then cover merge and insertion,
+but it could not guarantee completeness before the schema is known.
+A vector replacement would also need an unambiguous list of maps,
+including an empty list distinct from a scalar vector or table list.
+
+That representation adds recursive storage, deep copying and a second
+way to construct every nested value. The example only needs typed
+member edits and complete points. A schema-specific adapter can check
+array lengths at compile time and keep the public interface small.
+Revisit an owned map if callers need to assemble arbitrary reflected
+members at runtime without generating text.
+
+Any future constructor should copy names and contents immediately,
+validate names, ranges, shapes and completeness against the destination
+schema, and emit the existing FlexBuffers maps and lists. Raw C++ struct
+bytes cannot express omitted members or establish schema identity.
+Use reflected offsets and alignment when building the destination.
+Native padding and alignment are properties of the caller's type.
+Existing requests require no wire changes.
+
 ## Construction and execution
 
 Use `insert(schema, path, value)`, `insert(resolvedPath, value)` and
