@@ -10,12 +10,18 @@ add_executable(ReflectedEditor editor.cpp)
 target_link_libraries(ReflectedEditor PRIVATE FlatbuffersRequest::FlatbuffersRequest)
 add_test(NAME ReflectedEditor COMMAND ReflectedEditor)
 
+add_executable(StructEdits structs.cpp)
+target_link_libraries(StructEdits PRIVATE FlatbuffersRequest::FlatbuffersRequest)
+add_test(NAME StructEdits COMMAND StructEdits)
+
 if(MSVC)
   target_compile_options(InstalledExample PRIVATE /WX)
   target_compile_options(ReflectedEditor PRIVATE /WX)
+  target_compile_options(StructEdits PRIVATE /WX)
 else()
   target_compile_options(InstalledExample PRIVATE -Werror)
   target_compile_options(ReflectedEditor PRIVATE -Werror)
+  target_compile_options(StructEdits PRIVATE -Werror)
 endif()
 
 # Compile each installed header as the first and only include. A conflicting

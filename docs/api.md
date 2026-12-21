@@ -182,9 +182,10 @@ vector limits and checks final key order, allowing duplicate keys.
 The wire representation matches a parsed table list.
 
 Struct maps currently update selected members, while replacing a whole
-vector of structs requires complete images. A future typed struct API
-needs distinct operations for those two cases. Use a parsed request for
-struct maps and whole struct lists. Arrays of structs are unsupported.
+vector of structs requires complete images. Combine typed member writes
+with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
+Use a parsed request for struct maps and whole struct lists. Arrays of
+structs are unsupported.
 
 ## Inspect and format a request
 
