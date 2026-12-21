@@ -64,6 +64,34 @@ With 1 MiB of data, nested writes allocate about 4 MiB outside the
 destination, while distinct root writes allocate just 300 bytes there.
 Measuring the destination alone would hide this difference.
 
+## Batching writes to stored siblings
+
+Four distinct scalar fields on the same child table or elements of the
+same scalar vector can share one private intermediate. All targets must be
+stored. The first put builds the intermediate. Later puts validate against
+its current contents before overwriting their fixed-width slots. The final
+copy still overlaps that buffer, so peak live memory stays flat.
+
+The table compares the original four-operation baseline with three reruns
+of the same benchmark after batching on the same host. Times are medians
+of run means. The memory columns count temporary allocation bytes and the
+combined live peak.
+
+| Vector | Scenario | Before us | After us | Temp before | Temp after | Peak both |
+|---|---|---:|---:|---:|---:|---:|
+| 4 KiB | nested | 4.05 | 2.29 | 24952 | 6484 | 11288 |
+| 4 KiB | vector | 3.88 | 2.01 | 25016 | 6500 | 11288 |
+| 4 KiB | overlap | 4.21 | 4.21 | 25024 | 25024 | 11288 |
+| 4 KiB | sequential | 3.85 | 3.42 | 25016 | 25016 | 11288 |
+| 1 MiB | nested | 1191.14 | 465.81 | 4202872 | 1050964 | 2100248 |
+| 1 MiB | vector | 1131.22 | 446.89 | 4202936 | 1050980 | 2100248 |
+| 1 MiB | overlap | 1129.86 | 1091.30 | 4202944 | 4202944 | 2100248 |
+| 1 MiB | sequential | 1106.22 | 1126.07 | 4202936 | 4202936 | 2100248 |
+
+Repeated writes to one target and sequential deletes stay on the ordered
+path. Their allocation counts and bytes are unchanged. Timings include
+normal run-to-run variation.
+
 ## Historical baseline
 
 The original fixture below had no child table and tracked only the

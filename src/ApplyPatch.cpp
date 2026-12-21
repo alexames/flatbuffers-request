@@ -18,6 +18,82 @@ static std::vector<uint32_t> concatPath(std::span<const uint32_t> prefix,
   return full;
 }
 
+// A stored scalar is fixed-width. Never follow a union, allocate a
+// missing field, or grow a vector in this path. The checked put classifier
+// still validates every payload and charges the normal intermediate budget.
+struct ScalarSlot {
+  const uint8_t* address = nullptr;
+  reflection::BaseType type = reflection::None;
+};
+
+static ScalarSlot storedScalar(const reflection::Schema* schema,
+                               const Table* table,
+                               std::span<const uint32_t> path) {
+  const auto* object = schema->root_table();
+  while (table && !path.empty()) {
+    const auto* field = fieldAtOffset(object, path.front());
+    if (!field || isDiscriminator(field) || field->offset64()) return {};
+    const auto* type = field->type();
+    const auto kind = type->base_type();
+    path = path.subspan(1);
+    if (IsScalar(kind) && path.empty())
+      return {table->GetAddressOf(field->offset()), kind};
+    if (kind == reflection::Vector && IsScalar(type->element())
+        && path.size() == 1) {
+      const auto* vector = getFieldVA(table, field);
+      if (!vector || path.front() >= vector->size()) return {};
+      return {vector->Data() + path.front() * GetTypeSize(type->element()),
+              type->element()};
+    }
+    if (kind != reflection::Obj) return {};
+    object = schema->objects()->Get(type->index());
+    if (object->is_struct()) return {};
+    table = table->GetPointer<const Table*>(field->offset());
+  }
+  return {};
+}
+
+using ScalarSlots = std::array<ScalarSlot, 32>;
+
+// Only sibling writes can share the first intermediate. Identical path
+// prefixes mean each rebuild would use the same field traversal, layout
+// and size. The first put has already copied each table and vector into
+// private storage, including separate copies of aliased source tables.
+static bool planStoredScalars(const reflection::Schema* schema,
+                              const Table* original, const Table* scratch,
+                              std::span<const uint32_t> prefix,
+                              const Vector<Operation>* types,
+                              const Vector<flatbuffers::Offset<void>>* updates,
+                              ScalarSlots& slots) {
+  if (updates->size() < 2 || updates->size() > slots.size()) return false;
+  const auto pathOf = [&](uoffset_t i) {
+    return operationPath(static_cast<const Put*>(updates->Get(i))->offsets());
+  };
+  const auto first = pathOf(0);
+  if (first.empty()) return false;
+  std::vector<uint32_t> full;
+  if (!prefix.empty()) full.assign(prefix.begin(), prefix.end());
+  for (uoffset_t i = 0; i < updates->size(); ++i) {
+    if (types->Get(i) != Operation::Put) return false;
+    const auto path = pathOf(i);
+    if (path.size() != first.size()
+        || !std::equal(first.begin(), first.end() - 1, path.begin()))
+      return false;
+    auto target = path;
+    if (!prefix.empty()) {
+      full.resize(prefix.size());
+      full.insert(full.end(), path.begin(), path.end());
+      target = full;
+    }
+    if (!i && !storedScalar(schema, original, target).address) return false;
+    slots[i] = storedScalar(schema, scratch, target);
+    if (!slots[i].address) return false;
+    for (uoffset_t j = 0; j < i; ++j)
+      if (slots[j].address == slots[i].address) return false;
+  }
+  return true;
+}
+
 // Applies each operation in `updates` (prefixing its offsets with `prefix`) to
 // the running table, leaving the accumulated flatbuffer in `result`. The first
 // operation reads `sourceTable`; each subsequent one reads the previous
@@ -54,6 +130,8 @@ static ApplyOutcome applyOperationList(
     result = builder.Release();
     return ApplyOutcome::Applied;
   }
+  ScalarSlots slots;
+  bool reuse = false;
   auto outcome = ApplyOutcome::Applied;
   const Table* source = sourceTable;
   // Takes `built` as the running table.
@@ -105,11 +183,22 @@ static ApplyOutcome applyOperationList(
           record(ApplyOutcome::Refused);
           return ApplyOutcome::Refused;
         }
+        if (reuse) {
+          const auto [address, type] = slots[i];
+          const auto bytes = scalarBytes(payloadFlexRoot(payload), type);
+          // The addresses belong to this detached buffer, never the input.
+          const auto offset = address - result.data();
+          std::memcpy(result.data() + offset, bytes.data(), GetTypeSize(type));
+          break;
+        }
         FlatBufferBuilder builder;
         builder.Finish(
             Offset<Table>(applyRequestPut(builder, schema, rootDef, source,
                                           payload, path, useStringPooling)));
         advance(builder.Release());
+        if (i == 0)
+          reuse = planStoredScalars(schema, sourceTable, source, prefix,
+                                    updateTypes, updates, slots);
         break;
       }
       case Operation::Delete: {
