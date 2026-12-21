@@ -27,8 +27,10 @@ endpoints include `activeMember` when the discriminator is available.
 
 Invalid paths, malformed buffers and strings that cannot be encoded as
 JSON give exit status 1. Combining read modes or requesting `--output`,
-`--in-place` or `--ignore-missing` during a read gives exit status 2. A valid path with no
-stored value is a successful read.
+`--in-place` or `--ignore-missing` during a read gives exit status 2.
+Extra positional arguments also give status 2 in both read and edit modes.
+Supply at most one input file. A valid path with no stored value is a
+successful read.
 
 ## Edit synopsis
 
