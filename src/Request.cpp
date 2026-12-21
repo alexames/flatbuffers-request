@@ -26,4 +26,46 @@ std::optional<Request> Request::fromBytes(ByteBuffer bytes) {
   if (!RequestView::fromBytes(bytes)) return std::nullopt;
   return Request(std::move(bytes));
 }
+std::expected<ByteBuffer, Error> bindSchema(RequestView request,
+                                            std::string_view schemaId) {
+  constexpr size_t max = FLATBUFFERS_MAX_BUFFER_SIZE - 128;
+  if (schemaId.empty())
+    return std::unexpected(
+        Error{ErrorCode::InvalidSchema, "schema identity is empty"});
+  if (schemaId.size() > max || request.bytes().size() > max - schemaId.size())
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, "envelope too large"});
+  flatbuffers::FlatBufferBuilder b;
+  const auto id = b.CreateString(schemaId.data(), schemaId.size());
+  const auto data =
+      b.CreateVector(request.bytes().data(), request.bytes().size());
+  b.Finish(serialized::CreateBoundRequest(b, id, data), "FBRQ");
+  return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+}
+std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
+                                            std::string_view expectedSchemaId) {
+  if (bytes.size() < 8 || bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE
+      || reinterpret_cast<uintptr_t>(bytes.data())
+                 % alignof(flatbuffers::uoffset_t)
+             != 0)
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "invalid replay envelope"});
+  flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+  if (!verifier.VerifyBuffer<serialized::BoundRequest>("FBRQ"))
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "invalid replay envelope"});
+  const auto* root =
+      flatbuffers::GetRoot<serialized::BoundRequest>(bytes.data());
+  if (expectedSchemaId.empty()
+      || root->schema_id()->string_view() != expectedSchemaId)
+    return std::unexpected(
+        Error{ErrorCode::SchemaMismatch, "request schema identity differs"});
+  const auto* data = root->request();
+  auto request = RequestView::fromBytes(
+      std::span<const uint8_t>(data->data(), data->size()));
+  if (!request)
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "invalid embedded request"});
+  return *request;
+}
 }  // namespace fbrequest
