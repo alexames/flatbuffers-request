@@ -74,8 +74,10 @@ Embedded NULs are invalid. Nothing may follow the operation but whitespace.
 tables, union members and lists of tables are checked against the reflected
 field types before FlatBuffers converts the JSON. The same scalar rules
 apply inside nested objects, structs and arrays. For example, `b:2`,
-`i32:"21"` and `f32:1e39` fail with `InvalidValue`. Use ordinals for enum
-fields. Union discriminators can name a member, as in
+`i32:"21"` and `f32:1e39` fail with `InvalidValue`. Direct enum
+puts take ordinals. Inside table JSON an enum
+also accepts one declared name, quoted or bare. Combined flag names are
+unsupported. Use a numeric mask instead. Union discriminators can name a member, as in
 `{number_type:"Integer",number:{value:3}}`. Other values are encoded
 directly as FlexBuffers.
 

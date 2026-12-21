@@ -25,6 +25,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
   and hard link behavior.
 
+- Table JSON now rejects lossy scalar conversions, including quoted
+  numbers, out-of-range integers and finite floats that overflow. It
+  retains declared enum names, explicit infinities and the sign of NaNs.
+
 - The CLI rejects extra positional arguments with exit status 2 before
   opening any files. Scripts that supplied multiple input files previously
   operated only on the first. Invoke the CLI once per file.
