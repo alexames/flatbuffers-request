@@ -25,6 +25,39 @@
 using namespace ::matcher_test;
 using namespace fbrequest;
 
+TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto field : {4, 6}) {
+    flatbuffers::FlatBufferBuilder source;
+    auto start = source.StartTable();
+    source.AddElement<int32_t>(static_cast<flatbuffers::voffset_t>(field), 3,
+                               0);
+    source.Finish(
+        flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+    std::span<const uint8_t> input(source.GetBufferPointer(), source.GetSize());
+    flatbuffers::FlatBufferBuilder target;
+    auto root = tryCopyTable(target, schema, input);
+    auto bytes = copyBuffer(schema, input);
+    if (field == 6) {
+      EXPECT_TRUE(root.IsNull());
+      EXPECT_FALSE(bytes);
+      EXPECT_EQ(target.GetSize(), 0U);
+    } else {
+      ASSERT_FALSE(root.IsNull());
+      finishBuffer(target, schema, root);
+      ASSERT_TRUE(bytes);
+      EXPECT_TRUE(verifyBuffer(&schema, *bytes));
+      EXPECT_EQ(flatbuffers::GetAnyRoot(bytes->data())->GetField<int32_t>(4, 0),
+                3);
+    }
+  }
+  EXPECT_FALSE(copyBuffer(schema, {}));
+}
+
 TEST(FileIdentifiers, FinishAndCopyUseTheSchemaIdentifier) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(

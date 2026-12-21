@@ -34,6 +34,18 @@ flatbuffers::Offset<const flatbuffers::Table*> copyTable(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const uint8_t* ptr, bool useStringPooling);
 
+// Verify a finished source and build a faithful copy without finishing
+// the caller's builder. The source must be independent of the builder.
+// An invalid or lossy copy returns a null offset and writes nothing.
+[[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> tryCopyTable(
+    flatbuffers::FlatBufferBuilder& builder, const reflection::Schema& schema,
+    std::span<const uint8_t> source, bool useStringPooling = false);
+
+// Return an owned, finished copy or nullopt if any field would be lost.
+[[nodiscard]] std::optional<ByteBuffer> copyBuffer(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    bool useStringPooling = false);
+
 // Whether `buffer` is a finished flatbuffer whose root is a table of
 // `schema`'s root type, every field within the buffer and read as its type
 // declares it. Unlike FlatBuffers' reflection `Verify`, this reads a string or
