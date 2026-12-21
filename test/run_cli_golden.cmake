@@ -279,6 +279,17 @@ if(MODE STREQUAL "file")
   expect_file_failure(2 --max-builder-bytes 100 --bind a "${REQUEST}" -o "${output}")
   expect_file_failure(1 --max-file-bytes 1 "${REQUEST}" "${document}" -i)
   expect_file_failure(1 --max-request-bytes 1 --request-file "${request_file}" "${document}" -i)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --max-request-bytes 1 --request-file
+                  "${request_file}" "${document}" RESULT_VARIABLE rc ERROR_VARIABLE message)
+  if(NOT rc EQUAL 1 OR NOT message MATCHES "^fbrequest: ResourceLimit: input exceeds byte limit"
+     OR message MATCHES "InvalidRequest")
+    message(FATAL_ERROR "Expected one request file limit diagnostic: ${message}")
+  endif()
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --request-file "${WORKDIR}/missing.txt"
+                  "${document}" RESULT_VARIABLE rc ERROR_VARIABLE message)
+  if(NOT rc EQUAL 1 OR NOT message MATCHES "InvalidArgument: cannot open input file")
+    message(FATAL_ERROR "Expected an unreadable request file diagnostic: ${message}")
+  endif()
   expect_file_failure(1 --max-request-bytes 1 --replay matcher/1 "${bound}" "${document}" -i)
   expect_file_failure(1 --max-output-bytes 1 --bind a "${REQUEST}" -o "${output}")
   expect_file_failure(1 --max-output-bytes "${short_input}" --ignore-missing "delete i8" "${document}" -i)
