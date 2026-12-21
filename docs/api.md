@@ -68,6 +68,22 @@ nested text. A source-dependent failure can lack a text location. Limits
 governs request size, patch depth, operation count, path length, growth
 and accepted output size. See [budget accounting](design.md#edit-budgets).
 
+An empty schema identity passed to `bindSchema` or `readBound` gives
+`InvalidArgument`. A different identity gives `SchemaMismatch`. A verified
+request envelope can still omit required operation data such as an offsets
+vector or a put payload. Checked edits report `InvalidRequest` for these
+cases and include the child indices for nested operations.
+
+`maxPathDepth` counts composed wire offsets, including vector indices and
+union selectors. Independently, source and output verification use the
+FlatBuffers defaults of 64 nested tables (root included) and 1,000,000 table
+visits. A source that fails verification gives `InvalidSource`. Checked edits
+report `ResourceLimit` before building a put whose path alone would exceed
+the table depth. A payload can add deeper tables and the total visit count
+depends on the resulting document. These limits are checked again on the
+finished output. Exceeding either gives `ResourceLimit`. Other output
+verification failures give `Refused`. Discard scratch contents on any error.
+
 ## Inspecting and copying
 
 A resolved Path borrows the schema and owns its text. get returns stored

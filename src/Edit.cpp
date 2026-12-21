@@ -3,50 +3,75 @@
 
 #include "ElementIndex.hpp"
 #include "RequestApply.hpp"
+#include "TableCopy.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 
 namespace fbrequest {
 namespace {
 // Count each envelope once and bound the composed offset path, including
 // enclosing patch prefixes. Never follow an unknown union discriminant.
-bool fits(Operation type, const void* op, const Limits& limits, size_t depth,
-          size_t pathLeft, size_t& left) {
-  if (!op || !left) return false;
+std::expected<void, Error> checkOperation(Operation type, const void* op,
+                                          const Limits& limits, size_t depth,
+                                          size_t pathLeft, size_t& left) {
+  const auto malformed = [] {
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "missing or invalid operation data"});
+  };
+  const auto exceeded = [] {
+    return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                 "request exceeds operation or path limits"});
+  };
+  if (!op) return malformed();
+  if (!left) return exceeded();
   --left;
+  const flatbuffers::Vector<uint32_t>* path = nullptr;
+  const wire::Patch* patch = nullptr;
   switch (type) {
     case Operation::Put: {
-      auto* path = static_cast<const fbrequest::wire::Put*>(op)->offsets();
-      return path && path->size() <= pathLeft;
+      const auto* put = static_cast<const wire::Put*>(op);
+      if (!put->payload()) return malformed();
+      path = put->offsets();
+      break;
     }
-    case Operation::Delete: {
-      auto* path = static_cast<const fbrequest::wire::Delete*>(op)->offsets();
-      return path && path->size() <= pathLeft;
-    }
-    case Operation::Patch: {
-      auto* patch = static_cast<const fbrequest::wire::Patch*>(op);
-      const auto* path = patch->offsets();
-      const auto* types = patch->updates_type();
-      const auto* updates = patch->updates();
-      if (depth >= limits.maxPatchDepth || !path || path->size() > pathLeft
-          || !types || !updates || types->size() != updates->size())
-        return false;
-      for (flatbuffers::uoffset_t i = 0; i < updates->size(); ++i) {
-        if (!fits(types->Get(i), updates->Get(i), limits, depth + 1,
-                  pathLeft - path->size(), left))
-          return false;
-      }
-      return true;
-    }
+    case Operation::Delete:
+      path = static_cast<const wire::Delete*>(op)->offsets();
+      break;
+    case Operation::Patch:
+      patch = static_cast<const wire::Patch*>(op);
+      path = patch->offsets();
+      break;
     default:
-      return false;
+      return malformed();
   }
+  if (!path) return malformed();
+  if (path->size() > pathLeft) return exceeded();
+  if (!patch) return {};
+  const auto* types = patch->updates_type();
+  const auto* updates = patch->updates();
+  if (!types || !updates || types->size() != updates->size())
+    return malformed();
+  if (depth >= limits.maxPatchDepth) return exceeded();
+  for (flatbuffers::uoffset_t i = 0; i < updates->size(); ++i) {
+    auto result = checkOperation(types->Get(i), updates->Get(i), limits,
+                                 depth + 1, pathLeft - path->size(), left);
+    if (!result) {
+      auto& indices = result.error().operations;
+      indices.insert(indices.begin(), i);
+      return result;
+    }
+  }
+  return {};
 }
 }  // namespace
-bool withinLimits(RequestView request, const Limits& limits) {
+
+std::expected<void, Error> checkRequestLimits(RequestView request,
+                                              const Limits& limits) {
+  if (request.bytes().size() > limits.maxRequestBytes)
+    return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                 "serialized request exceeds byte limit"});
   auto remaining = limits.maxOperations;
-  return request.bytes().size() <= limits.maxRequestBytes
-         && fits(request.operation(), request.serialized().operation(), limits,
-                 0, limits.maxPathDepth, remaining);
+  return checkOperation(request.operation(), request.serialized().operation(),
+                        limits, 0, limits.maxPathDepth, remaining);
 }
 
 std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
@@ -59,9 +84,8 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   if (!verifyBuffer(&schema, source))
     return std::unexpected(Error{ErrorCode::InvalidSource,
                                  "source does not verify against the schema"});
-  if (!withinLimits(request, options.limits))
-    return std::unexpected(
-        Error{ErrorCode::ResourceLimit, "request exceeds configured limits"});
+  if (auto check = checkRequestLimits(request, options.limits); !check)
+    return check;
   destination.Clear();
   std::optional<Error> failure;
   VectorUsage usage{options.limits.maxOutputBytes};
@@ -88,10 +112,17 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
-  if (!verifyBuffer(&schema,
-                    {destination.GetBufferPointer(), destination.GetSize()}))
+  bool exhausted = false;
+  if (!verifyTableStructure(
+          &schema, schema.root_table(),
+          {destination.GetBufferPointer(), destination.GetSize()}, {},
+          &exhausted)) {
+    if (exhausted)
+      return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                   "edited output exceeds verifier limits"});
     return std::unexpected(
         Error{ErrorCode::Refused, "edited output failed verification"});
+  }
   return {};
 }
 

@@ -9,10 +9,22 @@ using flatbuffers::Offset;
 using flatbuffers::Vector;
 using flatbuffers::Verifier;
 namespace {
+// Verifier exposes only a boolean. Track its table visits when a checked
+// output needs to distinguish a complexity limit from a layout failure.
+struct Complexity {
+  uoffset_t depth = 0;
+  uoffset_t tables = 0;
+  bool exceeded() const {
+    constexpr Verifier::Options defaults{};
+    return depth > defaults.max_depth || tables > defaults.max_tables;
+  }
+};
+
 struct Verification {
   Verifier& verifier;
   const reflection::Schema* schema;
   VectorLimit limit;
+  Complexity* complexity;
 };
 
 // The verifier checks offsets relative to the buffer. Also check actual
@@ -34,7 +46,7 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 // offset, is the member `member` declares.
 bool verifyUnionValue(const Verification& check, int32_t enumIndex,
                       uint32_t member, const uint8_t* value) {
-  const auto& [verifier, schema, limit] = check;
+  const auto& [verifier, schema, limit, complexity] = check;
   if (member == 0) {
     // As FlatBuffers' own verifier, which reads nothing stored under NONE.
     // copiesFaithfully refuses to copy one.
@@ -76,7 +88,7 @@ bool verifyInline(const Verifier& verifier, const Table* table,
 bool verifyVector(const Verification& check,
                   const reflection::Object* objectDef, const Table* table,
                   const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit] = check;
+  const auto& [verifier, schema, limit, complexity] = check;
   const auto* type = fieldDef->type();
   const auto* vector = storedVector(table, fieldDef);
   const auto wideLength = hasWideLength(fieldDef);
@@ -156,7 +168,7 @@ bool verifyVector(const Verification& check,
 
 bool verifyField(const Verification& check, const reflection::Object* objectDef,
                  const Table* table, const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit] = check;
+  const auto& [verifier, schema, limit, complexity] = check;
   const auto* type = fieldDef->type();
   const auto baseType = type->base_type();
   const auto field = fieldDef->offset();
@@ -213,7 +225,12 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 
 bool verifyObject(const Verification& check,
                   const reflection::Object* objectDef, const Table* table) {
-  const auto& [verifier, schema, limit] = check;
+  const auto& [verifier, schema, limit, complexity] = check;
+  if (complexity) {
+    ++complexity->depth;
+    ++complexity->tables;
+    if (complexity->exceeded()) return false;
+  }
   if (objectDef->is_struct() or not table->VerifyTableStart(verifier)) {
     return false;
   }
@@ -222,6 +239,7 @@ bool verifyObject(const Verification& check,
       return false;
     }
   }
+  if (complexity) --complexity->depth;
   return verifier.EndTable();
 }
 
@@ -229,7 +247,9 @@ bool verifyObject(const Verification& check,
 
 bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
-                          std::span<const uint8_t> bytes, VectorLimit limit) {
+                          std::span<const uint8_t> bytes, VectorLimit limit,
+                          bool* exhausted) {
+  if (exhausted) *exhausted = false;
   if (bytes.size() < sizeof(uoffset_t)
       || !aligned(bytes.data(), sizeof(uoffset_t))
       or bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
@@ -239,8 +259,12 @@ bool verifyTableStructure(const reflection::Schema* schema,
   if (verifier.VerifyOffset<uoffset_t>(0) == 0) {
     return false;
   }
-  return verifyObject({verifier, schema, limit}, objectDef,
-                      flatbuffers::GetAnyRoot(bytes.data()));
+  Complexity complexity;
+  const bool valid =
+      verifyObject({verifier, schema, limit, exhausted ? &complexity : nullptr},
+                   objectDef, flatbuffers::GetAnyRoot(bytes.data()));
+  if (exhausted) *exhausted = complexity.exceeded();
+  return valid;
 }
 
 bool verifyTableBuffer(const reflection::Schema* schema,

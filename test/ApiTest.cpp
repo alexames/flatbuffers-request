@@ -18,8 +18,11 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   auto request = fbrequest::parse(
       *reflection::GetSchema(parser.builder_.GetBufferPointer()), "put x 1");
   ASSERT_TRUE(request);
+  EXPECT_EQ(bindSchema(request->view(), "").error().code,
+            ErrorCode::InvalidArgument);
   auto envelope = bindSchema(request->view(), "example/1");
   ASSERT_TRUE(envelope);
+  EXPECT_EQ(readBound(*envelope, "").error().code, ErrorCode::InvalidArgument);
   auto replay = readBound(*envelope, "example/1");
   ASSERT_TRUE(replay);
   EXPECT_TRUE(std::ranges::equal(replay->bytes(), request->bytes()));
@@ -243,6 +246,81 @@ TEST(EditLimits, StopsAggregateVectorGrowthBeforeFinishingThePatch) {
   EXPECT_TRUE(edit(schema, input,
                    "patch {put items[0].nums[399] 1; put items[0].nums[799] 2}",
                    options));
+}
+
+TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool nested : {false, true}) {
+    for (auto type : {Operation::Delete, Operation::Put, Operation::Patch}) {
+      flatbuffers::FlatBufferBuilder b;
+      const auto path = b.CreateVector(std::vector<uint32_t>{});
+      auto data = type == Operation::Delete ? wire::CreateDelete(b).Union()
+                  : type == Operation::Put  ? wire::CreatePut(b, path).Union()
+                                           : wire::CreatePatch(b, path).Union();
+      auto outer = type;
+      if (nested) {
+        data = wire::CreatePatch(b, path, b.CreateVector(std::vector{type}),
+                                 b.CreateVector(std::vector{data}))
+                   .Union();
+        outer = Operation::Patch;
+      }
+      b.Finish(wire::CreateRequest(b, outer, data));
+      auto request =
+          RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+      ASSERT_TRUE(request);
+      flatbuffers::FlatBufferBuilder scratch;
+      auto result = editInto(scratch, schema, input, *request);
+      ASSERT_FALSE(result);
+      EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(scratch.GetSize(), 0U);
+      if (nested) EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+    }
+  }
+}
+
+TEST(CheckedEdit, BoundsTableDepthIndependentlyOfOffsetCount) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Node { next:Node; x:int; } root_type Node;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  std::string prefix;
+  for (int i = 1; i < 64; ++i) prefix += "next.";
+  auto valid = edit(schema, input, "put " + prefix + "x 1");
+  ASSERT_TRUE(valid);
+  EXPECT_TRUE(verifyBuffer(&schema, *valid));
+  EditOptions options;
+  options.limits.maxPathDepth = 63;
+  EXPECT_EQ(edit(schema, input, "put " + prefix + "x 1", options).error().code,
+            ErrorCode::ResourceLimit);
+  for (auto text :
+       {"put " + prefix + "next.x 1", "patch next {put " + prefix + "x 1}"}) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    flatbuffers::FlatBufferBuilder scratch;
+    auto result = editInto(scratch, schema, input, request->view());
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(scratch.GetSize(), 0U);
+  }
+  // The payload adds another table beyond the limits of the path alone.
+  auto result =
+      edit(schema, input,
+           "put " + prefix.substr(0, prefix.size() - 1) + " {next:{x:1}}");
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
 }
 
 TEST(CheckedEdit, EditsFinishedBuffersAndReusesScratchStorage) {

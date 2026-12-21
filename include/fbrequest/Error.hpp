@@ -18,7 +18,8 @@ enum class ErrorCode : uint8_t {
   NotStored,
   Refused,
   ResourceLimit,
-  SchemaMismatch
+  SchemaMismatch,
+  InvalidArgument
 };
 struct Error {
   Error(ErrorCode kind, const char* detail,

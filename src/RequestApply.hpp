@@ -17,10 +17,12 @@ namespace detail {
 // the target object, or nullptr for a non-object endpoint.
 std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path);
+    Operation operation, std::span<const uint32_t> path,
+    size_t* tableDepth = nullptr);
 }  // namespace detail
 
-bool withinLimits(RequestView request, const Limits& limits);
+std::expected<void, Error> checkRequestLimits(RequestView request,
+                                              const Limits& limits);
 
 // `tryApplyRequest`, with the most bytes the vectors a request grows may take,
 // counting what `fbb` already holds, given as `largestGrownVectorBytes`
