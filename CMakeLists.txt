@@ -1,5 +1,24 @@
 cmake_minimum_required(VERSION 3.21)
 
+# vcpkg installs manifest dependencies during project(). Decide which
+# optional targets need dependencies before the toolchain runs. Subprojects
+# consume their parent's packages and leave its feature list alone.
+set(_fbrequest_top_level OFF)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(_fbrequest_top_level ON)
+endif()
+option(FBREQUEST_BUILD_TESTS "Build FlatbuffersRequest tests" ${_fbrequest_top_level})
+option(FBREQUEST_BUILD_TOOLS "Build the fbrequest command-line tool" ${_fbrequest_top_level})
+if(_fbrequest_top_level)
+  if(FBREQUEST_BUILD_TESTS AND NOT "tests" IN_LIST VCPKG_MANIFEST_FEATURES)
+    list(APPEND VCPKG_MANIFEST_FEATURES tests)
+  endif()
+  if(FBREQUEST_BUILD_TOOLS AND NOT "tools" IN_LIST VCPKG_MANIFEST_FEATURES)
+    list(APPEND VCPKG_MANIFEST_FEATURES tools)
+  endif()
+endif()
+unset(_fbrequest_top_level)
+
 project(FlatbuffersRequest
   VERSION 0.6.0
   DESCRIPTION "Reflection-driven put/patch/delete requests for FlatBuffers"
@@ -9,10 +28,8 @@ project(FlatbuffersRequest
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-option(FBREQUEST_BUILD_TESTS "Build FlatbuffersRequest tests" ${PROJECT_IS_TOP_LEVEL})
 option(FBREQUEST_BUILD_BENCHMARKS "Build the patch benchmark" OFF)
 option(FBREQUEST_BUILD_FUZZERS "Build FlatbuffersRequest fuzz targets" OFF)
-option(FBREQUEST_BUILD_TOOLS "Build the fbrequest command-line tool" ${PROJECT_IS_TOP_LEVEL})
 option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL})
 
 # ---------------------------------------------------------------------------

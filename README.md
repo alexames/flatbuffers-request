@@ -174,6 +174,24 @@ Or with Visual Studio: `cmake --preset vs && cmake --build build --config Releas
 
 `VCPKG_ROOT` must point at your vcpkg checkout (the presets read it for the toolchain file).
 
+Top-level builds enable tests and the CLI by default. With the vcpkg
+toolchain, CMake requests the corresponding manifest features automatically.
+Both presets and manual builds use the same options. For a library-only
+build with Ninja, run the following from a shell with `VCPKG_ROOT` set.
+
+```bash
+cmake -S . -B build-lib -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_BUILD_TOOLS=OFF
+cmake --build build-lib
+```
+
+Set either option to `ON` to include just that component. Explicit
+`VCPKG_MANIFEST_FEATURES` entries still request their dependencies.
+Without the toolchain, supply GTest for tests and cxxopts for the CLI.
+Under `add_subdirectory` both options default to `OFF` and the parent
+project manages dependencies.
+
 ## Relationship to FlatBuffers versions
 
 This library uses FlatBuffers reflection **internals** (the `Parser` and reflection structs), which upstream does not guarantee stable across releases. It is developed against FlatBuffers `25.12.19`. A major FlatBuffers bump may require a corresponding release here — see [docs/design.md](docs/design.md).
