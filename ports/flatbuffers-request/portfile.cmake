@@ -17,9 +17,12 @@ vcpkg_check_features(
         tools FBREQUEST_BUILD_TOOLS
 )
 
+# vcpkg can remove the host Python from PATH during port builds.
+vcpkg_find_acquire_program(PYTHON3)
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
+        "-DTARGETS_PYTHON=${PYTHON3}"
         -DFBREQUEST_BUILD_TESTS=OFF
         -DFBREQUEST_BUILD_FUZZERS=OFF
         -DFBREQUEST_INSTALL=ON
