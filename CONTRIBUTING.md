@@ -21,11 +21,12 @@ discovery records the exe path of whichever configuration was built last, so
 
 ```bash
 cmake --build build --config Debug
-cd build/flatbuffers && ../_tests/FlatbufferRequestTest/Debug/FlatbufferRequestTest.exe
+./build/_tests/FlatbufferRequestTest/Debug/FlatbufferRequestTest.exe
 ```
 
-`build/flatbuffers` is the working directory the suite needs, because it loads
-`test_schema.bfbs` by a relative path.
+The test executable loads `test_schema.bfbs` from the configured build tree,
+so you can run it from any working directory. Rebuild the `TestSchemas`
+target if the fixture is missing.
 
 New behaviour needs tests; bug fixes need a reproducing test. The suite lives in
 [test/FlatbufferRequestTest.cpp](test/FlatbufferRequestTest.cpp) and is mostly

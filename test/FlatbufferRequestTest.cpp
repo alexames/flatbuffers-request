@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "fbrequest/FlatbufferRequest_generated.h"
 #include "flatbuffers/flatbuffers.h"
@@ -109,19 +110,16 @@ void PrintTo(ApplyOutcome outcome, std::ostream* out) {
 
 class RequestTestBase : public ::testing::TestWithParam<TestArgs> {
  protected:
-  RequestTestBase()
-      : schema_((flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs_),
-                 reflection::GetSchema(bfbs_.data()))),
-        emptyBuffer_((parser_.Deserialize(schema_),
-                      parser_.builder_.Finish(
-                          matcher_test::CreateTestSchema(parser_.builder_)),
-                      parser_.builder_.Release())),
-        defaultTestSchema_(GetTestSchema(emptyBuffer_.data())) {}
-
-  void SetUp() override { parser_.builder_.Reset(); }
+  void SetUp() override {
+    ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs_));
+    schema_ = reflection::GetSchema(bfbs_.data());
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(matcher_test::CreateTestSchema(builder));
+    emptyBuffer_ = builder.Release();
+  }
 
   flatbuffers::DetachedBuffer applyRequestStr(const char* requestStr) {
-    auto& builder = parser_.builder_;
+    flatbuffers::FlatBufferBuilder builder;
     auto request = parseFlatbufferRequest(schema_, requestStr);
     if (not request.has_value()) {
       ADD_FAILURE() << "Failed to parse request: " << requestStr;
@@ -162,12 +160,10 @@ class RequestTestBase : public ::testing::TestWithParam<TestArgs> {
     return result;
   }
 
-  flatbuffers::Parser parser_;
   std::string bfbs_;
-  const reflection::Schema* schema_;
+  const reflection::Schema* schema_{nullptr};
 
   flatbuffers::DetachedBuffer emptyBuffer_;
-  const TestSchema* defaultTestSchema_{nullptr};
 };
 
 class UpdateTableTest : public RequestTestBase {};
@@ -644,9 +640,10 @@ TEST_P(NotStoredDeleteTest, BuildsNothing) {
 namespace {
 class BufferRequestTest : public ::testing::Test {
  protected:
-  BufferRequestTest()
-      : schema_((flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs_),
-                 reflection::GetSchema(bfbs_.data()))) {}
+  void SetUp() override {
+    ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs_));
+    schema_ = reflection::GetSchema(bfbs_.data());
+  }
 
   std::vector<uint8_t> GetBuffer(const std::string& json) {
     flatbuffers::Parser parser;
@@ -718,7 +715,7 @@ class BufferRequestTest : public ::testing::Test {
   }
 
   std::string bfbs_;
-  const reflection::Schema* schema_;
+  const reflection::Schema* schema_{nullptr};
 };
 
 class StructDeleteTest : public BufferRequestTest {};
@@ -3388,12 +3385,17 @@ class RequestShapeTest : public GrowthBoundTest {
               std::vector<flatbuffers::Offset<void>>&) {};
   }
 
-  std::vector<uint8_t> initial_ = GetBuffer(
-      R"({"i8": 1, "i32_vector": [1, 2], "string": "kept", "object": {"i8": 3},)"
-      R"( "number_type": "Integer", "number": {"value": 5},)"
-      R"( "number_vector_type": ["Integer"], "number_vector": [{"value": 4}],)"
-      R"( "struct_vector": [)"
-      + std::string(kStructA) + "]}");
+  void SetUp() override {
+    GrowthBoundTest::SetUp();
+    if (HasFatalFailure()) return;
+    initial_ = GetBuffer(
+        R"({"i8": 1, "i32_vector": [1, 2], "string": "kept", "object": {"i8": 3},)"
+        R"( "number_type": "Integer", "number": {"value": 5},)"
+        R"( "number_vector_type": ["Integer"], "number_vector": [{"value": 4}],)"
+        R"( "struct_vector": [)"
+        + std::string(kStructA) + "]}");
+  }
+  std::vector<uint8_t> initial_;
 };
 
 TEST_F(RequestShapeTest, RefusesAnOperationMissingWhatTheParserWrites) {
@@ -3689,7 +3691,7 @@ TEST(PathResolution, ComparesResolvedIndicesAndChecksParents) {
 
 TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
   auto bfbs = std::string{};
-  ASSERT_TRUE(flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs));
+  ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
   const auto* schema = reflection::GetSchema(bfbs.data());
   flatbuffers::FlatBufferBuilder source;
   const auto first = source.CreateString("same");

@@ -2,15 +2,15 @@
 #include <random>
 #include <string>
 
+#include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
-#include "flatbuffers/util.h"
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
 
 namespace {
 TEST(RequestProperties, ReplayedBatchesMatchTypedAndSequentialEdits) {
   std::string bfbs;
-  ASSERT_TRUE(flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs));
+  ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
   const auto& schema = *reflection::GetSchema(bfbs.data());
   flatbuffers::FlatBufferBuilder fbb;
   matcher_test::FinishTestSchemaBuffer(fbb,
