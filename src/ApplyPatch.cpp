@@ -11,6 +11,17 @@ namespace fbrequest::detail {
 // can carry multiple independent updates.
 // ---------------------------------------------------------------------------
 
+#ifdef FBREQUEST_MEASURE_PATCH_BYTES
+thread_local uint64_t patchScratchBytes = 0;
+#endif
+
+static flatbuffers::DetachedBuffer releaseScratch(FlatBufferBuilder& builder) {
+#ifdef FBREQUEST_MEASURE_PATCH_BYTES
+  patchScratchBytes += builder.GetSize();
+#endif
+  return builder.Release();
+}
+
 static std::vector<uint32_t> concatPath(std::span<const uint32_t> prefix,
                                         const Vector<uint32_t>* offsets) {
   auto full = std::vector<uint32_t>(prefix.begin(), prefix.end());
@@ -127,7 +138,7 @@ static ApplyOutcome applyOperationList(
     FlatBufferBuilder builder;
     builder.Finish(Offset<Table>(copyTableDeep(builder, schema, rootDef,
                                                sourceTable, useStringPooling)));
-    result = builder.Release();
+    result = releaseScratch(builder);
     return ApplyOutcome::Applied;
   }
   ScalarSlots slots;
@@ -195,7 +206,7 @@ static ApplyOutcome applyOperationList(
         builder.Finish(
             Offset<Table>(applyRequestPut(builder, schema, rootDef, source,
                                           payload, path, useStringPooling)));
-        advance(builder.Release());
+        advance(releaseScratch(builder));
         if (i == 0)
           reuse = planStoredScalars(schema, sourceTable, source, prefix,
                                     updateTypes, updates, slots);
@@ -217,7 +228,7 @@ static ApplyOutcome applyOperationList(
         FlatBufferBuilder builder;
         builder.Finish(Offset<Table>(applyRequestDelete(
             builder, schema, rootDef, source, path, useStringPooling)));
-        advance(builder.Release());
+        advance(releaseScratch(builder));
         break;
       }
       default:
