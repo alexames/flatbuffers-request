@@ -64,6 +64,12 @@ cpp_library(
     HEADER_DIR "include"
     SOURCES
         PUBLIC
+            fbrequest/Apply.hpp
+            fbrequest/Buffer.hpp
+            fbrequest/Edit.hpp
+            fbrequest/Legacy.hpp
+            fbrequest/Parse.hpp
+            fbrequest/RequestTypes.hpp
             fbrequest/Builder.hpp
             fbrequest/Error.hpp
             fbrequest/Path.hpp

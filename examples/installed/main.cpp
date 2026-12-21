@@ -6,6 +6,9 @@
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 
+// FBREQUEST_NO_LEGACY_NAMES leaves this name available to the caller.
+struct serialized {};
+
 int main() {
   flatbuffers::Parser parser;
   if (!parser.Parse(

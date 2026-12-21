@@ -16,6 +16,8 @@ delete inventory[3]
 
 Generated types now live in fbrequest::wire. The wire encoding of Request
 is unchanged. Rebuild C++ dependents because native type names changed.
+New callers can include [individual headers](docs/api.md#choose-a-header)
+such as `fbrequest/Edit.hpp` or `fbrequest/RequestTypes.hpp`.
 The public Request.hpp and umbrella header provide compatibility names in
 serialized unless FBREQUEST_NO_LEGACY_NAMES is defined. Code that includes
 only the generated header must use fbrequest::wire. Update schema references

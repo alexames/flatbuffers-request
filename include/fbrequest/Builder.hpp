@@ -9,7 +9,7 @@
 
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Path.hpp"
-#include "fbrequest/Request.hpp"
+#include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
