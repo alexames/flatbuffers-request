@@ -122,4 +122,29 @@ TEST_F(KeyOrderTest, ComparesNestedKeysAtTheirOriginalLocation) {
   EXPECT_FALSE(edit(*schema_, source, "put object_vector[0].by_id[0].id 7"));
   EXPECT_FALSE(edit(*schema_, source, "put object.by_id[0].id 5"));
 }
+TEST_F(KeyOrderTest, RemovingElementsPreservesLegacyOrdering) {
+  const auto request = parse(*schema_, R"(patch {
+    put by_id [{id:5},{id:3},{id:1}];
+    put object_vector[1].by_id [{id:4},{id:3}]
+  })");
+  ASSERT_TRUE(request);
+  flatbuffers::FlatBufferBuilder raw;
+  auto result =
+      tryApplyRequest(raw, schema_, flatbuffers::GetAnyRoot(input.data()),
+                      &request->serialized());
+  ASSERT_EQ(result.outcome, ApplyOutcome::Applied);
+  finishBuffer(raw, *schema_, result.root);
+  const std::span<const uint8_t> source(raw.GetBufferPointer(), raw.GetSize());
+  EXPECT_TRUE(edit(*schema_, source, "delete by_id[2]"));
+  EXPECT_TRUE(edit(*schema_, source, "patch {delete by_id[1]; put i32 4}"));
+  EXPECT_FALSE(
+      edit(*schema_, source, "patch {delete by_id[1]; put by_id[1].id 2}"));
+  auto shifted = edit(*schema_, source, "delete object_vector[0]");
+  ASSERT_TRUE(shifted);
+  EXPECT_TRUE(edit(*schema_, source, "patch {delete object_vector[0]}"));
+  const auto* kept =
+      GetTestSchema(shifted->data())->object_vector()->Get(0)->by_id();
+  EXPECT_EQ(kept->Get(0)->id(), 4);
+  EXPECT_EQ(kept->Get(1)->id(), 3);
+}
 }  // namespace
