@@ -58,6 +58,27 @@ class Request {
   explicit Request(ByteBuffer bytes) : bytes_(std::move(bytes)) {}
   ByteBuffer bytes_;
 };
+
+// Borrows an FBRQ envelope. Verification checks structure, not the
+// provenance or compatibility of the caller-supplied schema identifier.
+class BoundRequestView {
+ public:
+  [[nodiscard]] static std::expected<BoundRequestView, Error> fromBytes(
+      std::span<const uint8_t> bytes);
+  template <std::ranges::range R>
+    requires(!std::ranges::borrowed_range<R>)
+  static void fromBytes(R&&) = delete;
+
+  [[nodiscard]] std::string_view schemaId() const { return schemaId_; }
+  [[nodiscard]] RequestView request() const { return request_; }
+
+ private:
+  BoundRequestView(std::string_view id, RequestView request)
+      : schemaId_(id), request_(request) {}
+  std::string_view schemaId_;
+  RequestView request_;
+};
+
 // Bind a caller-chosen, versioned schema identifier to a serialized request.
 // The envelope uses the FBRQ identifier. readBound borrows the envelope bytes.
 [[nodiscard]] std::expected<ByteBuffer, Error> bindSchema(
