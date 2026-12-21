@@ -60,13 +60,51 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   EXPECT_EQ(readBound(*envelope, "").error().code, ErrorCode::InvalidArgument);
   auto replay = readBound(*envelope, "example/1");
   ASSERT_TRUE(replay);
+  auto inspected = BoundRequestView::fromBytes(*envelope);
+  ASSERT_TRUE(inspected);
+  EXPECT_EQ(inspected->schemaId(), "example/1");
+  EXPECT_EQ(inspected->schemaId().data(),
+            flatbuffers::GetRoot<wire::BoundRequest>(envelope->data())
+                ->schema_id()
+                ->c_str());
+  EXPECT_EQ(inspected->request().bytes().data(), replay->bytes().data());
   EXPECT_TRUE(std::ranges::equal(replay->bytes(), request->bytes()));
   EXPECT_EQ(readBound(*envelope, "example/2").error().code,
             ErrorCode::SchemaMismatch);
   EXPECT_FALSE(readBound(request->bytes(), "example/1"));
   EXPECT_TRUE(RequestView::fromBytes(request->bytes()));
+  EXPECT_FALSE(BoundRequestView::fromBytes(request->bytes()));
+  (*envelope)[4] ^= 1;
+  EXPECT_FALSE(BoundRequestView::fromBytes(*envelope));
   envelope->resize(7);
+  EXPECT_FALSE(BoundRequestView::fromBytes(*envelope));
   EXPECT_FALSE(readBound(*envelope, "example/1"));
+}
+
+TEST(Replay, RejectsEmptyStoredIdentityAndMalformedNestedRequests) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  parser.Serialize();
+  auto request = fbrequest::parse(
+      *reflection::GetSchema(parser.builder_.GetBufferPointer()), "put x 1");
+  ASSERT_TRUE(request);
+  for (bool empty : {true, false}) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto id = b.CreateString(empty ? "" : "example/1");
+    const auto data =
+        empty ? b.CreateVector(request->bytes().data(), request->bytes().size())
+              : b.CreateVector(std::vector<uint8_t>{1, 2, 3});
+    b.Finish(wire::CreateBoundRequest(b, id, data), "FBRQ");
+    std::span<const uint8_t> bytes(b.GetBufferPointer(), b.GetSize());
+    auto result = BoundRequestView::fromBytes(bytes);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
+    EXPECT_EQ(readBound(bytes, "other").error().code,
+              ErrorCode::SchemaMismatch);
+    if (!empty)
+      EXPECT_EQ(readBound(bytes, "example/1").error().code,
+                ErrorCode::InvalidRequest);
+  }
 }
 
 TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {

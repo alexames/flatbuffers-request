@@ -201,6 +201,28 @@ builder untouched on refusal or absence. Finish only an Applied root.
 A delete of a missing field returns NotStored and cancels its entire patch.
 Callers may treat a lone missing delete as an idempotent success.
 
+### Select a replay schema
+
+If you already know the expected ID, use `readBound(bytes, expectedId)`.
+When a registry must select the schema first, inspect the envelope.
+
+```cpp
+auto bound = fbrequest::BoundRequestView::fromBytes(bytes);
+if (bound) {
+  if (const auto* schema = registry.lookup(bound->schemaId())) {
+    auto updated = fbrequest::edit(*schema, source, bound->request());
+  }
+}
+```
+
+The factory checks the FBRQ envelope, a nonempty stored ID and the
+embedded wire request. Both results borrow the same unchanged envelope
+storage. A raw request keeps its original wire format and has no ID.
+The ID is an application-supplied label. Verification cannot authenticate
+its sender or prove compatibility. Use a trusted registry, reject unknown
+IDs and check the result of the edit. Schema-specific path and payload
+validation still happens during application.
+
 ### Keep the owners alive
 
 `get` can return a string view into the source. `split` and `tokenize`
@@ -222,7 +244,7 @@ auto parts = fbrequest::split(line);
 ```
 
 Temporary owning ranges are rejected by these borrowing functions,
-`RequestView::fromBytes` and `readBound`. String literals, named containers,
+`RequestView::fromBytes`, `BoundRequestView::fromBytes` and `readBound`. String literals, named containers,
 and temporary `string_view` and `span` wrappers are accepted. Explicit
 views leave the backing lifetime to the caller. Keep a named `Path`
 while borrowing its `text()` or `offsets()`. Calls that return independent

@@ -42,8 +42,9 @@ std::expected<ByteBuffer, Error> bindSchema(RequestView request,
   b.Finish(fbrequest::wire::CreateBoundRequest(b, id, data), "FBRQ");
   return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
 }
-std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
-                                            std::string_view expectedSchemaId) {
+namespace {
+std::expected<const wire::BoundRequest*, Error> envelope(
+    std::span<const uint8_t> bytes) {
   if (bytes.size() < 8 || bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE
       || reinterpret_cast<uintptr_t>(bytes.data())
                  % alignof(flatbuffers::uoffset_t)
@@ -56,18 +57,42 @@ std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
         Error{ErrorCode::InvalidRequest, "invalid replay envelope"});
   const auto* root =
       flatbuffers::GetRoot<fbrequest::wire::BoundRequest>(bytes.data());
-  if (expectedSchemaId.empty())
-    return std::unexpected(
-        Error{ErrorCode::InvalidArgument, "schema identity is empty"});
-  if (root->schema_id()->string_view() != expectedSchemaId)
-    return std::unexpected(
-        Error{ErrorCode::SchemaMismatch, "request schema identity differs"});
-  const auto* data = root->request();
+  return root;
+}
+std::expected<RequestView, Error> embedded(const wire::BoundRequest& root) {
+  const auto* data = root.request();
   auto request = RequestView::fromBytes(
       std::span<const uint8_t>(data->data(), data->size()));
   if (!request)
     return std::unexpected(
         Error{ErrorCode::InvalidRequest, "invalid embedded request"});
   return *request;
+}
+}  // namespace
+
+std::expected<BoundRequestView, Error> BoundRequestView::fromBytes(
+    std::span<const uint8_t> bytes) {
+  const auto root = envelope(bytes);
+  if (!root) return std::unexpected(root.error());
+  const auto id = (*root)->schema_id()->string_view();
+  if (id.empty())
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "empty stored schema identity"});
+  auto request = embedded(**root);
+  if (!request) return std::unexpected(request.error());
+  return BoundRequestView(id, *request);
+}
+
+std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
+                                            std::string_view expectedSchemaId) {
+  const auto root = envelope(bytes);
+  if (!root) return std::unexpected(root.error());
+  if (expectedSchemaId.empty())
+    return std::unexpected(
+        Error{ErrorCode::InvalidArgument, "schema identity is empty"});
+  if ((*root)->schema_id()->string_view() != expectedSchemaId)
+    return std::unexpected(
+        Error{ErrorCode::SchemaMismatch, "request schema identity differs"});
+  return embedded(**root);
 }
 }  // namespace fbrequest
