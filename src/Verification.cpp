@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cstdint>
+
 #include "ReflectionLayout.hpp"
 #include "TableCopy.hpp"
 
@@ -6,6 +9,15 @@ using flatbuffers::Offset;
 using flatbuffers::Vector;
 using flatbuffers::Verifier;
 namespace {
+// The verifier checks offsets relative to the buffer. Also check actual
+// addresses before reading them. Over-aligned structs are read by member,
+// so only their relative layout needs alignment beyond the widest scalar.
+bool aligned(const void* address, size_t alignment) {
+  return reinterpret_cast<uintptr_t>(address)
+             % std::min(alignment, sizeof(flatbuffers::largest_scalar_t))
+         == 0;
+}
+
 bool verifyObject(Verifier& verifier, const reflection::Schema* schema,
                   const reflection::Object* objectDef, const Table* table);
 
@@ -31,7 +43,9 @@ bool verifyUnionValue(Verifier& verifier, const reflection::Schema* schema,
     case reflection::Obj: {
       const auto* memberDef = objectOf(schema, memberType);
       if (memberDef->is_struct()) {
-        return verifier.VerifyFromPointer(value, memberDef->bytesize());
+        return aligned(value, memberDef->minalign())
+               && verifier.VerifyFieldStruct(value, 0, memberDef->bytesize(),
+                                             memberDef->minalign());
       }
       return verifyObject(verifier, schema, memberDef,
                           reinterpret_cast<const Table*>(value));
@@ -48,9 +62,10 @@ bool verifyUnionValue(Verifier& verifier, const reflection::Schema* schema,
 bool verifyInline(const Verifier& verifier, const Table* table,
                   flatbuffers::voffset_t field, size_t size, size_t alignment) {
   const auto fieldOffset = table->GetOptionalFieldOffset(field);
+  const auto* base = reinterpret_cast<const uint8_t*>(table);
   return fieldOffset == 0
-         or verifier.VerifyFieldStruct(reinterpret_cast<const uint8_t*>(table),
-                                       fieldOffset, size, alignment);
+         or (verifier.VerifyFieldStruct(base, fieldOffset, size, alignment)
+             and aligned(base + fieldOffset, alignment));
 }
 
 bool verifyVector(Verifier& verifier, const reflection::Schema* schema,
@@ -59,6 +74,7 @@ bool verifyVector(Verifier& verifier, const reflection::Schema* schema,
   const auto* type = fieldDef->type();
   const auto* vector = storedVector(table, fieldDef);
   const auto wideLength = hasWideLength(fieldDef);
+  if (wideLength && !aligned(vector, sizeof(uint64_t))) return false;
   const auto lengthChecked = wideLength
                                  ? verifier.VerifyVectorOrString<uint64_t>(
                                        vector, elementSize(schema, type))
@@ -68,7 +84,15 @@ bool verifyVector(Verifier& verifier, const reflection::Schema* schema,
     return false;
   }
   if (hasInlineElements(schema, type)) {
-    return true;
+    if (!vectorLength(vector, wideLength)) return true;
+    const auto alignment =
+        type->element() == reflection::Obj
+            ? static_cast<size_t>(objectOf(schema, type)->minalign())
+            : GetTypeSize(type->element());
+    const flatbuffers::voffset_t header =
+        wideLength ? sizeof(uint64_t) : sizeof(uint32_t);
+    return aligned(vector + header, alignment)
+           && verifier.VerifyFieldStruct(vector, header, 0, alignment);
   }
   if (isWideOffsetField(fieldDef)) {
     // FlatBuffers stores no offsets in a vector held through a 64-bit
@@ -141,6 +165,11 @@ bool verifyField(Verifier& verifier, const reflection::Schema* schema,
   if (not table->CheckField(field)) {
     return true;
   }
+  // VerifyOffset reads the offset itself, so check alignment first.
+  if (isWideOffsetField(fieldDef)
+      && !verifyInline(verifier, table, field, sizeof(uoffset64_t),
+                       sizeof(uoffset64_t)))
+    return false;
   const auto offsetChecked =
       isWideOffsetField(fieldDef)
           ? table->VerifyOffset<uoffset64_t>(verifier, field)
@@ -194,6 +223,7 @@ bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
                           std::span<const uint8_t> bytes) {
   if (bytes.size() < sizeof(uoffset_t)
+      || !aligned(bytes.data(), sizeof(uoffset_t))
       or bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
     return false;
   }

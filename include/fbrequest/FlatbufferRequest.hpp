@@ -24,6 +24,7 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 
 // Deep-copies the table at `ptr` (interpreted against `schema`'s root type)
 // into `fbb`, finishing the buffer. Returns the offset of the copied root.
+// The trusted source must meet the alignment requirements of verifyBuffer.
 // With `useStringPooling`, identical strings share one copy in the output.
 // Every field is read as its type declares it, as `verifyBuffer` reads it,
 // and keeps its alignment. A union payload stored under NONE or under a member
@@ -60,8 +61,9 @@ flatbuffers::Offset<const flatbuffers::Table*> copyTable(
 // whose discriminants do not pair one to one with its elements.
 //
 // @param schema Schema the buffer was built against. Read, not stored.
-// @param buffer The finished buffer. Its data must be aligned to the widest
-//     scalar it holds, as a flatbuffer's alignment is checked from its start.
+// @param buffer The finished buffer. The base must be four-byte aligned,
+//     or eight-byte aligned for stored 64-bit scalars, offsets, lengths or
+//     structs with alignment of eight or more. Misaligned buffers fail.
 // @return True where every field verifies; false for anything shorter than a
 //     root offset, and for a buffer of FLATBUFFERS_MAX_BUFFER_SIZE or more.
 [[nodiscard]] bool verifyBuffer(const reflection::Schema* schema,
@@ -188,8 +190,8 @@ struct ApplyResult {
 // @param schema Schema `sourceTable` and the request were built against. Read,
 //     not stored.
 // @param sourceTable Root table to apply the request to, of `schema`'s root
-//     type, in a buffer that `verifyBuffer` accepts. Read, not stored; it
-//     need not outlive the call.
+//     type, in an aligned buffer that `verifyBuffer` accepts. Read, not stored;
+//     it need not outlive the call.
 // @param request The request, in a buffer that passes
 //     `fbrequest::wire::VerifyRequestBuffer`: as `parseFlatbufferRequest`
 //     serializes one, or built by hand. What that verifier does not check

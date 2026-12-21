@@ -582,6 +582,41 @@ INSTANTIATE_TEST_SUITE_P(EveryShape, ShapeCopyTest,
                            return std::string(shapeName(info.param));
                          });
 
+TEST_F(TableCopyTest, ChecksSourceAlignmentBeforeAccessingStoredFields) {
+  const auto request = parse(*schema_, "put i 2");
+  ASSERT_TRUE(request);
+  const auto path = resolvePath(*schema_, "i");
+  ASSERT_TRUE(path);
+  const auto check = [&](const ByteBuffer& bytes, bool wide) {
+    alignas(8) std::array<uint8_t, 1024> storage{};
+    ASSERT_LE(bytes.size() + 4, storage.size());
+    for (const auto shift : {0, 1, 2, 4}) {
+      SCOPED_TRACE(shift);
+      std::copy(bytes.begin(), bytes.end(), storage.begin() + shift);
+      const std::span<const uint8_t> input(storage.data() + shift,
+                                           bytes.size());
+      const bool valid = shift == 0 || (shift == 4 && !wide);
+      EXPECT_EQ(verifyBuffer(schema_, input), valid);
+      EXPECT_EQ(get(*path, input).has_value(), valid);
+      EXPECT_EQ(exists(*schema_, input, "i").has_value(), valid);
+      EXPECT_EQ(copyBuffer(*schema_, input).has_value(), valid);
+      flatbuffers::FlatBufferBuilder copy;
+      EXPECT_EQ(!tryCopyTable(copy, *schema_, input).IsNull(), valid);
+      if (!valid) EXPECT_EQ(copy.GetSize(), 0U);
+      auto result = edit(*schema_, input, request->view());
+      EXPECT_EQ(result.has_value(), valid);
+      if (!result) EXPECT_EQ(result.error().code, ErrorCode::InvalidSource);
+    }
+  };
+  check(buffer("Root", R"({"i":1})"), false);
+  for (auto shape :
+       {Shape::kLeafMember, Shape::kStructMember, Shape::kString64,
+        Shape::kOffset64Vector, Shape::kVector64, Shape::kAlignedStructs}) {
+    SCOPED_TRACE(shapeName(shape));
+    check(source(std::array{shape}, {}, {}), true);
+  }
+}
+
 TEST_F(TableCopyTest, KeepsEveryFieldARequestDoesNotEdit) {
   const auto initial = source();
   ASSERT_TRUE(verifyBuffer(schema_, initial));

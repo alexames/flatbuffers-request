@@ -38,7 +38,14 @@ platforms where they alias character types. Use `"a"` for a string and
 Verify an external reflection schema with reflection::VerifySchemaBuffer
 before calling reflection::GetSchema. Keep the schema storage alive for all
 paths and builders that reference it. Supply aligned, finished, ordinary
-FlatBuffers without a size prefix. verifyBuffer checks reflected structure
+FlatBuffers without a size prefix. Checked source APIs reject base
+addresses that are not four-byte aligned. Eight-byte alignment is
+required for stored 64-bit scalars, offsets and lengths, and for inline
+struct data with alignment of eight or more. Absent fields and empty
+vector element storage impose no additional alignment. The trusted
+raw-pointer APIs require callers to provide this alignment.
+
+verifyBuffer checks reflected structure
 and required fields. It does not authenticate the schema or enforce an
 input file identifier. finishBuffer uses the declared identifier on output.
 
