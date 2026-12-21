@@ -3636,3 +3636,42 @@ TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
     EXPECT_EQ(copied->Get(1)->string_view(), "same");
   }
 }
+
+TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+ table Child { label:string (required); n:int; }
+ table Root { name:string (required); child:Child; children:[Child]; }
+ root_type Root;
+ )"));
+  parser.Serialize();
+  const auto* schema =
+      reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder source;
+  auto start = source.StartTable();
+  source.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+  EXPECT_FALSE(
+      verifyBuffer(schema, {source.GetBufferPointer(), source.GetSize()}));
+  source.Clear();
+  auto name = source.CreateString("root");
+  start = source.StartTable();
+  source.AddOffset(4, name);
+  source.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+  ASSERT_TRUE(
+      verifyBuffer(schema, {source.GetBufferPointer(), source.GetSize()}));
+  for (auto text :
+       {"delete name", "put child.n 2", "put children[2].label \"x\"",
+        "patch {put child.label \"x\"; delete name}"}) {
+    SCOPED_TRACE(text);
+    auto bytes = parseFlatbufferRequest(schema, text);
+    if (!bytes) continue;
+    flatbuffers::FlatBufferBuilder dest;
+    auto result = tryApplyRequest(
+        dest, schema, flatbuffers::GetAnyRoot(source.GetBufferPointer()),
+        serialized::GetRequest(bytes->data()));
+    EXPECT_EQ(result.outcome, ApplyOutcome::Refused);
+    EXPECT_EQ(dest.GetSize(), 0U);
+  }
+}

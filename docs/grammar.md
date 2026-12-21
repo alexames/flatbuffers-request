@@ -194,3 +194,11 @@ These are drawn from the test suite ([test/FlatbufferRequestTest.cpp](../test/Fl
 | `{"i8":5,"i32":10}` | `delete i8` | `{"i32":10}` |
 | `{"scores":[1,2,3]}` | `delete scores[1]` | `{"scores":[1,3]}` |
 | `{}` | `patch { put i8 99 ; put i16 88 }` | `{"i8":99,"i16":88}` |
+
+## Required fields
+
+Verification checks that every required field is stored. An edit cannot
+delete one, synthesize a table missing a required sibling, or pad a vector
+with incomplete tables. Supply a complete table when adding such an element.
+Each step of a patch must satisfy these rules, even if a later step would
+restore the field.

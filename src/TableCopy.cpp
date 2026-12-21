@@ -280,6 +280,7 @@ bool verifyField(Verifier& verifier, const reflection::Schema* schema,
   const auto* type = fieldDef->type();
   const auto baseType = type->base_type();
   const auto field = fieldDef->offset();
+  if (fieldDef->required() and not table->CheckField(field)) return false;
   if (IsScalar(baseType)) {
     return verifyInline(verifier, table, field, GetTypeSize(baseType),
                         GetTypeSize(baseType));
