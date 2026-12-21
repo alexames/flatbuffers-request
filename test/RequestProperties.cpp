@@ -323,6 +323,75 @@ TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
   EXPECT_EQ(input, original);
 }
 
+TEST(RequestProperties,
+     DirectFinalWriteMatchesNestedScratchAndPreservesFailures) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Child { n:int; text:string; }
+    table Root { a:int; nums:[int]; child:Child; text:string (required); }
+    root_type Root; file_identifier "TEST";
+  )"));
+  ASSERT_TRUE(parser.Parse(
+      R"({a:1,nums:[1,2,3],child:{n:2,text:"same"},text:"same"})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto body :
+       {"put a 0", "delete a", "put a 3; put a 4; put a 5",
+        "delete nums[0]; delete nums[0]", "delete nums[1]; put nums[1] 42",
+        "patch child {put n 5}; put a 4", "put a 3; put nums[5] 4"}) {
+    SCOPED_TRACE(body);
+    auto direct = std::string("patch {") + body + "}";
+    // A nested list cannot publish directly and always takes the final copy.
+    auto nested = "patch {" + direct + "}";
+    for (bool pooled : {false, true}) {
+      EditOptions options;
+      options.useStringPooling = pooled;
+      auto expected = edit(schema, input, nested, options);
+      ASSERT_TRUE(expected);
+      expectSame(expected, edit(schema, input, direct, options));
+      options.limits.maxOutputBytes = expected->size();
+      expectSame(edit(schema, input, nested, options),
+                 edit(schema, input, direct, options));
+      --options.limits.maxOutputBytes;
+      auto limited = edit(schema, input, direct, options);
+      ASSERT_FALSE(limited);
+      EXPECT_EQ(limited.error().code, ErrorCode::ResourceLimit);
+    }
+  }
+  const auto unchanged = [&](std::span<const uint8_t> source,
+                             std::string_view text, ApplyOutcome outcome) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    flatbuffers::FlatBufferBuilder dest;
+    dest.CreateString("sentinel");
+    const ByteBuffer before(dest.GetCurrentBufferPointer(),
+                            dest.GetCurrentBufferPointer() + dest.GetSize());
+    auto applied = tryApplyRequest(
+        dest, schema, *flatbuffers::GetAnyRoot(source.data()), request->view());
+    EXPECT_EQ(applied.outcome, outcome);
+    EXPECT_TRUE(applied.root.IsNull());
+    EXPECT_TRUE(std::ranges::equal(
+        before, std::span{dest.GetCurrentBufferPointer(), dest.GetSize()}));
+  };
+  unchanged(input, "patch {delete nums[9]; put a 2}", ApplyOutcome::NotStored);
+  unchanged(input, "patch {put a 2; delete nums[9]}", ApplyOutcome::NotStored);
+  unchanged(input, "patch {patch {delete nums[9]}; delete a}",
+            ApplyOutcome::NotStored);
+  flatbuffers::FlatBufferBuilder extra;
+  auto text = extra.CreateString("required");
+  const auto start = extra.StartTable();
+  extra.AddOffset(10, text);
+  extra.AddElement<int32_t>(12, 99);
+  extra.Finish(flatbuffers::Offset<flatbuffers::Table>(extra.EndTable(start)));
+  std::span<const uint8_t> newer(extra.GetBufferPointer(), extra.GetSize());
+  ASSERT_TRUE(verifyBuffer(schema, newer));
+  unchanged(newer, "patch {put a 3}", ApplyOutcome::Refused);
+}
+
 TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {
   flatbuffers::IDLOptions opts;
   opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;

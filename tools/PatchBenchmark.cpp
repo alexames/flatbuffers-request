@@ -10,7 +10,12 @@
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 
+namespace fbrequest::detail {
+extern thread_local uint64_t patchScratchBytes;
+}
+
 namespace {
+uint64_t destinationBytes = 0;
 std::string patch(std::string_view scenario, int count) {
   auto text = std::string("patch { ");
   for (int i = 0; i < count; ++i) {
@@ -34,9 +39,13 @@ std::string patch(std::string_view scenario, int count) {
 void measure(size_t size, std::string_view scenario, int count,
              std::string_view phase, auto run) {
   if (!run()) std::exit(EXIT_FAILURE);
+  fbrequest::detail::patchScratchBytes = 0;
+  destinationBytes = 0;
   benchmark::beginSample();
   if (!run()) std::exit(EXIT_FAILURE);
   const auto memory = benchmark::endSample();
+  const auto scratch = fbrequest::detail::patchScratchBytes;
+  const auto destination = destinationBytes;
   constexpr int trials = 20;
   const auto start = std::chrono::steady_clock::now();
   for (int i = 0; i < trials; ++i)
@@ -48,7 +57,7 @@ void measure(size_t size, std::string_view scenario, int count,
   for (const auto& c : {memory.temporary, memory.destination})
     std::cout << ',' << c.allocations << ',' << c.bytes << ',' << c.peak;
   std::cout << ',' << memory.temporary.bytes + memory.destination.bytes << ','
-            << memory.peak << '\n';
+            << memory.peak << ',' << scratch << ',' << destination << '\n';
 }
 }  // namespace
 
@@ -80,7 +89,7 @@ int main() {
   std::cout << "bytes,scenario,operations,phase,mean_us,"
                "temporary_count,temporary_bytes,temporary_peak,"
                "destination_count,destination_bytes,destination_peak,"
-               "total_bytes,peak_live_bytes\n";
+               "total_bytes,peak_live_bytes,scratch_written,output_written\n";
   for (size_t size : {4096U, 1048576U}) {
     flatbuffers::FlatBufferBuilder source;
     const auto data = source.CreateVector(std::vector<uint8_t>(size, 1));
@@ -113,6 +122,7 @@ int main() {
               fbrequest::tryApplyRequest(output, schema, root, request->view());
           if (result.outcome != fbrequest::ApplyOutcome::Applied) return false;
           fbrequest::finishBuffer(output, schema, result.root);
+          destinationBytes = output.GetSize();
           return true;
         });
       }
