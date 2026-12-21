@@ -8,7 +8,7 @@
 
 namespace fbrequest {
 // Owned, schema-resolved text. Paths are relative to the enclosing patch.
-// Only puts have a value and only patches have children, in wire order.
+// Puts and inserts have a value. Only patches have children, in wire order.
 struct RequestDescription {
   Operation operation = Operation::Patch;
   std::string path;

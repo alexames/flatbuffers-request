@@ -161,7 +161,8 @@ struct maps, fixed arrays or whole table and struct lists.
 
 `describe(schema, request.view())` returns an owned `RequestDescription`
 tree. Each node has an operation and a path relative to its enclosing
-patch. Puts have a formatted value. Patch children retain execution order.
+patch. Puts and inserts have a formatted value. Patch children retain
+execution order.
 
 ```cpp
 auto description = fbrequest::describe(schema, request.view());
@@ -173,8 +174,8 @@ if (description) {
 }
 ```
 
-For example, `patch {put items[01].id 0xF; delete title}` becomes
-`patch {put items[1].id 15; delete title}`. Fields and union alternatives
+For example, `patch {put items[01].id 0xF; insert nums[0] 0xA}` becomes
+`patch {put items[1].id 15; insert nums[0] 10}`. Fields and union alternatives
 use schema names. Indices and integers use decimal spelling. FlexBuffer
 strings escape quotes and backslashes and use `\xHH` for bytes outside
 printable ASCII. Floating-point values use round-trip precision, including
