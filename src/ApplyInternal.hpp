@@ -258,10 +258,11 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
                          std::span<const uint32_t> path, GrowthBudget budget);
 std::span<const uint32_t> operationPath(const Vector<uint32_t>* offsets);
 std::span<const uint8_t> operationPayload(const Put* put);
+enum class ValidationPhase { Construction, Application };
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
-                const void* operation, std::optional<Error>* error,
-                size_t tableDepth = 1);
+                const void* operation, ValidationPhase phase,
+                std::optional<Error>* error, size_t tableDepth = 1);
 fbrequest::ApplyResult applyRequestPatch(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const Patch* patch, bool useStringPooling,

@@ -9,6 +9,10 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 option(FBREQUEST_BUILD_TESTS "Build FlatbuffersRequest tests" ${_fbrequest_top_level})
 option(FBREQUEST_BUILD_TOOLS "Build the fbrequest command-line tool" ${_fbrequest_top_level})
+# Respect a parent or command-line CTest opt-out without changing the cache.
+if(DEFINED BUILD_TESTING AND NOT BUILD_TESTING)
+  set(FBREQUEST_BUILD_TESTS OFF)
+endif()
 if(_fbrequest_top_level)
   if(FBREQUEST_BUILD_TESTS AND NOT "tests" IN_LIST VCPKG_MANIFEST_FEATURES)
     list(APPEND VCPKG_MANIFEST_FEATURES tests)
@@ -35,8 +39,24 @@ option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL}
 # ---------------------------------------------------------------------------
 # Build helpers (Bazel-style targets library) + dependencies
 # ---------------------------------------------------------------------------
+# Targets 0.15 enables IDE folders globally when loading its C++ rules.
+if(NOT PROJECT_IS_TOP_LEVEL)
+  get_property(_fbrequest_parent_folders GLOBAL PROPERTY USE_FOLDERS)
+endif()
 find_package(Targets 0.15.0 CONFIG REQUIRED)
 include(Targets)
+
+set(_fbrequest_defaults CXX_STANDARD 23)
+if(PROJECT_IS_TOP_LEVEL)
+  list(APPEND _fbrequest_defaults IDE_FOLDERS COMPILE_COMMANDS)
+else()
+  set_property(GLOBAL PROPERTY USE_FOLDERS ${_fbrequest_parent_folders})
+endif()
+if(FBREQUEST_BUILD_TESTS)
+  list(APPEND _fbrequest_defaults TESTING TEST_DISCOVERY PRE_TEST)
+endif()
+targets_configure(${_fbrequest_defaults})
+unset(_fbrequest_defaults)
 
 find_package(flatbuffers CONFIG REQUIRED)
 
@@ -58,8 +78,15 @@ flatbuffer_cpp_library(
 # ---------------------------------------------------------------------------
 # Library
 # ---------------------------------------------------------------------------
+set(_fbrequest_instrumentation)
+if(FBREQUEST_BUILD_BENCHMARKS)
+  set(_fbrequest_instrumentation DEFINITIONS PRIVATE
+      FBREQUEST_MEASURE_VERIFICATION FBREQUEST_MEASURE_PATCH_BYTES)
+endif()
 cpp_library(
     TARGET FlatbuffersRequest
+    COMPILE_FEATURES PUBLIC cxx_std_23
+    ${_fbrequest_instrumentation}
     SOURCE_DIR "src"
     HEADER_DIR "include"
     SOURCES
@@ -108,18 +135,8 @@ cpp_library(
             flatbuffers::flatbuffers
 )
 
-# cpp_library sets CXX_STANDARD only as a private build property, so the
-# language level does not flow to consumers of the installed/exported target.
-# The public headers use std::optional / std::span / std::string_view, so
-# export the requirement to make find_package() consumers compile as C++23.
-target_compile_features(FlatbuffersRequest PUBLIC cxx_std_23)
-
-# ---------------------------------------------------------------------------
-# Command-line tool
-# ---------------------------------------------------------------------------
+# Optional benchmarks and command-line tool.
 if(FBREQUEST_BUILD_BENCHMARKS)
-  target_compile_definitions(FlatbuffersRequest PRIVATE
-      FBREQUEST_MEASURE_VERIFICATION FBREQUEST_MEASURE_PATCH_BYTES)
   cpp_binary(
       TARGET DocumentBenchmark
       SOURCE_DIR "tools"
@@ -164,7 +181,6 @@ endif()
 # Tests
 # ---------------------------------------------------------------------------
 if(FBREQUEST_BUILD_TESTS)
-  enable_testing()
   if(CMAKE_VERSION VERSION_EQUAL "3.31.0")
     message(WARNING "CMake 3.31.0 can register GoogleTests more than once. "
                     "Use a patched release such as 3.31.10 or run the "
@@ -191,6 +207,10 @@ if(FBREQUEST_BUILD_TESTS)
 
   cpp_test(
       TARGET FlatbufferRequestTest
+      FRAMEWORK gtest
+      NO_MAIN
+      DEFINITIONS PRIVATE
+          FBREQUEST_TEST_SCHEMA_PATH="${FBREQUEST_BFBS_DIR}/test_schema.bfbs"
       SOURCES
           # Share only the declaration for the growth-limit test.
           src/RequestApply.hpp
@@ -218,14 +238,14 @@ if(FBREQUEST_BUILD_TESTS)
               flatbuffers::flatbuffers
               GTest::gmock_main
   )
-  target_compile_definitions(FlatbufferRequestTest PRIVATE
-      FBREQUEST_TEST_SCHEMA_PATH="${FBREQUEST_BFBS_DIR}/test_schema.bfbs")
 
   # CLI golden-file tests. Each I/O mode (file, stdin, in-place) applies a
   # fixed request to golden/input.bin and byte-compares against golden/expected.bin.
   if(FBREQUEST_BUILD_TOOLS)
     foreach(mode file stdin inplace)
-      add_test(
+      targets_test(
+          DEPENDENCIES fbrequest TestSchemas
+          LABELS cli
           NAME "fbrequest_cli_golden_${mode}"
           COMMAND "${CMAKE_COMMAND}"
               "-DTOOL=$<TARGET_FILE:fbrequest>"
@@ -250,55 +270,31 @@ endif()
 # ---------------------------------------------------------------------------
 # Install / export
 #
-# Both the library and the generated-schema target are exported together (the
-# library PUBLIC-links the schema target). The generated header and the public
-# headers are installed, and each target gains an install-interface include dir.
-# ---------------------------------------------------------------------------
+# Targets exports declared public headers, including the generated schema.
+# Keep the source .fbs available separately for downstream code generation.
 if(FBREQUEST_INSTALL)
   include(GNUInstallDirs)
-  include(CMakePackageConfigHelpers)
-
-  target_include_directories(FlatbuffersRequest INTERFACE
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-  target_include_directories(RequestSchemas INTERFACE
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-
-  install(TARGETS FlatbuffersRequest RequestSchemas
-    EXPORT FlatbuffersRequestTargets
-    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-
-  # The command-line tool (relocated to tools/<port>/ by the vcpkg portfile).
+  set(_fbrequest_tools)
   if(FBREQUEST_BUILD_TOOLS)
-    install(TARGETS fbrequest RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    set(_fbrequest_tools BINARIES fbrequest)
   endif()
+  targets_package(
+      NAME FlatbuffersRequest
+      VERSION "${PROJECT_VERSION}"
+      COMPATIBILITY SameMinorVersion
+      LIBRARIES FlatbuffersRequest RequestSchemas
+      ${_fbrequest_tools}
+      DEPENDENCIES "flatbuffers CONFIG"
+  )
+  targets_package_files(
+      PACKAGE FlatbuffersRequest
+      COMPONENT Development
+      FILES schemas/fbrequest/FlatbufferRequest.fbs
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/fbrequest/schemas/fbrequest"
+  )
+endif()
 
-  # Hand-written public headers.
-  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
-    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-  # Generated schema header (produced under the RequestSchemas build dir).
-  install(DIRECTORY
-    "${CMAKE_CURRENT_BINARY_DIR}/_flatbuffer_cpp_library/RequestSchemas/fbrequest"
-    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-  # Ship the schema so consumers can regenerate or extend it.
-  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/schemas/fbrequest/FlatbufferRequest.fbs"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/fbrequest/schemas/fbrequest")
-
-  install(EXPORT FlatbuffersRequestTargets
-    NAMESPACE FlatbuffersRequest::
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/FlatbuffersRequest")
-
-  configure_package_config_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/FlatbuffersRequestConfig.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfig.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/FlatbuffersRequest")
-  write_basic_package_version_file(
-    "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfigVersion.cmake"
-    VERSION "${PROJECT_VERSION}"
-    COMPATIBILITY SameMinorVersion)
-  install(FILES
-    "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/FlatbuffersRequestConfigVersion.cmake"
-    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/FlatbuffersRequest")
+if(PROJECT_IS_TOP_LEVEL)
+  targets_validate(NO_CYCLES NO_TEST_DEPENDENCIES NO_UNRESOLVED_DEPENDENCIES
+                   NO_ABSOLUTE_INSTALL_PATHS)
 endif()

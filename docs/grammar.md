@@ -71,18 +71,26 @@ whitespace between its path and value, even after a closing bracket.
 Embedded NULs are invalid. Nothing may follow the operation but whitespace.
 
 `value` is parsed as JSON against the field's type:
-tables, union members and vectors of tables go through the FlatBuffers JSON
-parser, and everything else -- scalars, enums, strings, structs, vectors
-and arrays of scalars, and vectors of structs -- as a flexbuffer, read by the
-library itself. A value
-of the wrong kind is refused rather than coerced, so an enum takes its
-ORDINAL and not its name: a name would read as 0.
+tables, union members and lists of tables are checked against the reflected
+field types before FlatBuffers converts the JSON. The same scalar rules
+apply inside nested objects, structs and arrays. For example, `b:2`,
+`i32:"21"` and `f32:1e39` fail with `InvalidValue`. Direct enum
+puts take ordinals. Inside table JSON an enum
+also accepts one declared name, quoted or bare. Combined flag names are
+unsupported. Use a numeric mask instead. Union discriminators can name a member, as in
+`{number_type:"Integer",number:{value:3}}`. Other values are encoded
+directly as FlexBuffers.
 
 ## Editing incomplete text
 
 The standalone fbrequest/Tokens.hpp header provides constexpr tokenize.
-It separates the first two space-delimited words and preserves the exact
-value suffix and its starting byte index. Tabs remain part of a word.
+In 0.7, spaces, tabs, carriage returns and line feeds separate words.
+Earlier versions treated only spaces as separators. A patch opening brace
+starts the value even without a preceding space. For `patch{}` the path
+is empty. For `patch child{...}` it is `child`. All slices borrow the input.
+The value includes every byte from its first non-whitespace byte through
+the end, including trailing whitespace. Its byte offset equals the input
+length when there is no value.
 This intentionally accepts incomplete input so editors can rewrite values
 without disturbing surrounding formatting. Never use it for validation.
 

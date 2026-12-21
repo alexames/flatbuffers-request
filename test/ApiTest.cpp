@@ -6,6 +6,7 @@
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "test_schema_generated.h"
 using namespace fbrequest;
 
 TEST(SchemaBuffer, VerifiesRootAndPreservesBorrowedPathsAcrossMoves) {
@@ -57,6 +58,8 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   EXPECT_EQ(readBound(*envelope, "").error().code, ErrorCode::InvalidArgument);
   auto replay = readBound(*envelope, "example/1");
   ASSERT_TRUE(replay);
+  Request retained(*replay);
+  EXPECT_NE(retained.bytes().data(), replay->bytes().data());
   auto inspected = BoundRequestView::fromBytes(*envelope);
   ASSERT_TRUE(inspected);
   EXPECT_EQ(inspected->schemaId(), "example/1");
@@ -76,6 +79,9 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   envelope->resize(7);
   EXPECT_FALSE(BoundRequestView::fromBytes(*envelope));
   EXPECT_FALSE(readBound(*envelope, "example/1"));
+  envelope->clear();
+  EXPECT_TRUE(std::ranges::equal(retained.bytes(), request->bytes()));
+  EXPECT_EQ(retained.operation(), Operation::Put);
 }
 
 TEST(Replay, RejectsEmptyStoredIdentityAndMalformedNestedRequests) {
@@ -202,6 +208,105 @@ TEST(RequestGrammar, SkipsWhitespaceInPatchesAndTableLists) {
   EXPECT_EQ(failed.error().position, nested.find("bad"));
   EXPECT_EQ(failed.error().path, "bad");
   EXPECT_EQ(failed.error().operations, (std::vector<size_t>{1, 1}));
+}
+
+TEST(NestedDocument, ChecksEmbeddedRootsWithSharedDepthBudget) {
+  constexpr auto source = R"(namespace matcher_test;
+  table NestedDocument {
+  v:int;
+  payload:[ubyte] (nested_flatbuffer: "NestedDocument");
+  d:double;
+}
+  root_type NestedDocument;)";
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(source)) << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto wrap = [](const ByteBuffer& child) {
+    flatbuffers::FlatBufferBuilder b;
+    b.Finish(matcher_test::CreateNestedDocument(b, 123, b.CreateVector(child)));
+    return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  };
+  auto generated = [](const ByteBuffer& bytes) {
+    flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+    return verifier.VerifyBuffer<matcher_test::NestedDocument>(nullptr);
+  };
+  flatbuffers::FlatBufferBuilder b;
+  b.Finish(matcher_test::CreateNestedDocument(b, 5));
+  ByteBuffer leaf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  // A plain byte vector need only be 4-aligned. The double is 8-aligned
+  // relative to the embedded buffer even when its absolute address is not.
+  flatbuffers::FlatBufferBuilder inner;
+  inner.Finish(matcher_test::CreateNestedDocument(inner, 1, 0, 3.5));
+  bool sawMisaligned = false;
+  for (size_t pad = 1; pad <= 4; ++pad) {
+    flatbuffers::FlatBufferBuilder outer;
+    outer.CreateVector(ByteBuffer(pad));
+    auto payload =
+        outer.CreateVector(inner.GetBufferPointer(), inner.GetSize());
+    outer.Finish(matcher_test::CreateNestedDocument(outer, 1, payload));
+    ByteBuffer doc(outer.GetBufferPointer(),
+                   outer.GetBufferPointer() + outer.GetSize());
+    const auto* root =
+        flatbuffers::GetRoot<matcher_test::NestedDocument>(doc.data());
+    sawMisaligned |= (root->payload()->data() - doc.data()) % 8 == 4;
+    ASSERT_TRUE(generated(doc));
+    EXPECT_TRUE(verifyBuffer(schema, doc));
+    EXPECT_TRUE(edit(schema, doc, "put v 2"));
+    EXPECT_TRUE(copyBuffer(schema, doc));
+  }
+  EXPECT_TRUE(sawMisaligned);
+  auto input = wrap(leaf);
+  ASSERT_TRUE(generated(input));
+  ASSERT_TRUE(verifyBuffer(schema, input));
+  std::string replacement = "put payload [";
+  for (auto byte : input) replacement += std::to_string(byte) + ",";
+  replacement += "]";
+  for (const auto& text : {std::string("patch {}"), replacement}) {
+    auto result = edit(schema, input, text);
+    ASSERT_TRUE(result) << result.error().message;
+    EXPECT_TRUE(generated(*result));
+  }
+  auto truncated = leaf;
+  truncated.erase(truncated.begin());
+  for (const auto& bad : {ByteBuffer{}, ByteBuffer{1, 2, 3}, truncated}) {
+    auto invalid = wrap(bad);
+    EXPECT_FALSE(generated(invalid));
+    EXPECT_FALSE(verifyBuffer(schema, invalid));
+    EXPECT_FALSE(edit(schema, invalid, "patch {}"));
+  }
+  for (const char* text :
+       {"put payload []", "put payload [1,2,3]", "delete payload[0]"})
+    EXPECT_FALSE(edit(schema, input, text)) << text;
+  flatbuffers::Parser stripped;
+  ASSERT_TRUE(stripped.Parse(source));
+  stripped.Serialize();
+  const auto& opaque =
+      *reflection::GetSchema(stripped.builder_.GetBufferPointer());
+  EXPECT_TRUE(verifyBuffer(opaque, wrap({1, 2, 3})));
+  for (unsigned depth = 2; depth < 64; ++depth) input = wrap(input);
+  EXPECT_TRUE(verifyBuffer(schema, input));
+  EXPECT_FALSE(verifyBuffer(schema, wrap(input)));
+}
+
+TEST(NestedDocument, FlexbufferAttributesUseTheirOwnVerifier) {
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(
+      "table Root { data:[ubyte] (flexbuffer); } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder b;
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(b.StartTable())));
+  const std::span<const uint8_t> empty(b.GetBufferPointer(), b.GetSize());
+  EXPECT_TRUE(edit(schema, empty, "put data [1,4,1]"));
+  EXPECT_FALSE(edit(schema, empty, "put data [1,2,3]"));
+  EXPECT_FALSE(edit(schema, empty, "put data []"));
 }
 
 TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
@@ -437,6 +542,32 @@ TEST(CheckedEdit, BoundsTableDepthIndependentlyOfOffsetCount) {
     EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
     EXPECT_EQ(scratch.GetSize(), 0U);
   }
+  for (bool tooDeep : {false, true}) {
+    const auto path = prefix + (tooDeep ? "next.x" : "x");
+    auto direct = put(schema, path, 1);
+    auto typed = PatchBuilder(schema).put(path, 1).finish();
+    ASSERT_TRUE(direct && typed);
+    auto scoped = PatchBuilder(schema, "next").append(direct->view()).finish();
+    ASSERT_TRUE(scoped);
+    for (auto request : {direct->view(), typed->view(), scoped->view()}) {
+      auto text = describe(schema, request);
+      ASSERT_TRUE(text);
+      EXPECT_TRUE(parse(schema, text->format()));
+      auto checked = edit(schema, input, request);
+      flatbuffers::FlatBufferBuilder builder;
+      auto raw = tryApplyRequest(builder, &schema,
+                                 flatbuffers::GetAnyRoot(input.data()),
+                                 &request.serialized(), false);
+      EXPECT_EQ(checked.has_value(), !tooDeep);
+      EXPECT_EQ(raw.outcome,
+                tooDeep ? ApplyOutcome::Refused : ApplyOutcome::Applied);
+      if (tooDeep) {
+        ASSERT_FALSE(checked);
+        EXPECT_EQ(checked.error().code, ErrorCode::ResourceLimit);
+        EXPECT_EQ(builder.GetSize(), 0u);
+      }
+    }
+  }
   // The payload adds another table beyond the limits of the path alone.
   auto result =
       edit(schema, input,
@@ -526,7 +657,28 @@ TEST(RequestTokensTest, KeepsExactSuffixAndPartialInput) {
   static_assert(tokens.path == "items[2].name");
   static_assert(tokens.value == text.substr(tokens.valueOffset));
   EXPECT_EQ(tokens.value, "\"a b\"  ");
-  EXPECT_EQ(fbrequest::tokenize("put\tx 3").operation, "put\tx");
+  constexpr auto tab = fbrequest::tokenize("put\tx\r\n3 \t");
+  static_assert(tab.operation == "put" && tab.path == "x");
+  static_assert(tab.valueOffset == 7 && tab.value == "3 \t");
+  for (std::string_view input :
+       {"patch{}", "patch \t{\r\nput x 1}  ",
+        "patch child{patch grandchild {}}", "patch\tchild\r\n{put x 1"}) {
+    const auto result = fbrequest::tokenize(input);
+    EXPECT_EQ(result.operation, "patch");
+    EXPECT_EQ(result.path, input.contains("child") ? "child" : "");
+    EXPECT_EQ(result.valueOffset, input.find('{'));
+    EXPECT_EQ(result.value.data(), input.data() + result.valueOffset);
+    EXPECT_EQ(result.value, input.substr(result.valueOffset));
+    if (input.ends_with("1")) {
+      EXPECT_FALSE(fbrequest::split(input));
+    } else {
+      auto parts = fbrequest::split(input);
+      ASSERT_TRUE(parts);
+      EXPECT_EQ(result.path, parts->path);
+    }
+  }
+  EXPECT_EQ(fbrequest::tokenize("put\titems[").path, "items[");
+  EXPECT_EQ(fbrequest::tokenize("put\tx\r\n").valueOffset, 7U);
   EXPECT_TRUE(fbrequest::tokenize("put x").value.empty());
   EXPECT_EQ(fbrequest::tokenize("delete x ").valueOffset, 9U);
   EXPECT_FALSE(fbrequest::split("put x"));
@@ -879,6 +1031,78 @@ TEST(PatchComposition, CopiesRootRequestsAndRebasesOnlyTheOuterScope) {
   ASSERT_FALSE(failed);
   EXPECT_EQ(failed.error().code, ErrorCode::NotStored);
   EXPECT_EQ(destination.GetSize(), 0U);
+}
+
+TEST(PatchComposition, ReplaceScopeFromParentAndKeepWireReplay) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { x:int; child:Root; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{child:{child:{x:1}}}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto putChild = parse(schema, "put child.child {x:7}");
+  auto removeChild = remove(schema, "child.child");
+  ASSERT_TRUE(putChild && removeChild);
+  for (auto op : {putChild->view(), removeChild->view()}) {
+    auto bad = PatchBuilder(schema, "child.child")
+                   .put("x", 2)
+                   .append(op)
+                   .put("x", 8)
+                   .finish();
+    ASSERT_FALSE(bad);
+    EXPECT_EQ(bad.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(bad.error().path, "child.child");
+    EXPECT_EQ(bad.error().operations, (std::vector<size_t>{1}));
+  }
+
+  PatchBuilder child(schema, "child.child");
+  child.put("x", 8);
+  auto patch = PatchBuilder(schema, "child")
+                   .append(putChild->view())
+                   .append(child)
+                   .finish();
+  ASSERT_TRUE(patch);
+  auto description = describe(schema, patch->view());
+  ASSERT_TRUE(description);
+  auto result = edit(schema, input, description->format());
+  ASSERT_TRUE(result);
+  auto expected = edit(schema, input, "put child.child {x:8}");
+  ASSERT_TRUE(expected);
+  EXPECT_EQ(*result, *expected);
+
+  // The old builder wrote a present, empty offsets vector.
+  wire::RequestT old;
+  putChild->view().serialized().UnPackTo(&old);
+  const auto* put = old.operation.AsPut();
+  flatbuffers::FlatBufferBuilder b;
+  const std::vector<uint32_t> empty;
+  const std::vector<Operation> types{Operation::Put};
+  const std::vector<flatbuffers::Offset<void>> ops{
+      wire::CreatePutDirect(b, &empty, &put->payload).Union()};
+  auto scope = wire::CreatePatchDirect(b, &put->offsets, &types, &ops);
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Patch, scope.Union()));
+  auto replay = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(replay);
+  for (auto scopeName : {"", "child", "child.child"}) {
+    auto rejected = PatchBuilder(schema, scopeName)
+                        .put("x", 1)
+                        .append(*replay)
+                        .put("x", 9)
+                        .finish();
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(rejected.error().operations, (std::vector<size_t>{1, 0}));
+  }
+  auto restored = edit(schema, input, *replay);
+  ASSERT_TRUE(restored) << restored.error().message;
+  auto replaced = edit(schema, input, putChild->view());
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(*restored, *replaced);
 }
 
 TEST(PatchComposition, RejectsInvalidChildrenAndRetainsFirstFailure) {

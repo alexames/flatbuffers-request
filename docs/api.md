@@ -113,6 +113,36 @@ integral code unit value. This keeps byte-sized integers usable on
 platforms where they alias character types. Use `"a"` for a string and
 `'a'` for a numeric code unit.
 
+### Replace vectors and tables
+
+A `std::span` of booleans, integers, floating-point values, `std::string`
+or `std::string_view` replaces a whole scalar or string vector. Pass an
+empty span to store an empty vector. The usual element range and type
+checks apply. A byte span means a vector of numbers.
+
+```cpp
+int scores[] = {1, 3, 5};
+std::string_view labels[] = {"north", "south"};
+auto request = fbrequest::PatchBuilder(schema, "player")
+    .put("scores", std::span{scores})
+    .put("labels", std::span{labels})
+    .put("profile", fbrequest::Value::table(profileBytes))
+    .finish();
+```
+
+`Value::table` takes a finished FlatBuffer rooted at the replacement
+table, including a selected union table or one indexed table. Both
+constructors copy their inputs immediately. At `put`, the builder verifies
+the table against the target and rejects layouts it cannot copy faithfully.
+Wire bytes carry no type identity. Choose the correct schema explicitly.
+The replacement preserves stored defaults and removes previous fields
+omitted from the new table. Use a scoped patch for partial edits.
+
+Struct maps currently update selected members, while replacing a whole
+vector of structs requires complete images. A future typed struct API
+needs distinct operations for those two cases. Use a parsed request for
+struct maps, fixed arrays or whole table and struct lists.
+
 ## Inspect and format a request
 
 `describe(schema, request.view())` returns an owned `RequestDescription`
@@ -165,8 +195,14 @@ if (replacement && numbers) {
 Typed `put` and `remove` paths are relative to the builder. Appended
 requests and builders already have root-relative paths. Their outer
 path must start with the destination scope. That prefix is removed once.
-A delete must target a descendant. To delete the scope itself, use its
-parent. Append a root patch to a root builder.
+A put or delete must target a descendant. Replace or delete the scope
+itself from its parent. Only a patch can target the same scope, written
+as `patch { ... }`. Append a root patch to a root builder. Older wire
+requests containing a put with an empty relative path still replay,
+though that operation has no text spelling. Appending such bytes fails
+even when the operation is nested. The indices identify the child with
+the empty path. A direct attempt to replace or delete the builder scope
+reports its root-relative scope name because the relative path is empty.
 
 Two builders must reference the same live schema instance. Wire requests
 carry no schema identity. Use `readBound` first when loading versioned
@@ -175,9 +211,7 @@ source compatibility are checked at application. An invalid child poisons
 the builder and `finish()` returns the first construction error with the
 child index. On application failure the original buffer stays unchanged.
 
-For table and list replacements, append a parsed request so the schema
-determines the payload representation. Typed values remain scalars and
-strings. For an enum, pass its numeric value, for example
+For an enum, pass its numeric value, for example
 `static_cast<int>(Status::Ready)` for an int-backed enum. Strings remain
 literal strings, so a name never silently selects an enum ordinal.
 
@@ -281,6 +315,23 @@ The ID is an application-supplied label. Verification cannot authenticate
 its sender or prove compatibility. Use a trusted registry, reject unknown
 IDs and check the result of the edit. Schema-specific path and payload
 validation still happens during application.
+
+To keep a verified request after releasing its envelope, use the explicit
+constructor from a view. It copies the verified wire bytes once.
+Only the embedded request is retained. Keep the ID separately if you need
+it for routing or persistence.
+
+```cpp
+auto replay = fbrequest::readBound(bytes, "matcher/1");
+if (replay) {
+  fbrequest::Request retained(*replay);
+  bytes.clear();
+  auto edited = fbrequest::edit(schema, input, retained.view());
+}
+```
+
+Use `Request::fromBytes` for unchecked bytes. See also the
+[CLI file modes](cli.md#request-files).
 
 ### Keep the owners alive
 
@@ -426,7 +477,14 @@ cases and include the child indices for nested operations.
 `maxPathDepth` counts composed wire offsets, including vector indices and
 union selectors. Independently, source and output verification use the
 FlatBuffers defaults of 64 nested tables (root included) and 1,000,000 table
-visits. A source that fails verification gives `InvalidSource`. Checked edits
+visits. Parsing, typed construction, composition and description can all
+represent a path deeper than the document verifier allows. A successful
+construction checks the path against the schema, but cannot certify the
+resulting document without its source. Application checks put depth including
+every enclosing patch scope. The low-level builder returns `Refused` when
+that path is too deep, even without diagnostic storage.
+
+A source that fails verification gives `InvalidSource`. Checked edits
 report `ResourceLimit` before building a put whose path alone would exceed
 the table depth. A payload can add deeper tables and the total visit count
 depends on the resulting document. These limits are checked again on the

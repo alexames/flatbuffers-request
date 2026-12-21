@@ -9,25 +9,62 @@
 
 namespace fbrequest {
 struct detail::ValueEncoder {
-  static ByteBuffer encode(const Value& input) {
+  template <class T>
+  static void scalar(flexbuffers::Builder& b, const T& value) {
+    if constexpr (std::same_as<T, bool>)
+      b.Bool(value);
+    else if constexpr (std::signed_integral<T>)
+      b.Int(value);
+    else if constexpr (std::unsigned_integral<T>)
+      b.UInt(value);
+    else if constexpr (std::floating_point<T>)
+      b.Double(value);
+    else
+      b.String(value);
+  }
+
+  static bool encode(const Value& input, const Path& path,
+                     const reflection::Object* target, ByteBuffer& payload) {
+    const auto& schema = path.schema();
+    if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
+      if (!target || target->is_struct()
+          || !verifyTableBuffer(&schema, target, *table, {}))
+        return false;
+      payload = *table;
+      return true;
+    }
+    const auto* type = path.field().type();
     flexbuffers::Builder b;
-    std::visit(
-        [&b](const auto& value) {
+    const bool valid = std::visit(
+        [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
-          if constexpr (std::same_as<T, bool>)
-            b.Bool(value);
-          else if constexpr (std::same_as<T, int64_t>)
-            b.Int(value);
-          else if constexpr (std::same_as<T, uint64_t>)
-            b.UInt(value);
-          else if constexpr (std::same_as<T, double>)
-            b.Double(value);
-          else
-            b.String(value);
+          if constexpr (std::same_as<T, std::string>
+                        || std::is_arithmetic_v<T>) {
+            scalar(b, value);
+          } else {
+            if (path.isElement() || type->base_type() != reflection::Vector)
+              return false;
+            const bool strings =
+                std::same_as<typename T::value_type, std::string>;
+            if (strings ? type->element() != reflection::String
+                        : !flatbuffers::IsScalar(type->element()))
+              return false;
+            const auto start = b.StartVector();
+            // libc++ may expose a proxy even for a const vector<bool>.
+            for (const auto& item : value)
+              scalar<typename T::value_type>(b, item);
+            b.EndVector(start, false, false);
+          }
+          return true;
         },
         input.data_);
+    if (!valid) return false;
     b.Finish();
-    return b.GetBuffer();
+    if (!payloadFits(&schema, type, path.isElement(),
+                     flexbuffers::GetRoot(b.GetBuffer())))
+      return false;
+    payload = b.GetBuffer();
+    return true;
   }
 };
 
@@ -47,9 +84,7 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
-    p.payload = detail::ValueEncoder::encode(*value);
-    if (!payloadFits(&schema, path.field().type(), path.isElement(),
-                     flexbuffers::GetRoot(p.payload)))
+    if (!detail::ValueEncoder::encode(*value, path, *target, p.payload))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
     update.Set(std::move(p));
@@ -108,6 +143,25 @@ flatbuffers::Offset<wire::Patch> packPatch(flatbuffers::FlatBufferBuilder& b,
   }
   return wire::CreatePatch(b, b.CreateVector(prefix), b.CreateVector(types),
                            b.CreateVector(operations));
+}
+// Old requests may contain a put replacing its enclosing patch. Such
+// bytes remain replayable, but have no relative path to spell in text.
+std::optional<Error> checkChildren(const wire::PatchT& patch) {
+  for (size_t i = 0; i < patch.updates.size(); ++i) {
+    const auto& child = patch.updates[i];
+    if (const auto* nested = child.AsPatch()) {
+      if (auto error = checkChildren(*nested)) {
+        error->operations.insert(error->operations.begin(), i);
+        return error;
+      }
+    } else if ((child.AsPut() && child.AsPut()->offsets.empty())
+               || (child.AsDelete() && child.AsDelete()->offsets.empty())) {
+      Error error{ErrorCode::InvalidPath, "put and delete need a named target"};
+      error.operations.push_back(i);
+      return error;
+    }
+  }
+  return std::nullopt;
 }
 }  // namespace
 std::expected<Request, Error> put(const reflection::Schema& schema,
@@ -173,10 +227,19 @@ PatchBuilder& PatchBuilder::appendRoot(Update update) {
                : update.AsPut() ? update.AsPut()->offsets
                                 : update.AsDelete()->offsets;
   if (path.size() < prefix_.size()
-      || !std::equal(prefix_.begin(), prefix_.end(), path.begin())
-      || (update.AsDelete() && path.size() == prefix_.size())) {
+      || !std::equal(prefix_.begin(), prefix_.end(), path.begin())) {
     return fail({ErrorCode::InvalidPath,
                  "operation must target the patch scope or a descendant"});
+  }
+  // Only patch has a spelling for an empty relative path.
+  if (!update.AsPatch() && path.size() == prefix_.size()) {
+    Error error{ErrorCode::InvalidPath,
+                "put and delete must target a descendant of the patch scope"};
+    error.path = scope_;
+    return fail(std::move(error));
+  }
+  if (const auto* patch = update.AsPatch()) {
+    if (auto error = checkChildren(*patch)) return fail(std::move(*error));
   }
   path.erase(path.begin(), path.begin() + prefix_.size());
   updates_.push_back(std::move(update));
@@ -188,7 +251,8 @@ PatchBuilder& PatchBuilder::append(RequestView request) {
   const auto& wireRequest = request.serialized();
   std::optional<Error> error;
   if (!detail::wellFormed(schema_, schema_->root_table(), request.operation(),
-                          wireRequest.operation(), &error)) {
+                          wireRequest.operation(),
+                          detail::ValidationPhase::Construction, &error)) {
     if (error) return fail(std::move(*error));
     return fail(
         {ErrorCode::InvalidRequest, "invalid operation in appended request"});
