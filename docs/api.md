@@ -392,7 +392,14 @@ cases and include the child indices for nested operations.
 `maxPathDepth` counts composed wire offsets, including vector indices and
 union selectors. Independently, source and output verification use the
 FlatBuffers defaults of 64 nested tables (root included) and 1,000,000 table
-visits. A source that fails verification gives `InvalidSource`. Checked edits
+visits. Parsing, typed construction, composition and description can all
+represent a path deeper than the document verifier allows. A successful
+construction checks the path against the schema, but cannot certify the
+resulting document without its source. Application checks put depth including
+every enclosing patch scope. The low-level builder returns `Refused` when
+that path is too deep, even without diagnostic storage.
+
+A source that fails verification gives `InvalidSource`. Checked edits
 report `ResourceLimit` before building a put whose path alone would exceed
 the table depth. A payload can add deeper tables and the total visit count
 depends on the resulting document. These limits are checked again on the

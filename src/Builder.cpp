@@ -190,7 +190,8 @@ PatchBuilder& PatchBuilder::append(RequestView request) {
   const auto& wireRequest = request.serialized();
   std::optional<Error> error;
   if (!detail::wellFormed(schema_, schema_->root_table(), request.operation(),
-                          wireRequest.operation(), &error)) {
+                          wireRequest.operation(),
+                          detail::ValidationPhase::Construction, &error)) {
     if (error) return fail(std::move(*error));
     return fail(
         {ErrorCode::InvalidRequest, "invalid operation in appended request"});

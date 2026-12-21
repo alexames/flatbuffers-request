@@ -32,7 +32,8 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     return {};
   const auto* rootTableDef = schema->root_table();
   if (not wellFormed(schema, rootTableDef, request->operation_type(),
-                     request->operation(), error)) {
+                     request->operation(), ValidationPhase::Application,
+                     error)) {
     return {0, ApplyOutcome::Refused};
   }
   // Past the real bound a grown vector could overrun what a flatbuffer holds.
