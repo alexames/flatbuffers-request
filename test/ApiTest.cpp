@@ -747,3 +747,67 @@ TEST(Inspection, ReadsPresenceDefaultsSubscriptsAndUnionTags) {
   EXPECT_EQ(std::get<Sequence>(get(schema, bytes, "items")->value).size, 1U);
   EXPECT_FALSE(get(schema, bytes, "typo"));
 }
+
+TEST(Inspection, DistinguishesSelectedAndActiveUnionAliases) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    table Leaf { n:int; }
+    union Choice { First:Leaf = 2, Second:Leaf = 7, Text:string = 9 }
+    table Root { u:Choice; us:[Choice]; child:Root; }
+    root_type Root;
+  )")) << parser.error_;
+  ASSERT_TRUE(parser.Parse(R"({u_type:"Second",u:{n:5},
+    us_type:["First","Text"],us:[{n:3},"hello"]})"))
+      << parser.error_;
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto first = resolvePath(schema, "u.First");
+  const auto second = resolvePath(schema, "u.Second");
+  ASSERT_TRUE(first && second);
+  EXPECT_EQ(first->type(), reflection::Union);
+  EXPECT_EQ(&first->field(), &second->field());
+  EXPECT_EQ(first->object(), second->object());
+  ASSERT_NE(first->selectedMember(), nullptr);
+  ASSERT_NE(second->selectedMember(), nullptr);
+  EXPECT_EQ(first->selectedMember()->value(), 2);
+  EXPECT_EQ(second->selectedMember()->value(), 7);
+  EXPECT_EQ(second->selectedMember()->name()->str(), "Second");
+  auto read = get(schema, input, "u");
+  ASSERT_TRUE(read && read->stored);
+  EXPECT_EQ(read->activeMember, second->selectedMember());
+  auto mismatch = get(*first, input);
+  ASSERT_TRUE(mismatch);
+  EXPECT_FALSE(mismatch->stored);
+  EXPECT_EQ(mismatch->activeMember, second->selectedMember());
+  auto nested = get(schema, input, "u.First.n");
+  ASSERT_TRUE(nested);
+  EXPECT_FALSE(nested->stored);
+  EXPECT_EQ(nested->activeMember, nullptr);
+  const auto element = resolvePath(schema, "us[0].First");
+  ASSERT_TRUE(element);
+  EXPECT_EQ(element->selectedMember(), first->selectedMember());
+  auto selected = get(*element, input);
+  ASSERT_TRUE(selected && selected->stored);
+  EXPECT_EQ(selected->activeMember, first->selectedMember());
+  auto text = get(schema, input, "us[1]");
+  ASSERT_TRUE(text && text->activeMember);
+  EXPECT_EQ(text->activeMember->value(), 9);
+  EXPECT_EQ(std::get<std::string_view>(text->value), "hello");
+  for (auto name : {"child.u", "us[3]", "u.Second.n", "us"}) {
+    auto result = get(schema, input, name);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->activeMember, nullptr);
+  }
+  auto cleared = edit(schema, input, "delete u");
+  ASSERT_TRUE(cleared);
+  auto none = get(schema, *cleared, "u");
+  ASSERT_TRUE(none && none->activeMember);
+  EXPECT_FALSE(none->stored);
+  EXPECT_EQ(none->activeMember->value(), 0);
+}
