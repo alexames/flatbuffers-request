@@ -673,7 +673,7 @@ std::optional<fbrequest::Path> fbrequest::resolvePath(
   FlatBufferBuilder builder;
   auto path = parseFlatbufferOffsetPath(
       builder, &schema, &text, &type, &result.object_, &result.element_,
-      nullptr, false, nullptr, &result.field_);
+      nullptr, false, &result.insideStruct_, &result.field_);
   if (!path || !text.empty()) return std::nullopt;
   const auto* vector = flatbuffers::GetTemporaryPointer(builder, *path);
   result.offsets_.assign(vector->begin(), vector->end());

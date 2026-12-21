@@ -47,11 +47,13 @@ cpp_library(
     HEADER_DIR "include"
     SOURCES
         PUBLIC
+            fbrequest/Builder.hpp
             fbrequest/Error.hpp
             fbrequest/Path.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
         PRIVATE
+            Builder.cpp
             Edit.cpp
             ElementIndex.hpp
             FlatbufferRequestApply.cpp
