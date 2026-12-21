@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <variant>
 
 #include "ReflectionLayout.hpp"
 #include "TableCopy.hpp"
@@ -9,22 +11,17 @@ using flatbuffers::Offset;
 using flatbuffers::Vector;
 using flatbuffers::Verifier;
 namespace {
-// Verifier exposes only a boolean. Track its table visits when a checked
-// output needs to distinguish a complexity limit from a layout failure.
-struct Complexity {
-  uoffset_t depth = 0;
-  uoffset_t tables = 0;
-  bool exceeded() const {
-    constexpr Verifier::Options defaults{};
-    return depth > defaults.max_depth || tables > defaults.max_tables;
-  }
-};
-
 struct Verification {
   Verifier& verifier;
   const reflection::Schema* schema;
   VectorLimit limit;
-  Complexity* complexity;
+  OutputChecks* output = nullptr;
+  // The table at the same field/index/union member in the verified input.
+  const Table* source = nullptr;
+
+  Verification withSource(const Table* table) const {
+    return {verifier, schema, limit, output, table};
+  }
 };
 
 // The verifier checks offsets relative to the buffer. Also check actual
@@ -46,7 +43,7 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 // offset, is the member `member` declares.
 bool verifyUnionValue(const Verification& check, int32_t enumIndex,
                       uint32_t member, const uint8_t* value) {
-  const auto& [verifier, schema, limit, complexity] = check;
+  const auto& [verifier, schema, limit, output, source] = check;
   if (member == 0) {
     // As FlatBuffers' own verifier, which reads nothing stored under NONE.
     // copiesFaithfully refuses to copy one.
@@ -85,10 +82,74 @@ bool verifyInline(const Verifier& verifier, const Table* table,
              and aligned(base + fieldOffset, alignment));
 }
 
+// Inspect keys only after the vector and all of its elements verify. The
+// caller supplies table addresses or the start of each inline struct.
+using Key =
+    std::variant<std::monostate, int64_t, uint64_t, double, std::string_view>;
+
+bool keysOrdered(const reflection::Object* object, const uint8_t* vector,
+                 const uint8_t* original, bool wideLength,
+                 const auto& element) {
+  for (const auto* field : *object->fields()) {
+    if (!field->key()) continue;
+    const auto kind = field->type()->base_type();
+    const auto count = vectorLength(vector, wideLength);
+    const auto read = [&](const uint8_t* address) -> Key {
+      const auto* table = object->is_struct()
+                              ? nullptr
+                              : reinterpret_cast<const Table*>(address);
+      const auto* data = table ? table->GetAddressOf(field->offset())
+                               : address + field->offset();
+      if (kind == reflection::String) {
+        if (!table || !data) return {};
+        return storedString(table, field)->string_view();
+      } else if (flatbuffers::IsFloat(kind)) {
+        auto value = data ? flatbuffers::GetAnyValueF(kind, data)
+                          : field->default_real();
+        if (kind == reflection::Float) value = static_cast<float>(value);
+        return value;
+      } else {
+        const auto value = data ? flatbuffers::GetAnyValueI(kind, data)
+                                : field->default_integer();
+        if (kind == reflection::ULong) return static_cast<uint64_t>(value);
+        if (kind == reflection::Bool) return int64_t{value != 0};
+        return value;
+      }
+    };
+    Key previous;
+    for (uint64_t i = 0; i < count; ++i) {
+      const auto key = read(element(vector, i));
+      const auto* real = std::get_if<double>(&key);
+      const auto* text = std::get_if<std::string_view>(&key);
+      // Generated C++ string lookup compares C strings. NaN has no order.
+      if (std::holds_alternative<std::monostate>(key) || (i && key < previous)
+          || (real && std::isnan(*real))
+          || (text && text->find('\0') != std::string_view::npos)) {
+        // Existing producer-defined order is legal. Only compare with the
+        // source when the output would otherwise be refused.
+        if (!original || vectorLength(original, wideLength) != count)
+          return false;
+        for (uint64_t j = 0; j < count; ++j) {
+          auto old = read(element(original, j));
+          auto now = read(element(vector, j));
+          if (old == now) continue;
+          if (!std::holds_alternative<double>(old)
+              || !std::isnan(std::get<double>(old))
+              || !std::isnan(std::get<double>(now)))
+            return false;
+        }
+        return true;
+      }
+      previous = key;
+    }
+  }
+  return true;
+}
+
 bool verifyVector(const Verification& check,
                   const reflection::Object* objectDef, const Table* table,
                   const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit, complexity] = check;
+  const auto& [verifier, schema, limit, output, source] = check;
   const auto* type = fieldDef->type();
   const auto* vector = storedVector(table, fieldDef);
   const auto wideLength = hasWideLength(fieldDef);
@@ -103,6 +164,7 @@ bool verifyVector(const Verification& check,
   }
   const auto count = vectorLength(vector, wideLength);
   if (!limit.charge(count, elementSize(schema, type))) return false;
+  const auto* original = source ? storedVector(source, fieldDef) : nullptr;
   if (hasInlineElements(schema, type)) {
     if (!count) return true;
     const auto alignment =
@@ -111,8 +173,18 @@ bool verifyVector(const Verification& check,
             : GetTypeSize(type->element());
     const flatbuffers::voffset_t header =
         wideLength ? sizeof(uint64_t) : sizeof(uint32_t);
-    return aligned(vector + header, alignment)
-           && verifier.VerifyFieldStruct(vector, header, 0, alignment);
+    if (!aligned(vector + header, alignment)
+        || !verifier.VerifyFieldStruct(vector, header, 0, alignment))
+      return false;
+    if (output && type->element() == reflection::Obj) {
+      const auto stride = elementSize(schema, type);
+      if (!keysOrdered(objectOf(schema, type), vector, original, wideLength,
+                       [&](const uint8_t* base, uint64_t i) {
+                         return base + header + i * stride;
+                       }))
+        output->unordered = true;
+    }
+    return true;
   }
   if (isWideOffsetField(fieldDef)) {
     // FlatBuffers stores no offsets in a vector held through a 64-bit
@@ -120,6 +192,11 @@ bool verifyVector(const Verification& check,
     return false;
   }
   const auto* offsets = reinterpret_cast<const Vector<Offset<Table>>*>(vector);
+  const auto* oldOffsets =
+      reinterpret_cast<const Vector<Offset<Table>>*>(original);
+  const auto oldElement = [&](uoffset_t i) {
+    return oldOffsets && i < oldOffsets->size() ? oldOffsets->Get(i) : nullptr;
+  };
   switch (type->element()) {
     case reflection::String:
       for (uoffset_t i = 0; i < offsets->size(); i++) {
@@ -131,10 +208,21 @@ bool verifyVector(const Verification& check,
       return true;
     case reflection::Obj:
       for (uoffset_t i = 0; i < offsets->size(); i++) {
-        if (not verifyObject(check, objectOf(schema, type), offsets->Get(i))) {
+        if (not verifyObject(check.withSource(oldElement(i)),
+                             objectOf(schema, type), offsets->Get(i))) {
           return false;
         }
       }
+      if (output
+          && !keysOrdered(objectOf(schema, type), vector, original, false,
+                          [](const uint8_t* base, uint64_t i) {
+                            const auto* entries =
+                                reinterpret_cast<const Vector<Offset<Table>>*>(
+                                    base);
+                            return reinterpret_cast<const uint8_t*>(
+                                entries->Get(static_cast<uoffset_t>(i)));
+                          }))
+        output->unordered = true;
       return true;
     case reflection::Union: {
       // The discriminants are read here, before the field loop may reach
@@ -152,9 +240,16 @@ bool verifyVector(const Verification& check,
       if (types->size() != offsets->size()) {
         return false;
       }
+      const auto* oldTypes = original
+                                 ? source->GetPointer<const Vector<uint8_t>*>(
+                                       typeFieldDef->offset())
+                                 : nullptr;
       for (uoffset_t i = 0; i < offsets->size(); i++) {
+        const bool same = oldTypes && i < oldTypes->size()
+                          && oldTypes->Get(i) == types->Get(i);
         if (not verifyUnionValue(
-                check, type->index(), types->Get(i),
+                check.withSource(same ? oldElement(i) : nullptr), type->index(),
+                types->Get(i),
                 reinterpret_cast<const uint8_t*>(offsets->Get(i)))) {
           return false;
         }
@@ -168,7 +263,7 @@ bool verifyVector(const Verification& check,
 
 bool verifyField(const Verification& check, const reflection::Object* objectDef,
                  const Table* table, const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit, complexity] = check;
+  const auto& [verifier, schema, limit, output, source] = check;
   const auto* type = fieldDef->type();
   const auto baseType = type->base_type();
   const auto field = fieldDef->offset();
@@ -201,8 +296,10 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
     case reflection::String:
       return verifier.VerifyString(storedString(table, fieldDef));
     case reflection::Obj:
-      return verifyObject(check, objectOf(schema, type),
-                          table->GetPointer<const Table*>(field));
+      return verifyObject(
+          check.withSource(source ? source->GetPointer<const Table*>(field)
+                                  : nullptr),
+          objectOf(schema, type), table->GetPointer<const Table*>(field));
     case reflection::Union: {
       const auto* typeFieldDef = discriminantField(objectDef, fieldDef);
       if (typeFieldDef == nullptr or isWideOffsetField(fieldDef)
@@ -210,10 +307,13 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
           or not verifyField(check, objectDef, table, typeFieldDef)) {
         return false;
       }
+      const auto tag = table->GetField<uint8_t>(typeFieldDef->offset(), 0);
+      const bool same =
+          source && source->GetField<uint8_t>(typeFieldDef->offset(), 0) == tag;
       return verifyUnionValue(
-          check, type->index(),
-          table->GetField<uint8_t>(typeFieldDef->offset(), 0),
-          table->GetPointer<const uint8_t*>(field));
+          check.withSource(same ? source->GetPointer<const Table*>(field)
+                                : nullptr),
+          type->index(), tag, table->GetPointer<const uint8_t*>(field));
     }
     case reflection::Vector:
     case reflection::Vector64:
@@ -225,11 +325,11 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 
 bool verifyObject(const Verification& check,
                   const reflection::Object* objectDef, const Table* table) {
-  const auto& [verifier, schema, limit, complexity] = check;
-  if (complexity) {
-    ++complexity->depth;
-    ++complexity->tables;
-    if (complexity->exceeded()) return false;
+  const auto& [verifier, schema, limit, output, source] = check;
+  if (output) {
+    ++output->depth;
+    ++output->tables;
+    if (output->exceeded()) return false;
   }
   if (objectDef->is_struct() or not table->VerifyTableStart(verifier)) {
     return false;
@@ -239,7 +339,7 @@ bool verifyObject(const Verification& check,
       return false;
     }
   }
-  if (complexity) --complexity->depth;
+  if (output) --output->depth;
   return verifier.EndTable();
 }
 
@@ -248,8 +348,7 @@ bool verifyObject(const Verification& check,
 bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
                           std::span<const uint8_t> bytes, VectorLimit limit,
-                          bool* exhausted) {
-  if (exhausted) *exhausted = false;
+                          OutputChecks* output) {
   if (bytes.size() < sizeof(uoffset_t)
       || !aligned(bytes.data(), sizeof(uoffset_t))
       or bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
@@ -259,12 +358,9 @@ bool verifyTableStructure(const reflection::Schema* schema,
   if (verifier.VerifyOffset<uoffset_t>(0) == 0) {
     return false;
   }
-  Complexity complexity;
-  const bool valid =
-      verifyObject({verifier, schema, limit, exhausted ? &complexity : nullptr},
-                   objectDef, flatbuffers::GetAnyRoot(bytes.data()));
-  if (exhausted) *exhausted = complexity.exceeded();
-  return valid;
+  return verifyObject(
+      {verifier, schema, limit, output, output ? output->source : nullptr},
+      objectDef, flatbuffers::GetAnyRoot(bytes.data()));
 }
 
 bool verifyTableBuffer(const reflection::Schema* schema,

@@ -168,6 +168,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/RequestApply.hpp
           test/TestSchema.hpp
           test/ApiTest.cpp
+          test/KeyOrderTest.cpp
           test/FlatbufferRequestTest.cpp
           test/RequestProperties.cpp
           test/TableCopyTest.cpp

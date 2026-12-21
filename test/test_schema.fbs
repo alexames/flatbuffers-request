@@ -123,6 +123,20 @@ struct Big {
   values: [float64:8192];
 }
 
+table ById {
+  id: int (key);
+  value: int;
+}
+
+table ByName {
+  name: string (key);
+  value: int;
+}
+
+struct ByCode {
+  code: ulong (key);
+}
+
 table TestSchema {
   b: bool;
   i8: int8;
@@ -174,6 +188,9 @@ table TestSchema {
   nested_vector: [Nested];
   aligned_vector: [Aligned];
   big_vector: [Big];
+  by_id: [ById];
+  by_name: [ByName];
+  by_code: [ByCode];
 }
 
 root_type TestSchema;
