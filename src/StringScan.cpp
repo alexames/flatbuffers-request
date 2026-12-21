@@ -1,5 +1,6 @@
 #include "StringScan.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <system_error>
 
@@ -29,4 +30,8 @@ std::optional<uint32_t> advanceOverIndex(std::string_view& str) {
   }
   str.remove_prefix(ptr - str.data());
   return index;
+}
+
+void skipWhitespace(std::string_view& text) {
+  text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size()));
 }

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ElementIndex.hpp"
+#include "StringScan.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/util.h"
 
@@ -56,10 +57,6 @@ bool isHexDigit(char c) {
 bool isIdentifierChar(char c) {
   return isDigit(c) or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
          or c == '_';
-}
-
-void skipWhitespace(std::string_view& text) {
-  text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size()));
 }
 
 // Takes the identifier at the front of `text`, or answers an empty view.
@@ -378,28 +375,6 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
 
 bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
                int depth);
-
-// Reads the items of a map or a list after its opening bracket, through its
-// closing one, calling `item` for each. A trailing comma is allowed, as the
-// FlatBuffers JSON parser allows one.
-template <typename Item>
-bool takeItems(std::string_view& text, char closing, Item item) {
-  skipWhitespace(text);
-  while (not text.starts_with(closing)) {
-    if (not item()) {
-      return false;
-    }
-    skipWhitespace(text);
-    if (text.starts_with(",")) {
-      text.remove_prefix(1);
-      skipWhitespace(text);
-    } else if (not text.starts_with(closing)) {
-      return false;
-    }
-  }
-  text.remove_prefix(1);
-  return true;
-}
 
 bool takeValue(std::string_view& text, flexbuffers::Builder& builder,
                int depth) {
