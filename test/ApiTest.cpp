@@ -231,3 +231,33 @@ TEST(TypedRequests, ConstructsAndAppliesScopedOperationsWithoutText) {
   EXPECT_EQ(invalid.error().operations.front(), 1U);
   EXPECT_TRUE(PatchBuilder(schema).finish());
 }
+
+TEST(Inspection, ReadsPresenceDefaultsSubscriptsAndUnionTags) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table Child { s:string; } union Choice { Child } table Root { n:int=7; "
+      "items:[Child]; choice:Choice; } root_type Root;"));
+  ASSERT_TRUE(
+      parser.Parse(R"({items:[{s:"a"}],choice_type:"Child",choice:{s:"b"}})"));
+  ByteBuffer bytes(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto absent = get(schema, bytes, "n");
+  ASSERT_TRUE(absent);
+  EXPECT_FALSE(absent->stored);
+  EXPECT_EQ(std::get<int64_t>(absent->value), 7);
+  auto stored = edit(schema, bytes, "put n 7");
+  ASSERT_TRUE(stored);
+  EXPECT_TRUE(exists(schema, *stored, "n").value());
+  EXPECT_FALSE(exists(schema, bytes, "items[1].s").value());
+  EXPECT_EQ(std::get<std::string_view>(get(schema, bytes, "items[0].s")->value),
+            "a");
+  EXPECT_EQ(
+      std::get<std::string_view>(get(schema, bytes, "choice.Child.s")->value),
+      "b");
+  EXPECT_EQ(std::get<Sequence>(get(schema, bytes, "items")->value).size, 1U);
+  EXPECT_FALSE(get(schema, bytes, "typo"));
+}

@@ -1,5 +1,15 @@
 # Request language
 
+## Reading a buffer
+
+Use get or exists with a resolved Path and an aligned span, or with the
+schema, span and textual path. Invalid paths and sources are errors. A valid
+path through an absent parent or missing element has no stored value. An
+omitted scalar on a present table supplies its schema default unless it is
+optional. Inspect stored to distinguish an explicitly stored default.
+String views borrow the input. Object descriptors borrow the schema.
+Sequence reports the element count.
+
 ## Paths in C++
 
 resolvePath returns the original spelling and numeric offsets, final field,

@@ -50,6 +50,7 @@ cpp_library(
             fbrequest/Builder.hpp
             fbrequest/Error.hpp
             fbrequest/Path.hpp
+            fbrequest/Inspect.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
         PRIVATE
@@ -62,6 +63,7 @@ cpp_library(
             PayloadValue.hpp
             Request.cpp
             RequestApply.hpp
+            Inspect.cpp
             StringScan.cpp
             StringScan.hpp
             ReflectionLayout.hpp
