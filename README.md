@@ -1,6 +1,6 @@
 # flatbuffers-request
 
-Reflection-driven **put / patch / delete** requests for [FlatBuffers](https://github.com/google/flatbuffers) binaries.
+Reflection-driven **put / insert / patch / delete** requests for [FlatBuffers](https://github.com/google/flatbuffers) binaries.
 
 Given a FlatBuffers reflection schema (`.bfbs`) and an existing buffer, `flatbuffers-request` parses a small textual request language and applies it — producing a **new, valid buffer** with a field set, a subtree merged, or an element removed. It works entirely through the FlatBuffers reflection API, so it operates on reflected tables without generated per-type code. See the [grammar and supported types](docs/grammar.md) for restrictions.
 
@@ -74,9 +74,9 @@ scratch builder. Swap buffers only on success.
 
 ### Programmatic requests
 
-Call fbrequest::put or fbrequest::remove with a schema and path for one edit.
-The typed put supports scalar and string values. For composite payloads
-use the text parser. PatchBuilder accepts an optional scope and records
+Call `fbrequest::put`, `fbrequest::insert` or `fbrequest::remove` with a
+schema and path. Typed writes support scalars, strings and finished tables.
+A put can also replace a whole scalar or string vector from a span. PatchBuilder accepts an optional scope and records
 the first construction error so finish cannot return a partial patch.
 
 ~~~cpp
@@ -117,11 +117,11 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 |----------|---------|
 | parse, split, tokenize | Parse an owning request, inspect tokens or preserve partial text. |
 | edit, editInto | Verify and finish an edit into owned bytes or reusable scratch storage. |
-| put, remove, PatchBuilder | Build typed requests and ordered patches. |
+| put, insert, remove, PatchBuilder | Build typed requests and ordered patches. |
 | resolvePath, get, exists | Inspect a reflected path, value and storage presence. |
 | verifyBuffer, tryCopyTable, copyBuffer | Verify or faithfully copy reflected data. |
 | bindSchema, readBound | Carry an application version with saved requests. |
-| `tryApplyRequest(fbb, schema, source, request)` | Apply a parsed request to `source`, building the result into `fbb` only where every operation makes the edit it names. Answers `Applied`, `NotStored` (a delete of something the buffer does not store) or `Refused`. |
+| `tryApplyRequest(fbb, schema, source, request)` | Apply a parsed request to `source`, building the result into `fbb` only where every operation makes the edit it names. Answers `Applied`, `NotStored` (missing delete target or insertion parent) or `Refused`. |
 | `finishBuffer(fbb, schema, root)` | Finish a successful edit with the identifier declared by the schema, even for an untagged input. |
 
 ## Request language
@@ -129,6 +129,7 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 See [docs/grammar.md](docs/grammar.md) for the full grammar. In brief:
 
 - **`put <path> <value>`** — set a scalar, string, table, union member, struct, vector, or vector element, or a member of a struct or of an element of a vector of structs. Missing intermediate objects/elements are created; vectors grow (zero/empty-padded) as needed.
+- **`insert <path> <value>`** — [insert one vector element](docs/insertion.md) at an index from zero through the current length. Requires a reader supporting operation tag 4.
 - **`delete <path>`** — remove a field, a whole vector, or one vector element. Deleting something the buffer does not store builds nothing and answers `NotStored`.
 - **`patch <path> { <op> ; <op> ; ... }`** — apply a sequence of operations relative to the object at `<path>` (empty path patches the target directly). Patches nest.
 

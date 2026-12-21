@@ -15,12 +15,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   single text request with `--request-file` or a bound envelope with
   `--replay ID`. Stdin remains available for the document.
 
+- Insert one vector element with `insert`, `PatchBuilder::insert` or
+  `insert scores[1] 20`. Send [tag 4](docs/insertion.md) only to readers
+  that support it. Existing requests remain readable.
+
 ### Removed
 
 - Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,
   `Legacy.hpp`, `Request.hpp`, the global `serialized` alias and migration macros.
   Pass a schema reference to `verifyBuffer`. The [migration guide](docs/api.md#migrating-from-06)
-  lists replacements. Rebuild C++ callers. Wire formats are unchanged.
+  lists replacements. Rebuild C++ callers. Existing operation tags are unchanged.
 
 ### Changed
 

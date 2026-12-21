@@ -73,27 +73,31 @@ static uoffset_t applyRequestPut_GenerateStructVectorOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Field* fieldDef, const reflection::Object* structDef,
     const Table* sourceTable, std::span<const uint32_t> path,
-    std::span<const uint8_t> payload) {
+    WritePayload payload) {
   const auto* vector = getFieldVA(sourceTable, fieldDef);
   const auto index = size_t{path.front()};
   const auto size = static_cast<size_t>(structDef->bytesize());
   const auto existingSize = (vector != nullptr) ? size_t{vector->size()} : 0;
   const auto* data = (vector != nullptr) ? vector->Data() : nullptr;
   auto image = std::vector<uint8_t>(size, uint8_t{0});
-  if (index < existingSize) {
+  if (!payload.inserting && index < existingSize) {
     std::memcpy(image.data(), data + (index * size), size);
   }
-  if (not writeStructElementPayload(schema, structDef, image, path.subspan(1),
-                                    payloadFlexRoot(payload))) {
+  const auto value = payloadFlexRoot(payload.bytes);
+  if (!(payload.inserting
+            ? writeStructVectorPayload(schema, structDef, image, value)
+            : writeStructElementPayload(schema, structDef, image,
+                                        path.subspan(1), value))) {
     return 0;
   }
-  const auto newSize = std::max(existingSize, index + 1);
+  const auto newSize =
+      payload.inserting ? existingSize + 1 : std::max(existingSize, index + 1);
   fbb.StartVector(newSize, size, vectorAlignment(schema, fieldDef));
   // Pushed back to front: the elements after the one written, it, the zeroed
   // elements between the stored ones and it, and the elements before it.
-  if (existingSize > index + 1) {
-    fbb.PushBytes(data + ((index + 1) * size),
-                  (existingSize - index - 1) * size);
+  const auto suffix = payload.inserting ? index : index + 1;
+  if (existingSize > suffix) {
+    fbb.PushBytes(data + (suffix * size), (existingSize - suffix) * size);
   }
   fbb.PushBytes(image.data(), size);
   std::ranges::fill(image, uint8_t{0});
@@ -233,7 +237,7 @@ static void copyOperationScalar(FlatBufferBuilder& fbb,
 static uoffset_t applyRequestPut_GenerateObjectOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* /*tableDef*/, const reflection::Field* fieldDef,
-    const Table* sourceTable, std::span<const uint8_t> payload,
+    const Table* sourceTable, WritePayload payload,
     std::span<const uint32_t> path, bool useStringPooling) {
   const auto* subtableDef = schema->objects()->Get(fieldDef->type()->index());
   if (subtableDef->is_struct()) {
@@ -246,15 +250,17 @@ static uoffset_t applyRequestPut_GenerateObjectOffset(
 }
 
 static uoffset_t applyRequestPut_GenerateScalarVectorOffset(
-    FlatBufferBuilder& fbb, const VectorOfAny* vector,
-    std::span<const uint8_t> payload, std::span<const uint32_t> path,
-    reflection::BaseType elementBaseType, size_t alignment,
+    FlatBufferBuilder& fbb, const VectorOfAny* vector, WritePayload payload,
+    std::span<const uint32_t> path, reflection::BaseType elementBaseType,
+    size_t alignment,
     std::array<uint8_t, 8> defaultValue = std::array<uint8_t, 8>{}) {
   const auto index = size_t{path.front()};
   const auto elementSize = GetTypeSize(elementBaseType);
   auto existingVectorSize = (vector != nullptr) ? vector->size() : size_t{0};
   auto initialValues = std::min(existingVectorSize, index);
-  auto newVectorSize = std::max(existingVectorSize, index + 1U);
+  auto newVectorSize = payload.inserting
+                           ? existingVectorSize + 1
+                           : std::max(existingVectorSize, index + 1U);
   auto finalElements = newVectorSize - index - 1;
   auto zeroes = defaultValue;
   const auto* data = (vector != nullptr) ? vector->Data() : nullptr;
@@ -273,7 +279,7 @@ static uoffset_t applyRequestPut_GenerateScalarVectorOffset(
   }
 
   // Add the new element itself.
-  auto root = payloadFlexRoot(payload);
+  auto root = payloadFlexRoot(payload.bytes);
   const auto bytes = scalarBytes(root, elementBaseType);
   fbb.PushBytes(bytes.data(), elementSize);
 
@@ -291,7 +297,7 @@ static uoffset_t applyRequestPut_GenerateScalarVectorOffset(
 static uoffset_t applyRequestPut_GenerateStringVectorOffset(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Field* fieldDef, const Table* sourceTable,
-    std::span<const uint32_t>& path, std::span<const uint8_t> payload,
+    std::span<const uint32_t>& path, WritePayload payload,
     bool useStringPooling) {
   // A vector the buffer does not store grows from empty, as a stored one
   // grows past its end.
@@ -299,21 +305,24 @@ static uoffset_t applyRequestPut_GenerateStringVectorOffset(
   const auto existingSize = (vector != nullptr) ? vector->size() : uoffset_t{0};
   auto index = path.front();
   auto elements = std::vector<Offset<const String*>>{};
-  elements.resize(std::max(existingSize, static_cast<uoffset_t>(index + 1)));
+  const bool insert = payload.inserting && path.size() == 1;
+  elements.resize(insert ? existingSize + 1
+                         : std::max(existingSize, index + 1U));
   for (uoffset_t i = 0; i < existingSize; i++) {
-    if (i == index) {
-      elements[i] = copyPayload(fbb, schema, fieldDef, payload, path, true,
-                                useStringPooling);
+    if (!insert && i == index) {
+      elements[i] = copyPayload(fbb, schema, fieldDef, payload.bytes, path,
+                                true, useStringPooling);
     } else {
-      elements[i] = createString(fbb, vector->Get(i), useStringPooling);
+      elements[i + (insert && i >= index)] =
+          createString(fbb, vector->Get(i), useStringPooling);
     }
   }
   for (uoffset_t i = existingSize; i < index; i++) {
     elements[i] = createString(fbb, "", useStringPooling);
   }
-  if (index >= existingSize) {
-    elements[index] = copyPayload(fbb, schema, fieldDef, payload, path, true,
-                                  useStringPooling);
+  if (insert || index >= existingSize) {
+    elements[index] = copyPayload(fbb, schema, fieldDef, payload.bytes, path,
+                                  true, useStringPooling);
   }
   return writeOffsetVector(fbb, schema, fieldDef, elements);
 }
@@ -321,7 +330,7 @@ static uoffset_t applyRequestPut_GenerateStringVectorOffset(
 static uoffset_t applyRequestPut_GenerateObjectVectorOffset(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Field* fieldDef, const Table* sourceTable,
-    std::span<const uint32_t> path, std::span<const uint8_t> payload,
+    std::span<const uint32_t> path, WritePayload payload,
     bool useStringPooling) {
   const auto* subtableDef = schema->objects()->Get(fieldDef->type()->index());
   if (subtableDef->is_struct()) {
@@ -332,21 +341,23 @@ static uoffset_t applyRequestPut_GenerateObjectVectorOffset(
   const auto existingSize = (vector != nullptr) ? vector->size() : uoffset_t{0};
   auto index = path.front();
   auto elements = std::vector<Offset<Table>>{};
-  elements.resize(std::max(existingSize, index + 1U));
+  const bool insert = payload.inserting && path.size() == 1;
+  elements.resize(insert ? existingSize + 1
+                         : std::max(existingSize, index + 1U));
   for (uoffset_t i = 0; i < existingSize; i++) {
-    if (i == index) {
+    if (!insert && i == index) {
       elements[i] =
           applyRequestPut(fbb, schema, subtableDef, vector->Get(index), payload,
                           updatePath(path), useStringPooling);
     } else {
-      elements[i] = copyTableDeep(fbb, schema, subtableDef, vector->Get(i),
-                                  useStringPooling);
+      elements[i + (insert && i >= index)] = copyTableDeep(
+          fbb, schema, subtableDef, vector->Get(i), useStringPooling);
     }
   }
   for (uoffset_t i = existingSize; i < index; i++) {
     elements[i] = createEmptyTable(fbb);
   }
-  if (index >= existingSize) {
+  if (insert || index >= existingSize) {
     elements[index] =
         applyRequestPut(fbb, schema, subtableDef, nullptr, payload,
                         updatePath(path), useStringPooling);
@@ -385,7 +396,7 @@ uint8_t firstTableMember(const reflection::Schema* schema,
 static uoffset_t applyRequestPut_GenerateUTypeVectorOffset(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Field* fieldDef, const Table* sourceTable,
-    std::span<const uint32_t> path, std::span<const uint8_t> payload,
+    std::span<const uint32_t> path, WritePayload payload,
     bool useStringPooling) {
   const auto* vector = getFieldVA(sourceTable, fieldDef);
 
@@ -396,15 +407,16 @@ static uoffset_t applyRequestPut_GenerateUTypeVectorOffset(
   auto padding = std::array<uint8_t, 8>{};
   padding.fill(firstTableMember(schema, fieldDef));
   return applyRequestPut_GenerateScalarVectorOffset(
-      fbb, vector, flexbufferValue, path, reflection::UType,
-      GetTypeSize(reflection::UType), padding);
+      fbb, vector,
+      {flexbufferValue, payload.insertsHere(reflection::Union, path)}, path,
+      reflection::UType, vectorAlignment(schema, fieldDef), padding);
 }
 
 static uoffset_t applyRequestPut_GenerateUnionVectorOffset(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, std::span<const uint32_t> path,
-    std::span<const uint8_t> payload, bool useStringPooling) {
+    WritePayload payload, bool useStringPooling) {
   const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
   const auto* vector = getFieldVT(sourceTable, fieldDef);
   const auto* unionTypeVector =
@@ -430,13 +442,15 @@ static uoffset_t applyRequestPut_GenerateUnionVectorOffset(
     return 0;
   }
   auto elements = std::vector<Offset<Table>>{};
-  elements.resize(std::max(existingSize, index + 1U));
+  const bool insert = payload.inserting && path.size() == 1;
+  elements.resize(insert ? existingSize + 1
+                         : std::max(existingSize, index + 1U));
   const auto writeRequested = [&](const Table* stored) -> uoffset_t {
     return applyRequestPut(fbb, schema, requestedDef, stored, payload,
                            updatePath(path), useStringPooling);
   };
   for (uoffset_t i = 0; i < existingSize; i++) {
-    if (i == index) {
+    if (!insert && i == index) {
       // As for a single union: the stored element is a source for the fields
       // the request does not name only while it is the member being written.
       elements[i] = writeRequested(unionTypeVector->Get(i) == requestedMember
@@ -444,14 +458,14 @@ static uoffset_t applyRequestPut_GenerateUnionVectorOffset(
                                        : nullptr);
       continue;
     }
-    elements[i] =
+    elements[i + (insert && i >= index)] =
         copyUnionMember(fbb, schema, unionTypeFieldDef, unionTypeVector->Get(i),
                         vector->Get(i), useStringPooling);
   }
   for (uoffset_t i = existingSize; i < index; i++) {
     elements[i] = createEmptyTable(fbb);
   }
-  if (index >= existingSize) {
+  if (insert || index >= existingSize) {
     elements[index] = writeRequested(nullptr);
   }
   return writeOffsetVector(fbb, schema, fieldDef, elements);
@@ -460,13 +474,13 @@ static uoffset_t applyRequestPut_GenerateUnionVectorOffset(
 using ApplyPutRequestFunc = uoffset_t (*)(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* /*object*/, const reflection::Field* fieldDef,
-    const Table* sourceTable, std::span<const uint8_t> payload,
+    const Table* sourceTable, WritePayload payload,
     std::span<const uint32_t> path, bool useStringPooling);
 
 static uoffset_t applyRequestPut_GenerateVectorOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
-    const Table* sourceTable, std::span<const uint8_t> payload,
+    const Table* sourceTable, WritePayload payload,
     std::span<const uint32_t> path, bool useStringPooling) {
   path = updatePath(path);
   const auto elementBaseType = fieldDef->type()->element();
@@ -495,7 +509,7 @@ static uoffset_t applyRequestPut_GenerateVectorOffset(
 static uoffset_t applyRequestPut_GenerateUnionOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
-    const Table* sourceTable, std::span<const uint8_t> payload,
+    const Table* sourceTable, WritePayload payload,
     std::span<const uint32_t> path, bool useStringPooling) {
   if (path.size() < 2) {
     // A hand-built path stopping at the union names no member to write.
@@ -539,7 +553,7 @@ uoffset_t copyStoredField(FlatBufferBuilder& fbb,
 static uoffset_t applyRequestPut_GenerateFieldOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
-    const Table* sourceTable, std::span<const uint8_t> payload,
+    const Table* sourceTable, WritePayload payload,
     std::span<const uint32_t> path, bool useStringPooling) {
   const auto baseType = fieldDef->type()->base_type();
 
@@ -555,7 +569,7 @@ static uoffset_t applyRequestPut_GenerateFieldOffset(
       path.size() == (baseType == reflection::Union ? 2 : 1)
       and path.front() == fieldDef->offset();
   if (terminalField) {
-    return copyPayload(fbb, schema, fieldDef, payload, path, false,
+    return copyPayload(fbb, schema, fieldDef, payload.bytes, path, false,
                        useStringPooling);
   }
 
@@ -633,7 +647,7 @@ static bool putFieldTakesOffset(const reflection::Schema* schema,
 std::vector<uoffset_t> applyRequestPut_GenerateOffsets(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const Table* sourceTable,
-    std::span<const uint8_t> payload, std::span<const uint32_t> path,
+    WritePayload payload, std::span<const uint32_t> path,
     bool useStringPooling) {
   auto offsets = std::vector<uoffset_t>{};
   for (const auto* fieldDef : *tableDef->fields()) {
@@ -799,13 +813,12 @@ static uoffset_t applyRequestPut_BuildTable(
 uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
                           const reflection::Schema* schema,
                           const reflection::Object* tableDef,
-                          const Table* sourceTable,
-                          std::span<const uint8_t> payload,
+                          const Table* sourceTable, WritePayload payload,
                           const std::span<const uint32_t> path,
                           bool useStringPooling) {
   if (path.empty()) {
-    return copyTableDeep(fbb, schema, tableDef, &payloadTableRoot(payload),
-                         useStringPooling);
+    return copyTableDeep(fbb, schema, tableDef,
+                         &payloadTableRoot(payload.bytes), useStringPooling);
   }
   // Before we can construct the table, we have to first generate any
   // subobjects, and collect their offsets.
@@ -813,8 +826,8 @@ uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
       fbb, schema, tableDef, sourceTable, payload, path, useStringPooling);
 
   // Now we can build the actual table from either offsets or scalar data.
-  return applyRequestPut_BuildTable(fbb, schema, tableDef, sourceTable, payload,
-                                    path, offsets);
+  return applyRequestPut_BuildTable(fbb, schema, tableDef, sourceTable,
+                                    payload.bytes, path, offsets);
 }
 
 }  // namespace fbrequest::detail

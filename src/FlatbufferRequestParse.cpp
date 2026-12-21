@@ -13,13 +13,11 @@
 
 using fbrequest::wire::CreateDelete;
 using fbrequest::wire::CreatePatch;
-using fbrequest::wire::CreatePut;
 using fbrequest::wire::CreateRequest;
 using fbrequest::wire::Delete;
 using fbrequest::wire::FinishRequestBuffer;
 using fbrequest::wire::Operation;
 using fbrequest::wire::Patch;
-using fbrequest::wire::Put;
 using flatbuffers::FlatBufferBuilder;
 using flatbuffers::Offset;
 using flatbuffers::Parser;
@@ -245,10 +243,9 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
   return fbb.CreateVector(offsets);
 }
 
-std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
+std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseVector(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, const reflection::Object* typeObject,
-    Offset<Vector<uint32_t>>& offsets) {
+    const reflection::Schema* schema, const reflection::Object* typeObject) {
   // Parsing a vector.
   auto parser = Parser{};
   parser.opts.require_json_eof = false;
@@ -273,13 +270,12 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
   if (!parsed) return std::nullopt;
   flexBuilder.EndVector(start, false, false);
   flexBuilder.Finish();
-  return CreatePut(fbb, offsets, fbb.CreateVector(flexBuilder.GetBuffer()));
+  return fbb.CreateVector(flexBuilder.GetBuffer());
 }
 
-std::optional<Offset<Put>> parseFlatbufferPut_ParseTable(
+std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseTable(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, const reflection::Object* typeObject,
-    Offset<Vector<uint32_t>>& offsets) {
+    const reflection::Schema* schema, const reflection::Object* typeObject) {
   auto parser = Parser{};
   // Allow trailing content so a caller (e.g. a patch's update list) can keep
   // parsing after the payload.
@@ -293,15 +289,14 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseTable(
   // Advance past the parsed payload so a caller (e.g. a patch's update list)
   // can continue parsing after it.
   requestString->remove_prefix(parser.BytesConsumed());
-  return CreatePut(fbb, offsets,
-                   fbb.CreateVector(parser.builder_.GetBufferPointer(),
-                                    parser.builder_.GetSize()));
+  return fbb.CreateVector(parser.builder_.GetBufferPointer(),
+                          parser.builder_.GetSize());
 }
 
-std::optional<Offset<Put>> parseFlatbufferPut_ParsePrimitive(
+std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParsePrimitive(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, Offset<Vector<uint32_t>>& offsets,
-    const reflection::Type* type, bool elementInVector) {
+    const reflection::Schema* schema, const reflection::Type* type,
+    bool elementInVector, bool inserting) {
   auto flexBuilder = flexbuffers::Builder{};
   // Advances past the payload so a caller (e.g. a patch's update list) can
   // continue parsing after it.
@@ -315,22 +310,24 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParsePrimitive(
   // a scalar, and its NAME is not accepted: apply reads a string as a
   // number, which answers 0 for every name.
   if (not payloadFits(schema, type, elementInVector,
-                      flexbuffers::GetRoot(payload))) {
+                      flexbuffers::GetRoot(payload), inserting)) {
     return std::nullopt;
   }
-  return CreatePut(fbb, offsets, fbb.CreateVector(payload));
+  return fbb.CreateVector(payload);
 }
 
-std::optional<Offset<Put>> parseFlatbufferPut(
-    FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, const reflection::Object* startObject,
-    ParseContext& context) {
+std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
+                                       std::string_view* requestString,
+                                       const reflection::Schema* schema,
+                                       const reflection::Object* startObject,
+                                       ParseContext& context,
+                                       Operation operation) {
   const reflection::Type* type = nullptr;
   const reflection::Object* typeObject = nullptr;
   bool elementInVector = false;
-  auto offsets = parseFlatbufferOffsetPath(
-      fbb, schema, requestString, &type, &typeObject, &elementInVector,
-      startObject, Operation::Put, &context);
+  auto offsets = parseFlatbufferOffsetPath(fbb, schema, requestString, &type,
+                                           &typeObject, &elementInVector,
+                                           startObject, operation, &context);
   if (not offsets || requestString->empty()
       || requestString->find_first_of(" \t\r\n") != 0) {
     return std::nullopt;
@@ -350,24 +347,28 @@ std::optional<Offset<Put>> parseFlatbufferPut(
   // is carried as a flexbuffer map: it has no vtable to build, the apply
   // writes its members into a fixed-size image by name, and the table parser
   // would need it as a root type, which a struct cannot be.
-  if (typeObject != nullptr and not typeObject->is_struct()) {
-    // NOLINTNEXTLINE(bugprone-branch-clone)
-    if (type->base_type() == reflection::Vector and not elementInVector) {
-      return parseFlatbufferPut_ParseVector(fbb, requestString, schema,
-                                            typeObject, *offsets);
-    }
-    return parseFlatbufferPut_ParseTable(fbb, requestString, schema, typeObject,
-                                         *offsets);
+  std::optional<Offset<Vector<uint8_t>>> payload;
+  if (typeObject && !typeObject->is_struct()) {
+    if (type->base_type() == reflection::Vector && !elementInVector)
+      payload = parseFlatbufferPut_ParseVector(fbb, requestString, schema,
+                                               typeObject);
+    else
+      payload =
+          parseFlatbufferPut_ParseTable(fbb, requestString, schema, typeObject);
+  } else {
+    payload = parseFlatbufferPut_ParsePrimitive(fbb, requestString, schema,
+                                                type, elementInVector,
+                                                operation == Operation::Insert);
   }
-  // An element's payload is one of the element type; anything else is a
-  // payload of the field's own type, including a whole vector or array.
-  return parseFlatbufferPut_ParsePrimitive(fbb, requestString, schema, *offsets,
-                                           type, elementInVector);
+  if (!payload) return std::nullopt;
+  if (operation == Operation::Insert)
+    return fbrequest::wire::CreateInsert(fbb, *offsets, *payload).Union();
+  return fbrequest::wire::CreatePut(fbb, *offsets, *payload).Union();
 }
 
-// Parses `<path> { <op> ; <op> ; ... }`, where each <op> is a put/patch/delete
-// whose path is relative to the object <path> points at. An empty path ("{"
-// immediately) patches the base object directly.
+// Parses `<path> { <op> ; <op> ; ... }`, where each <op> is a
+// put/insert/patch/delete whose path is relative to the object <path> points
+// at. An empty path ("{" immediately) patches the base object directly.
 std::optional<Offset<Patch>> parseFlatbufferPatch(
     FlatBufferBuilder& fbb, std::string_view* requestString,
     const reflection::Schema* schema, ParseContext& context,
@@ -407,7 +408,7 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
       scope.swap(context.error.path);
       context.error.operations.push_back(types.size());
       context.at(*requestString, fbrequest::ErrorCode::UnknownOperation,
-                 "expected put, patch or delete");
+                 "expected put, insert, patch or delete");
       auto operation = parseFlatbufferOperationEnum(requestString);
       if (not operation) {
         return std::nullopt;
@@ -467,14 +468,10 @@ std::optional<Offset<void>> parseFlatbufferOperation(
   context.at(path, fbrequest::ErrorCode::InvalidPath,
              "path is missing or unsupported by the schema");
   switch (operation) {
-    case Operation::Put: {
-      auto result =
-          parseFlatbufferPut(fbb, requestString, schema, startObject, context);
-      if (not result) {
-        return std::nullopt;
-      }
-      return result->Union();
-    }
+    case Operation::Put:
+    case Operation::Insert:
+      return parseWrite(fbb, requestString, schema, startObject, context,
+                        operation);
     case Operation::Patch: {
       auto result = parseFlatbufferPatch(fbb, requestString, schema, context,
                                          startObject);
@@ -507,9 +504,11 @@ std::optional<Operation> parseFlatbufferOperationEnum(
     requestString->remove_prefix(end);
     return Operation::Patch;
   }
-  if ((*requestString)[end] == '{' || (keyword != "put" && keyword != "delete"))
+  if ((*requestString)[end] == '{'
+      || (keyword != "put" && keyword != "insert" && keyword != "delete"))
     return std::nullopt;
   requestString->remove_prefix(end);
+  if (keyword == "insert") return Operation::Insert;
   return keyword == "put" ? Operation::Put : Operation::Delete;
 }
 
@@ -520,13 +519,14 @@ std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
   auto operation = parseFlatbufferOperationEnum(&text);
   if (!operation) return std::nullopt;
   const auto path = detail::takeWord(text);
-  if (*operation == Operation::Put && text.starts_with("{"))
-    return std::nullopt;
+  const bool writes =
+      *operation == Operation::Put || *operation == Operation::Insert;
+  if (writes && text.starts_with("{")) return std::nullopt;
   skipWhitespace(text);
   text = text.substr(0, text.find_last_not_of(detail::requestWhitespace) + 1);
   if (*operation == Operation::Patch) {
     if (!text.starts_with("{") || !text.ends_with("}")) return std::nullopt;
-  } else if (path.empty() || (*operation == Operation::Put) == text.empty())
+  } else if (path.empty() || writes == text.empty())
     return std::nullopt;
   // A path consists of identifiers with optional decimal subscripts.
   auto rest = path;
@@ -566,8 +566,8 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   ParseContext context{terminated.data(), limits};
   auto operation = parseFlatbufferOperationEnum(&requestString);
   if (not operation) {
-    return std::unexpected(
-        Error{ErrorCode::UnknownOperation, "expected put, patch or delete", 0});
+    return std::unexpected(Error{ErrorCode::UnknownOperation,
+                                 "expected put, insert, patch or delete", 0});
   }
 
   auto fbb = FlatBufferBuilder{};

@@ -71,13 +71,16 @@ struct detail::ValueEncoder {
 namespace {
 using Update = fbrequest::wire::OperationUnion;
 std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
-                                        size_t skip = 0) {
+                                        size_t skip = 0,
+                                        bool inserting = false) {
   const auto& schema = path.schema();
   if (skip >= path.offsets().size())
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
-  const auto target = detail::validatePath(
-      &schema, schema.root_table(), value ? Operation::Put : Operation::Delete,
-      path.offsets());
+  const auto target = detail::validatePath(&schema, schema.root_table(),
+                                           inserting ? Operation::Insert
+                                           : value   ? Operation::Put
+                                                     : Operation::Delete,
+                                           path.offsets());
   if (!target) return std::unexpected(target.error());
   const auto offsets = path.offsets().subspan(skip);
   Update update;
@@ -87,7 +90,13 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
     if (!detail::ValueEncoder::encode(*value, path, *target, p.payload))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
-    update.Set(std::move(p));
+    if (inserting) {
+      wire::InsertT insert;
+      insert.offsets = std::move(p.offsets);
+      insert.payload = std::move(p.payload);
+      update.Set(std::move(insert));
+    } else
+      update.Set(std::move(p));
   } else {
     fbrequest::wire::DeleteT d;
     d.offsets.assign(offsets.begin(), offsets.end());
@@ -97,11 +106,12 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
 }
 std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
                                         std::string_view name,
-                                        const Value* value, size_t skip = 0) {
+                                        const Value* value, size_t skip = 0,
+                                        bool inserting = false) {
   auto path = resolvePath(schema, name);
   if (!path)
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
-  return makeUpdate(*path, value, skip);
+  return makeUpdate(*path, value, skip, inserting);
 }
 std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
                                             Operation type,
@@ -164,6 +174,14 @@ std::optional<Error> checkChildren(const wire::PatchT& patch) {
   return std::nullopt;
 }
 }  // namespace
+std::expected<Request, Error> insert(const reflection::Schema& schema,
+                                     std::string_view path,
+                                     const Value& value) {
+  return single(makeUpdate(schema, path, &value, 0, true), path);
+}
+std::expected<Request, Error> insert(const Path& path, const Value& value) {
+  return single(makeUpdate(path, &value, 0, true), path.text());
+}
 std::expected<Request, Error> put(const reflection::Schema& schema,
                                   std::string_view path, const Value& value) {
   return single(makeUpdate(schema, path, &value), path);
@@ -197,12 +215,13 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
   }
   prefix_.assign(path->offsets().begin(), path->offsets().end());
 }
-PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value) {
+PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value,
+                                bool inserting) {
   if (error_) return *this;
   auto full = scope_;
   if (!full.empty()) full += '.';
   full.append(path);
-  auto op = makeUpdate(*schema_, full, value, prefix_.size());
+  auto op = makeUpdate(*schema_, full, value, prefix_.size(), inserting);
   if (!op) {
     op.error().path = path;
     return fail(std::move(op.error()));
@@ -212,6 +231,9 @@ PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value) {
 }
 PatchBuilder& PatchBuilder::put(std::string_view path, const Value& value) {
   return add(path, &value);
+}
+PatchBuilder& PatchBuilder::insert(std::string_view path, const Value& value) {
+  return add(path, &value, true);
 }
 PatchBuilder& PatchBuilder::remove(std::string_view path) {
   return add(path, nullptr);
@@ -223,9 +245,10 @@ PatchBuilder& PatchBuilder::fail(Error error) {
 }
 
 PatchBuilder& PatchBuilder::appendRoot(Update update) {
-  auto& path = update.AsPatch() ? update.AsPatch()->offsets
-               : update.AsPut() ? update.AsPut()->offsets
-                                : update.AsDelete()->offsets;
+  auto& path = update.AsPatch()    ? update.AsPatch()->offsets
+               : update.AsInsert() ? update.AsInsert()->offsets
+               : update.AsPut()    ? update.AsPut()->offsets
+                                   : update.AsDelete()->offsets;
   if (path.size() < prefix_.size()
       || !std::equal(prefix_.begin(), prefix_.end(), path.begin())) {
     return fail({ErrorCode::InvalidPath,

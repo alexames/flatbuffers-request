@@ -73,6 +73,12 @@ class Value {
       data_;
 };
 
+// Insert one element before the named index. The current length appends.
+[[nodiscard]] std::expected<Request, Error> insert(
+    const reflection::Schema& schema, std::string_view path,
+    const Value& value);
+[[nodiscard]] std::expected<Request, Error> insert(const Path& path,
+                                                   const Value& value);
 [[nodiscard]] std::expected<Request, Error> put(
     const reflection::Schema& schema, std::string_view path,
     const Value& value);
@@ -91,6 +97,7 @@ class PatchBuilder {
   explicit PatchBuilder(const reflection::Schema& schema,
                         std::string_view scope = {});
   PatchBuilder& put(std::string_view path, const Value& value);
+  PatchBuilder& insert(std::string_view path, const Value& value);
   PatchBuilder& remove(std::string_view path);
   // Copy an existing root-relative operation under this scope. Its path must
   // begin with the scope. Match raw requests to the same schema before use.
@@ -100,7 +107,8 @@ class PatchBuilder {
   [[nodiscard]] std::expected<Request, Error> finish() const;
 
  private:
-  PatchBuilder& add(std::string_view path, const Value* value);
+  PatchBuilder& add(std::string_view path, const Value* value,
+                    bool inserting = false);
   PatchBuilder& appendRoot(wire::OperationUnion update);
   PatchBuilder& fail(Error error);
   const reflection::Schema* schema_;

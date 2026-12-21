@@ -24,6 +24,7 @@ std::optional<RequestView> RequestView::fromBytes(
   const RequestView view(bytes);
   if (!view.serialized().operation()) return std::nullopt;
   switch (view.operation()) {
+    case Operation::Insert:
     case Operation::Put:
     case Operation::Patch:
     case Operation::Delete:

@@ -1,9 +1,8 @@
-# Proposed indexed vector insertion
+# Indexed vector insertion
 
-This is a design for [#171](https://github.com/alexames/flatbuffers-request/issues/171).
-Implementation and the compatibility matrix are tracked in
-[#196](https://github.com/alexames/flatbuffers-request/issues/196). Review the semantics and the
-reader compatibility tests before changing the wire schema.
+Version 0.7 introduces `insert` for one element at a time. The
+[design review](https://github.com/alexames/flatbuffers-request/pull/188)
+covers ordering and reader compatibility.
 
 ## One element per operation
 
@@ -37,9 +36,10 @@ alignment, field presence and the requested string pooling policy.
 
 ## Construction and execution
 
-Provide `insert(schema, path, value)`, `insert(resolvedPath, value)` and
-`PatchBuilder::insert` for the same typed element kinds as `put`. Use
-the same path rules as other builder writes. Parsing, typed construction
+Use `insert(schema, path, value)`, `insert(resolvedPath, value)` and
+`PatchBuilder::insert` for scalar, string and table elements. Use text
+for complete structs. The same path rules apply as for other builder
+writes. Parsing, typed construction
 and description must agree on the element, selector and index. Reject a
 partial typed or textual element identically. Formatting must reparse to
 the same effect.
@@ -62,10 +62,10 @@ has no synthetic child index. Never publish a partial result.
 
 ## Wire decision and rollout
 
-Append `Insert` as union tag 4 after `Put` (1), `Patch` (2) and
-`Delete` (3). Give it its own table with `offsets:[uint32]` and
-`payload:[ubyte]`, both required. Keep the existing root, old fields,
-and `FBRQ` envelope. Executing an insert as an overwrite would silently
+`Insert` uses union tag 4 after `Put` (1), `Patch` (2) and
+`Delete` (3). Its table has `offsets:[uint32]` and
+`payload:[ubyte]`, both required. The root, older fields and `FBRQ`
+envelope retain their layout. Executing an insert as an overwrite would silently
 lose an element. Never encode insertion as a flag on Put.
 
 The schema ID identifies the document schema. It does not negotiate
@@ -76,15 +76,21 @@ A generated verifier or envelope loader can accept an unfamiliar nested
 tag. Checked application must still refuse the entire patch before any
 write. Do not rely on generated verification alone for compatibility.
 
-Before enabling writers, run this matrix in both directions using a
-frozen pre-insertion reader and the new reader.
+### Compatibility checks
 
-- Replay the existing `WireCompatibility` fixture as raw bytes and as a
-  bound envelope. Preserve old indexed overwrite and delete behavior.
-- Freeze new fixtures for a standalone insertion, nested insertion after
-  a valid write and a union insertion. Verify old-reader rejection with
-  untouched input, destination and output file. Test identity mismatch.
-- Compare typed, text, described and replayed results with a sequential
-  vector model at every boundary above. Verify generated readers, key
-  lookup, alignment and pooling. Exercise limit equality and one past,
-  malformed offsets, missing payloads, failed children and rollback.
+`test/InsertCompatibility.cpp` runs against either the current library or
+the pre-insertion reader at `54119d5`. To reproduce the latter, add the
+test source to that checkout's test target and copy the three
+`test/golden/insert*.fbrq` files into its golden directory.
+
+| Fixture | Pre-insertion reader | Current reader |
+| --- | --- | --- |
+| Legacy put, overwrite and delete | Applies | Applies |
+| Standalone and union insertion | Rejects root tag | Applies |
+| Insertion nested after a valid write | Loads, then refuses the patch atomically | Applies in order |
+| Different envelope identity | `SchemaMismatch` | `SchemaMismatch` |
+
+Check raw request bytes and bound replay. For CLI compatibility, run the
+older `fbrequest` with `--replay matcher/1` and `-i` against a copy of
+`test/golden/input.bin` for each new fixture. Expect exit 1 and identical
+input bytes. The stored envelopes are independent of the current writer.

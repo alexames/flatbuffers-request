@@ -903,7 +903,7 @@ bool writeStructVectorPayload(const reflection::Schema* schema,
 }
 
 bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
-                 bool element, flexbuffers::Reference value) {
+                 bool element, flexbuffers::Reference value, bool inserting) {
   const auto baseType = element ? type->element() : type->base_type();
   switch (baseType) {
     case reflection::String:
@@ -914,6 +914,7 @@ bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
         return false;
       }
       auto image = std::vector<uint8_t>(objectDef->bytesize());
+      if (inserting) return writeWholeStruct(schema, objectDef, image, value);
       return element ? writeStructElementPayload(schema, objectDef, image, {},
                                                  value)
                      : writeStructPayload(schema, objectDef, image, {}, value);

@@ -12,8 +12,10 @@ namespace {
 using namespace detail;
 
 void appendText(const RequestDescription& description, std::string& out) {
-  if (description.operation == Operation::Put) {
-    out += "put " + description.path + " " + description.value;
+  if (description.operation == Operation::Put
+      || description.operation == Operation::Insert) {
+    out += (description.operation == Operation::Insert ? "insert " : "put ")
+           + description.path + " " + description.value;
   } else if (description.operation == Operation::Delete) {
     out += "delete " + description.path;
   } else {
@@ -244,9 +246,10 @@ bool tableText(const reflection::Schema& schema, const reflection::Object& def,
   return true;
 }
 
-bool putText(const Path& path, const Put& put, std::string& out) {
+bool writeText(const Path& path, Operation type, const void* op,
+               std::string& out) {
   std::vector<PayloadWord> storage;
-  const auto bytes = alignPayload(operationPayload(&put), storage);
+  const auto bytes = alignPayload(wireWrite(type, op).bytes(), storage);
   const auto* def = path.object();
   const bool table = def && !def->is_struct();
   if (table && path.type() != reflection::Vector)
@@ -256,7 +259,7 @@ bool putText(const Path& path, const Put& put, std::string& out) {
   const auto value = payloadFlexRoot(bytes);
   if (!table) {
     if (!payloadFits(&path.schema(), path.field().type(), path.isElement(),
-                     value))
+                     value, type == Operation::Insert))
       return false;
     flexText(value, out);
     return true;
@@ -279,10 +282,11 @@ std::expected<RequestDescription, Error> describeOperation(
     const reflection::Schema& schema, const reflection::Object* scope,
     std::string prefix, Operation type, const void* op) {
   RequestDescription result{type, {}, {}, {}};
-  const auto* offsets =
-      type == Operation::Put      ? static_cast<const Put*>(op)->offsets()
-      : type == Operation::Delete ? static_cast<const Delete*>(op)->offsets()
-                                  : static_cast<const Patch*>(op)->offsets();
+  const auto* offsets = (type == Operation::Put || type == Operation::Insert)
+                            ? wireWrite(type, op).offsets
+                        : type == Operation::Delete
+                            ? static_cast<const Delete*>(op)->offsets()
+                            : static_cast<const Patch*>(op)->offsets();
   auto target = validatePath(&schema, scope, type, operationPath(offsets),
                              nullptr, &result.path);
   if (!target) return std::unexpected(target.error());
@@ -290,12 +294,12 @@ std::expected<RequestDescription, Error> describeOperation(
     if (!prefix.empty()) prefix += '.';
     prefix += result.path;
   }
-  if (type == Operation::Put) {
+  if (type == Operation::Put || type == Operation::Insert) {
     auto path = resolvePath(schema, prefix);
     if (!path || result.path.empty())
       return std::unexpected(
           Error{ErrorCode::InvalidPath, "put needs a named target"});
-    if (!putText(*path, *static_cast<const Put*>(op), result.value)) {
+    if (!writeText(*path, type, op, result.value)) {
       Error error{
           ErrorCode::InvalidValue,
           "invalid payload or value cannot be represented without loss"};

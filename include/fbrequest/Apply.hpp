@@ -11,16 +11,17 @@ enum class ApplyOutcome : uint8_t {
   // Every operation made the edit it names. The new root is built into the
   // builder. A put that writes the value a field already holds is applied.
   Applied,
-  // A delete names something the buffer does not store: a field, an element
+  // The parent of an insertion is missing, or a delete names something
+  // the buffer does not store: a field, an element
   // past the end of a vector, an element of a vector the buffer does not
   // store, anything inside a table or union it does not store, or a member of
   // a union other than the one it holds. Nothing is built. For a lone delete
   // the source already lacks what it names, so a caller treating delete as
   // idempotent keeps the source as the result. For a patch it means at least
-  // one of its deletes is NotStored and none of its operations is Refused;
+  // one of its operations is NotStored and none of its operations is Refused;
   // the patch's other edits were not made either.
   NotStored,
-  // An operation cannot make the edit it names, whatever the buffer stores,
+  // A request cannot be applied (including insertion past the current end),
   // so nothing is built: a path the schema does not resolve, a union member
   // that holds no table, a delete inside a struct, a put whose payload is not
   // of its field's kind or writes nothing (a struct map naming no member or

@@ -212,20 +212,25 @@ static ApplyOutcome applyOperationList(
         }
         break;
       }
+      case Operation::Insert:
       case Operation::Put: {
-        const auto* put = static_cast<const Put*>(operation);
+        const auto kind = updateTypes->Get(i);
+        const auto write = wireWrite(kind, operation);
         auto storage = std::vector<PayloadWord>{};
-        const auto payload = alignPayload(operationPayload(put), storage);
-        const auto path = concatPath(prefix, put->offsets());
-        if (classifyPut(schema, rootDef, source, payload, path,
-                        budget.after(result.size()))
-            != ApplyOutcome::Applied) {
-          record(ApplyOutcome::Refused);
-          return ApplyOutcome::Refused;
+        const WritePayload payload{alignPayload(write.bytes(), storage),
+                                   kind == Operation::Insert};
+        const auto path = concatPath(prefix, write.offsets);
+        auto status = classifyPut(schema, rootDef, source, payload, path,
+                                  budget.after(result.size()));
+        record(status);
+        if (status == ApplyOutcome::Refused) return status;
+        if (status == ApplyOutcome::NotStored) {
+          outcome = status;
+          break;
         }
         if (reuse) {
           const auto [address, type] = slots[i];
-          const auto bytes = scalarBytes(payloadFlexRoot(payload), type);
+          const auto bytes = scalarBytes(payloadFlexRoot(payload.bytes), type);
           // The addresses belong to this detached buffer, never the input.
           const auto offset = address - result.data();
           std::memcpy(result.data() + offset, bytes.data(), GetTypeSize(type));
@@ -312,7 +317,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
     write.field = field;
     write.path = path;
     write.payload = alignPayload(operationPayload(put), write.storage);
-    if (classifyPut(schema, root, source, write.payload, path, budget)
+    if (classifyPut(schema, root, source, {write.payload}, path, budget)
         != ApplyOutcome::Applied) {
       if (failed) failed->assign(1, i);
       return fbrequest::ApplyResult{};
@@ -320,7 +325,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
   }
   const auto& first = writes.front();
   auto offsets = applyRequestPut_GenerateOffsets(
-      fbb, schema, root, source, first.payload, first.path, pooling);
+      fbb, schema, root, source, {first.payload}, first.path, pooling);
   const auto start = fbb.StartTable();
   size_t index = 0;
   for (const auto* field : *root->fields()) {

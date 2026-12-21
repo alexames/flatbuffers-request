@@ -130,7 +130,7 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
-TEST(WireCompatibility, PreInsertionReaderRejectsTagFourAtomically) {
+TEST(WireCompatibility, RejectsUnknownOperationAtomically) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { xs:[int]; } root_type Root;"));
   ASSERT_TRUE(parser.Parse("{xs:[10,20]}"));
@@ -141,7 +141,7 @@ TEST(WireCompatibility, PreInsertionReaderRejectsTagFourAtomically) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  const auto unknown = static_cast<Operation>(4);
+  const auto unknown = static_cast<Operation>(255);
   const std::vector<uint32_t> path{4, 0};
   for (bool nested : {false, true}) {
     flatbuffers::FlatBufferBuilder b;
