@@ -158,6 +158,20 @@ flatbuffers::Offset<wire::Patch> packPatch(flatbuffers::FlatBufferBuilder& b,
   return wire::CreatePatch(b, b.CreateVector(prefix), b.CreateVector(types),
                            b.CreateVector(operations));
 }
+// Match the verifier budget that finishing the child on its own would
+// enforce. Every operation occupies one table, even an empty patch.
+bool fitsEnvelope(const std::vector<Update>& updates, size_t depthLeft,
+                  size_t& tablesLeft) {
+  if (updates.empty()) return true;
+  if (!depthLeft || updates.size() > tablesLeft) return false;
+  tablesLeft -= updates.size();
+  for (const auto& op : updates)
+    if (const auto* patch = op.AsPatch();
+        patch && !fitsEnvelope(patch->updates, depthLeft - 1, tablesLeft))
+      return false;
+  return true;
+}
+
 // Old requests may contain a put replacing its enclosing patch. Such
 // bytes remain replayable, but have no relative path to spell in text.
 std::optional<Error> checkChildren(const wire::PatchT& patch) {
@@ -320,9 +334,18 @@ PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
     return fail(
         {ErrorCode::SchemaMismatch, "nested builder uses a different schema"});
   if (child.error_) return fail(*child.error_);
-  auto request = child.finish();
-  if (!request) return fail(std::move(request.error()));
-  return append(request->view());
+  const flatbuffers::Verifier::Options limits;
+  // Reserve the child's Request and its root Patch.
+  size_t tablesLeft = limits.max_tables - 2;
+  if (!fitsEnvelope(child.updates_, limits.max_depth - 2, tablesLeft))
+    return fail({ErrorCode::InvalidRequest, "invalid request"});
+  // Snapshot before modifying updates_, including when child is *this.
+  wire::PatchT snapshot;
+  snapshot.offsets = child.prefix_;
+  snapshot.updates = child.updates_;
+  Update update;
+  update.Set(std::move(snapshot));
+  return appendRoot(std::move(update));
 }
 
 std::expected<Request, Error> PatchBuilder::finish() const {
