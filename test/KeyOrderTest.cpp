@@ -1,7 +1,10 @@
+#include <random>
+
 #include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/IndexChanges.hpp"
 #include "test_schema_generated.h"
 
 namespace {
@@ -247,4 +250,31 @@ TEST(KeyOrderUnion, FollowsShiftsAtMultipleLevelsAndComparesOriginalTags) {
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().code, ErrorCode::Refused);
 }
+TEST(KeyOrderShifts, BulkMappingMatchesPerElementReplay) {
+  std::mt19937 random(207);
+  for (int trial = 0; trial < 500; ++trial) {
+    IndexChanges changes;
+    // Cross the 512-element block size and split blocks on some trials.
+    uint32_t length = trial % 5 == 0 ? 1200 + random() % 600 : random() % 40;
+    const int count = trial % 5 == 0 ? 1500 : static_cast<int>(random() % 60);
+    for (int i = 0; i < count; ++i) {
+      const bool insert = length == 0 || random() % 2;
+      const uint32_t index = random() % (length + (insert ? 1 : 0));
+      changes.shifts.push_back({index, insert});
+      length += insert ? 1 : -1;
+    }
+    SCOPED_TRACE(trial);
+    const auto mapped = changes.currentOriginals(length);
+    ASSERT_EQ(mapped.size(), length);
+    for (uint32_t i = 0; i < length; ++i) {
+      const auto expected = changes.original(i);
+      ASSERT_EQ(mapped[i], expected ? *expected : IndexChanges::kInserted)
+          << i;
+    }
+  }
+  IndexChanges inconsistent;
+  inconsistent.shifts.push_back({5, false});
+  EXPECT_TRUE(inconsistent.currentOriginals(0).empty());
+}
+
 }  // namespace

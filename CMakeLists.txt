@@ -111,6 +111,8 @@ cpp_library(
             Edit.cpp
             ElementIndex.hpp
             BuilderBudget.hpp
+            IndexChanges.cpp
+            IndexChanges.hpp
             ApplyInternal.hpp
             ApplyPut.cpp
             Plan.cpp
@@ -230,6 +232,8 @@ if(FBREQUEST_BUILD_TESTS)
       SOURCES
           # Share only the declaration for the growth-limit test.
           src/RequestApply.hpp
+          # And the index-shift map for its equivalence test.
+          src/IndexChanges.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp
