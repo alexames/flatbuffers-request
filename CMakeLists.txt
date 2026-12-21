@@ -144,6 +144,7 @@ if(FBREQUEST_BUILD_TESTS)
       SOURCES
           # Share only the declaration for the growth-limit test.
           src/RequestApply.hpp
+          test/TestSchema.hpp
           test/ApiTest.cpp
           test/FlatbufferRequestTest.cpp
           test/RequestProperties.cpp
@@ -164,11 +165,9 @@ if(FBREQUEST_BUILD_TESTS)
               TestSchemas
               flatbuffers::flatbuffers
               GTest::gmock_main
-      # test_schema.bfbs is emitted here; run the test from that directory so
-      # its relative LoadFile("test_schema.bfbs") resolves.
-      WORKING_DIRECTORY
-          "${FBREQUEST_BFBS_DIR}"
   )
+  target_compile_definitions(FlatbufferRequestTest PRIVATE
+      FBREQUEST_TEST_SCHEMA_PATH="${FBREQUEST_BFBS_DIR}/test_schema.bfbs")
 
   # CLI golden-file tests. Each I/O mode (file, stdin, in-place) applies a
   # fixed request to golden/input.bin and byte-compares against golden/expected.bin.
