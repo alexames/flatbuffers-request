@@ -649,7 +649,7 @@ std::expected<const reflection::Object*, Error> validatePath(
   return scope;
 }
 
-// Replay the failing branch only, without decoding payloads. Limit diagnostic
+// Replay the failing branch only. Limit diagnostic
 // work even if the request failed the path-length check itself.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error) {
@@ -690,10 +690,27 @@ void locateError(const reflection::Schema& schema, RequestView request,
   auto path = operationPath(offsets);
   error.path.clear();
   constexpr size_t maxSteps = 256;
-  (void)validatePath(&schema, scope, type,
-                     path.first(std::min(path.size(), maxSteps)), nullptr,
-                     &error.path);
-  if (path.size() > maxSteps) error.path += "...";
+  const auto target = validatePath(&schema, scope, type,
+                                   path.first(std::min(path.size(), maxSteps)),
+                                   nullptr, &error.path);
+  if (path.size() > maxSteps) {
+    error.path += "...";
+    return;
+  }
+  // An envelope verifies offsets, not the payload. Distinguish malformed
+  // FlexBuffers from refusals caused by the source or a fidelity constraint.
+  if (type == Operation::Put && error.code == ErrorCode::Refused && target
+      && (!*target || (*target)->is_struct())) {
+    const auto* put = static_cast<const Put*>(op);
+    if (!put->payload()) return;
+    std::vector<PayloadWord> storage;
+    const auto bytes = alignPayload(operationPayload(put), storage);
+    if (bytes.empty()
+        || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size())) {
+      error.code = ErrorCode::InvalidValue;
+      error.message = "malformed FlexBuffers put payload";
+    }
+  }
 }
 
 bool wellFormed(const reflection::Schema* schema,
