@@ -163,6 +163,81 @@ TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
   }
 }
 
+TEST(RequestProperties, TableScalarsFollowDirectPutRules) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  for (
+      auto text :
+      {"put object.f32 1e39", "put object {f32:1e39}", "put object {f64:1e309}",
+       "put object {color:Purple}", R"(put object {color:"5"})",
+       "put object {color_vector:[Red,Unknown]}",
+       "put object {marker_vector:[{on:true,color:Purple}]}",
+       "put object {object:{b:2}}", "put object {i8:128}",
+       R"(put object {i32:"21"})", "put object {ui32:-1}",
+       "put object {b_vector:[true,2]}", "put object {i32:1e2}",
+       "put object {i32:true}", "put object_vector [{i32:1},{f32:1e39}]",
+       "put number.FloatingPoint {value:1e39}",
+       R"(put object {number_type:"Integer",number:{value:"3"}})",
+       R"(put object {number_vector_type:["FloatingPoint"],number_vector:[{value:1e39}]})"}) {
+    SCOPED_TRACE(text);
+    auto result = parse(schema, text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  }
+  for (
+      auto text :
+      {"put object {i8:-128,ui64:18446744073709551615,b:1}",
+       "put object {color:Blue}", R"(put object {color:"Blue"})",
+       "put object {color_vector:[Red,Blue]}",
+       "put object {marker_vector:[{on:true,color:Blue}]}",
+       "put object_vector [{f32:3.4028235e38},{b:false}]",
+       "put object {f32:-inf,f64:nan}", "put number.FloatingPoint {value:inf}",
+       R"(put object {number_type:Integer,number:{value:3}})",
+       R"(put object {number_vector_type:["FloatingPoint"],number_vector:[{value:1.25}]})"}) {
+    SCOPED_TRACE(text);
+    ASSERT_TRUE(parse(schema, text));
+  }
+}
+
+TEST(RequestProperties, PreservesNegativeNaNsInsideTableJson) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder fbb;
+  matcher_test::FinishTestSchemaBuffer(fbb,
+                                       matcher_test::CreateTestSchema(fbb));
+  const std::span<const uint8_t> input(fbb.GetBufferPointer(), fbb.GetSize());
+  auto request = parse(schema, R"(patch {
+    put object {f32:-nan, f64:-nan, object:{f32:-nan,f64:-nan},
+                f64_vector:[nan,-nan],number_type:FloatingPoint,number:{value:-nan}};
+    put object_vector [{f32:-nan,f64:-nan}];
+    put number.FloatingPoint {value:-nan}
+  })");
+  ASSERT_TRUE(request);
+  auto description = describe(schema, request->view());
+  ASSERT_TRUE(description) << description.error().message;
+  auto replay = parse(schema, description->format());
+  ASSERT_TRUE(replay);
+  for (auto view : {request->view(), replay->view()}) {
+    auto result = edit(schema, input, view);
+    ASSERT_TRUE(result) << result.error().message;
+    const auto* root = matcher_test::GetTestSchema(result->data());
+    for (const auto* table : {root->object(), root->object()->object(),
+                              root->object_vector()->Get(0)}) {
+      EXPECT_TRUE(std::isnan(table->f32()) && std::signbit(table->f32()));
+      EXPECT_TRUE(std::isnan(table->f64()) && std::signbit(table->f64()));
+    }
+    for (const auto* table : {root, root->object()}) {
+      const auto* number = table->number_as_FloatingPoint();
+      ASSERT_NE(number, nullptr);
+      EXPECT_TRUE(std::isnan(number->value()) && std::signbit(number->value()));
+    }
+    EXPECT_FALSE(std::signbit(root->object()->f64_vector()->Get(0)));
+    EXPECT_TRUE(std::signbit(root->object()->f64_vector()->Get(1)));
+  }
+}
+
 TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

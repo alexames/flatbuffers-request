@@ -233,7 +233,7 @@ bool tableText(const reflection::Schema& schema, const reflection::Object& def,
   if (!fbrequest::detail::prepareTableParser(parser, schema, def)
       || !TableText{schema, json}.object(
           def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
-      || !parser.ParseJson(json.c_str()))
+      || !fbrequest::detail::parseTableJson(parser, schema, def, json))
     return false;
   auto rebuilt = parser.builder_.GetBufferSpan();
   if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {})

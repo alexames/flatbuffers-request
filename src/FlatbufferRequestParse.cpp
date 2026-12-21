@@ -262,7 +262,9 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
   auto flexBuilder = flexbuffers::Builder{};
   auto start = flexBuilder.StartVector();
   const auto parsed = takeItems(*requestString, ']', [&] {
-    if (!parser.ParseJson(requestString->data())) return false;
+    if (!fbrequest::detail::parseTableJson(parser, *schema, *typeObject,
+                                           *requestString))
+      return false;
     requestString->remove_prefix(parser.BytesConsumed());
     auto span = parser.builder_.GetBufferSpan();
     flexBuilder.Blob(span.data(), span.size());
@@ -284,7 +286,8 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseTable(
   parser.opts.require_json_eof = false;
   if ((typeObject == nullptr)
       or not fbrequest::detail::prepareTableParser(parser, *schema, *typeObject)
-      or not parser.ParseJson(requestString->data())) {
+      or not fbrequest::detail::parseTableJson(parser, *schema, *typeObject,
+                                               *requestString)) {
     return std::nullopt;
   }
   // Advance past the parsed payload so a caller (e.g. a patch's update list)
