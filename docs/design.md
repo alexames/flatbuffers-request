@@ -242,3 +242,10 @@ test/matchers/       schema-aware FlatBuffer/Flexbuffer equality matchers
 The build uses the [`targets`](https://github.com/alexames/targets) CMake helper
 library (`flatbuffer_cpp_library`, `cpp_library`, `cpp_test`), matching the
 Composer engine it was extracted from.
+
+## Copy ownership
+
+Use `copyBuffer` for a finished, owned copy. `tryCopyTable` builds an
+unfinished root in a separate caller-owned builder. Both verify the source
+and refuse layouts that would drop fields. The legacy `copyTable` accepts a
+trusted pointer, permits loss and finishes the builder itself.
