@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Borrowed results from `get`, `split`, `tokenize`, `RequestView::fromBytes`
+  and `readBound` now reject temporary owning containers. For example,
+  save `auto bytes = loadBytes();` before calling `get(path, bytes)`.
+  This also affects scalar reads. Keep a named `Path` when borrowing its
+  text or offsets.
+
 - `Builder.hpp` no longer imports the global `serialized` namespace.
   Callers that relied on this indirect import must include
   `fbrequest/Request.hpp` explicitly or switch to `fbrequest::wire`.
