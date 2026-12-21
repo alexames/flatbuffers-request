@@ -7,26 +7,30 @@
 #include "RequestApply.hpp"
 
 namespace fbrequest {
-ByteBuffer Value::encode() const {
-  flexbuffers::Builder b;
-  std::visit(
-      [&b](const auto& value) {
-        using T = std::decay_t<decltype(value)>;
-        if constexpr (std::same_as<T, bool>)
-          b.Bool(value);
-        else if constexpr (std::same_as<T, int64_t>)
-          b.Int(value);
-        else if constexpr (std::same_as<T, uint64_t>)
-          b.UInt(value);
-        else if constexpr (std::same_as<T, double>)
-          b.Double(value);
-        else
-          b.String(value);
-      },
-      data_);
-  b.Finish();
-  return b.GetBuffer();
-}
+struct detail::ValueEncoder {
+  static ByteBuffer encode(const Value& input) {
+    flexbuffers::Builder b;
+    std::visit(
+        [&b](const auto& value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr (std::same_as<T, bool>)
+            b.Bool(value);
+          else if constexpr (std::same_as<T, int64_t>)
+            b.Int(value);
+          else if constexpr (std::same_as<T, uint64_t>)
+            b.UInt(value);
+          else if constexpr (std::same_as<T, double>)
+            b.Double(value);
+          else
+            b.String(value);
+        },
+        input.data_);
+    b.Finish();
+    return b.GetBuffer();
+  }
+};
+
+ByteBuffer Value::encode() const { return detail::ValueEncoder::encode(*this); }
 
 namespace {
 using Update = fbrequest::wire::OperationUnion;
@@ -44,7 +48,7 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
-    p.payload = value->encode();
+    p.payload = detail::ValueEncoder::encode(*value);
     if (!payloadFits(&schema, path.field().type(), path.isElement(),
                      flexbuffers::GetRoot(p.payload)))
       return std::unexpected(

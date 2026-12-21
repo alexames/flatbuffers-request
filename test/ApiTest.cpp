@@ -34,6 +34,22 @@ TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
   EXPECT_FALSE(readBound(*envelope, "example/1"));
 }
 
+TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
+  const auto detail = std::string("unsupported field ");
+  Error error{ErrorCode::InvalidArgument, detail + "n", 5};
+  EXPECT_EQ(error.message, "unsupported field n");
+  EXPECT_EQ(error.position, 5U);
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { n:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto invalid = exists(schema, {}, "missing.n");
+  ASSERT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().path, "missing.n");
+  EXPECT_EQ(invalid.error().code, ErrorCode::InvalidPath);
+}
+
 TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; xs:[int]; }"));

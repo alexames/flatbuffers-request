@@ -40,6 +40,15 @@ int main() {
   fbrequest::finishBuffer(copy, schema, copied);
   if (!flatbuffers::BufferHasIdentifier(copy.GetBufferPointer(), "PLAY"))
     return 9;
+  if (!fbrequest::verifyBuffer(schema, input)) return 10;
+  flatbuffers::FlatBufferBuilder trusted;
+  auto applied = fbrequest::tryApplyRequest(
+      trusted, schema, *flatbuffers::GetAnyRoot(input.data()), *replay);
+  if (applied.outcome != fbrequest::ApplyOutcome::Applied) return 11;
+  fbrequest::finishBuffer(trusted, schema, applied.root);
+  if (!fbrequest::verifyBuffer(schema,
+                               {trusted.GetBufferPointer(), trusted.GetSize()}))
+    return 12;
   auto health = fbrequest::get(schema, *updated, "health");
   if (!health || !health->stored) return 6;
   return std::get<int64_t>(health->value) == 100 ? 0 : 7;

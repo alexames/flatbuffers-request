@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fbrequest {
@@ -22,9 +23,9 @@ enum class ErrorCode : uint8_t {
   InvalidArgument
 };
 struct Error {
-  Error(ErrorCode kind, const char* detail,
+  Error(ErrorCode kind, std::string detail,
         std::optional<std::size_t> offset = std::nullopt)
-      : code(kind), message(detail), position(offset) {}
+      : code(kind), message(std::move(detail)), position(offset) {}
   ErrorCode code;
   std::string message;
   std::optional<std::size_t> position{};

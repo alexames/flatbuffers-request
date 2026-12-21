@@ -43,4 +43,8 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 //     root offset, and for a buffer of FLATBUFFERS_MAX_BUFFER_SIZE or more.
 [[nodiscard]] bool verifyBuffer(const reflection::Schema* schema,
                                 std::span<const uint8_t> buffer);
+[[nodiscard]] inline bool verifyBuffer(const reflection::Schema& schema,
+                                       std::span<const uint8_t> buffer) {
+  return verifyBuffer(&schema, buffer);
+}
 }  // namespace fbrequest

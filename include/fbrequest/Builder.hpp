@@ -13,6 +13,10 @@
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
+namespace detail {
+struct ValueEncoder;
+}
+
 class Value {
  public:
   template <std::same_as<bool> T>
@@ -28,9 +32,16 @@ class Value {
   Value(const std::string& value) : Value(std::string_view(value)) {}
   Value(const char* value) : Value(std::string_view(value)) {}
   Value(std::nullptr_t) = delete;
-  [[nodiscard]] ByteBuffer encode() const;
+  // Compatibility only. Build a request to obtain portable wire bytes.
+#ifdef FBREQUEST_WARN_DEPRECATED
+  [[deprecated(
+      "Use put or PatchBuilder::put and serialize the resulting request")]]
+#endif
+  [[nodiscard]] ByteBuffer
+  encode() const;
 
  private:
+  friend struct detail::ValueEncoder;
   std::variant<bool, int64_t, uint64_t, double, std::string> data_;
 };
 
