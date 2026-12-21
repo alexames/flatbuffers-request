@@ -199,7 +199,32 @@ Keep source and destination separate. editInto may clear its scratch builder.
 Only consume or swap the destination on success. tryApplyRequest leaves the
 builder untouched on refusal or absence. Finish only an Applied root.
 A delete of a missing field returns NotStored and cancels its entire patch.
-Callers may treat a lone missing delete as an idempotent success.
+
+### Ignore an absent standalone delete
+
+Keep this policy in the caller so it can reuse the original storage and
+avoid a copy, a builder swap or a file replacement. Check the operation
+itself. A failed patch can report the same error code.
+
+```cpp
+auto result = fbrequest::edit(schema, source, request.view(), options);
+if (result) {
+  writeOutput(*result);
+} else if (request.operation() == fbrequest::Operation::Delete &&
+           result.error().code == fbrequest::ErrorCode::NotStored &&
+           source.size() <= options.limits.maxOutputBytes) {
+  writeOutput(source);
+} else {
+  // Report the edit failure or ResourceLimit if passthrough exceeds the cap.
+}
+```
+
+For an in-place operation, skip writing in the missing-target branch.
+For `editInto`, retain the input and discard the failed scratch result.
+Preserving bytes also preserves the original identifier and any unknown
+fields. Never turn a failed patch into success, even a one-child patch.
+Deleting a vector element shifts later indices. Repeating that delete
+can remove a different element if the same index remains in range.
 
 ### Keep the owners alive
 
