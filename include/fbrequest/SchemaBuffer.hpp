@@ -11,6 +11,7 @@ namespace fbrequest {
 // Owns a structurally verified .bfbs with a root table. Use schemas from
 // a trusted producer. Moving transfers ownership of all existing borrows.
 // A moved-from SchemaBuffer may only be assigned or destroyed.
+// Keep the checked fromBytes result alive when borrowing through operator->.
 class SchemaBuffer {
  public:
   [[nodiscard]] static std::expected<SchemaBuffer, Error> fromBytes(

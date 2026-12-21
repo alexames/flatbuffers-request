@@ -308,6 +308,38 @@ while borrowing its `text()` or `offsets()`. Calls that return independent
 results, including `exists` and `Request::fromBytes`, can take temporary
 owners.
 
+#### Name the result before borrowing
+
+A temporary `std::expected` or `std::optional` can hide a temporary owner.
+For example, `auto view = parse(schema, text)->view();` skips the success
+check and, even on success, destroys the request at the semicolon. The same
+hazard applies to `SchemaBuffer::fromBytes(bytes)->schema()` and
+`resolvePath(schema, "health")->offsets()`.
+
+```cpp
+auto owner = fbrequest::SchemaBuffer::fromBytes(std::move(schemaBytes));
+if (owner) {
+  const auto& schema = owner->schema();
+  auto request = fbrequest::parse(schema, "put health 100");
+  auto path = fbrequest::resolvePath(schema, "health");
+  if (request && path) {
+    auto view = request->view();
+    auto bytes = request->bytes();
+    auto spelling = path->text();
+    auto offsets = path->offsets();
+    // Use these borrows here, while all three results are alive.
+  }
+}
+```
+
+The deleted rvalue overloads reject direct borrows from temporary owners.
+The wrapper's `operator->` exposes an lvalue, so those overloads cannot
+detect the temporary wrapper. Compiler lifetime warnings depend on the
+compiler and standard library tracking that indirection. Keep the checked
+results alive even if the compiler stays silent. A request's `serialized()`
+reference also borrows its bytes. To retain bytes independently, move the
+request into `release()` or copy its bytes.
+
 ### Read a document repeatedly
 
 `DocumentView::fromBytes` in `fbrequest/Inspect.hpp` verifies the entire

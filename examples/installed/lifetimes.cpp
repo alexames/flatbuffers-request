@@ -37,6 +37,28 @@ concept CanBorrowText = requires { std::declval<T>().text(); };
 template <class T>
 concept CanBorrowOffsets = requires { std::declval<T>().offsets(); };
 
+template <class T>
+concept CanBorrowSchema = requires { std::declval<T>().schema(); };
+template <class T>
+concept CanBorrowRequest = requires { std::declval<T>().view(); };
+template <class T>
+concept CanBorrowBytes = requires { std::declval<T>().bytes(); };
+template <class T>
+concept CanBorrowWire = requires { std::declval<T>().serialized(); };
+
+template <class T, bool allowed>
+constexpr bool requestBorrows =
+    CanBorrowRequest<T> == allowed && CanBorrowBytes<T> == allowed
+    && CanBorrowWire<T> == allowed;
+static_assert(requestBorrows<Request&, true>
+              && requestBorrows<const Request&, true>);
+static_assert(requestBorrows<Request, false>
+              && requestBorrows<const Request, false>);
+static_assert(CanBorrowSchema<SchemaBuffer&>
+              && CanBorrowSchema<const SchemaBuffer&>);
+static_assert(!CanBorrowSchema<SchemaBuffer>
+              && !CanBorrowSchema<const SchemaBuffer>);
+
 template <class T, bool allowed>
 constexpr bool text = CanSplit<T> == allowed && CanTokenize<T> == allowed;
 template <class T, bool allowed>
