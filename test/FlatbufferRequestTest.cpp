@@ -1873,6 +1873,21 @@ TEST_F(PathResolutionTest, RefusesTextAfterTheRequest) {
   EXPECT_TRUE(parses("put i8 5\n"));
 }
 
+TEST(RequestInspection, SplitsBorrowedTextAtTokenBoundaries) {
+  constexpr std::string_view text = "put players[2].name  \"new name\" \n";
+  const auto parts = fbrequest::split(text);
+  ASSERT_TRUE(parts);
+  EXPECT_EQ(parts->operation, serialized::Operation::Put);
+  EXPECT_EQ(parts->path, "players[2].name");
+  EXPECT_EQ(parts->value, "\"new name\"");
+  EXPECT_EQ(parts->path.data(), text.data() + 4);
+  EXPECT_TRUE(fbrequest::split("patch {put x 1}"));
+  EXPECT_TRUE(fbrequest::split("delete x"));
+  for (auto bad : {"deletex", "delete x y", "put a[2]5", "put x", "put .x 2",
+                   "put x[2]. 5", "patch x"})
+    EXPECT_FALSE(fbrequest::split(bad)) << bad;
+}
+
 // A union may hold a struct in a schema generated for C++ alone. The apply
 // reads every member as a table, so a path into one is refused.
 TEST(UnionStructMemberTest, RefusesAPathIntoAStructMember) {
