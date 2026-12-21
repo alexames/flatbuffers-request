@@ -34,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Limits` now has a dedicated `fbrequest/Limits.hpp` header. Both
+  `Parse.hpp` and `Edit.hpp` include it. Include `Parse.hpp` directly
+  if you relied on `Edit.hpp` to declare `parse` or `split`.
+
 - With a valid target, `put` and `insert` now report `InvalidValue` for
   a missing value and point to the end of input or the patch delimiter.
   A bare `put` target previously reported `InvalidPath`.

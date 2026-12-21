@@ -5,7 +5,8 @@
 #include <string_view>
 
 #include "fbrequest/Inspect.hpp"
-#include "fbrequest/Parse.hpp"
+#include "fbrequest/Limits.hpp"
+#include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {

@@ -16,7 +16,8 @@ Include individual headers under `fbrequest/` for new code. For example,
 | `SchemaBuffer.hpp` | Owning binary reflection schema loader |
 | `Error.hpp` | Error codes and diagnostics |
 | `Describe.hpp` | Schema-aware request inspection and formatting |
-| `Parse.hpp` | Parsing, splitting and limits |
+| `Limits.hpp` | Shared request and edit budgets, including the external preset |
+| `Parse.hpp` | Parsing and splitting |
 | `Edit.hpp` | Checked edits and edit options |
 | `Buffer.hpp` | Buffer verification, faithful copying and finishing |
 | `Builder.hpp` | Typed values, puts, inserts, removes and patch construction |
@@ -27,6 +28,31 @@ Include individual headers under `fbrequest/` for new code. For example,
 `tryApplyRequest` requires a trusted schema, a verified source table and a
 verified request. Use checked span APIs for external buffers. Keep the
 schema alive throughout all operations and borrows.
+
+### Build and compatibility boundary
+
+The supported CMake targets are static archives. Link
+`FlatbuffersRequest::FlatbuffersRequest` to receive the generated request
+schema and FlatBuffers dependencies. The manifest requires FlatBuffers
+25.12.19 or later and Targets 0.15 or later. Use matching `flatc` and
+FlatBuffers headers. Generated wire types appear in public signatures.
+Rebuild consumers with compatible compiler, standard library and generated
+headers when upgrading. Wire compatibility is a separate contract.
+
+Use the installed headers as the API boundary. For example, MSVC
+`dumpbin /linkermember:1` on the Release archive lists both `editInto`
+overloads and private functions such as `tryApplyRequestGrowingWithin`.
+That helper needs external linkage across translation units and for
+internal budget tests. Its declaration in `src/RequestApply.hpp` stays
+private. Archive membership gives no shared-library ABI guarantee.
+
+`Parse.hpp` and `Edit.hpp` both expose `Limits`. Code using `parse` or
+`split` through a transitive include of `Edit.hpp` should include
+`Parse.hpp` directly. The umbrella header still provides all three.
+`Inspect.hpp` forward-declares the edit types so only the verified-view
+overload of `editInto` can construct a result without repeating input
+checks. A general view factory would widen that access. Keep the checks
+on temporary storage and schema-instance identity when wrapping views.
 
 ## Choose an entry point
 
@@ -56,6 +82,13 @@ that source. Use `edit` to perform both checks.
 
 Use `EditOptions` for string pooling and edit limits. Individual copy and
 low-level builder calls take a single pooling flag, defaulting to false.
+Pooling can change sharing and serialized size. A low-level `Applied`
+result means the builder holds an unfinished root. Finish it before
+reading it. Checked edits also enforce the configured limits and verify
+the finished result, including applicable key ordering checks. A valid
+request envelope alone guarantees neither schema compatibility nor success.
+Use `tokenize` for incomplete input and `split` for complete boundaries.
+Both borrow their text and serve different stages of an editor.
 
 ### Choosing a result type
 
@@ -252,8 +285,7 @@ source compatibility are checked at application. An invalid child poisons
 the builder and `finish()` returns the first construction error with the
 child index. On application failure the original buffer stays unchanged.
 
-For an enum, pass its numeric value, for example
-`static_cast<int>(Status::Ready)` for an int-backed enum. Strings remain
+Pass an enum directly, for example `Status::Ready`. Strings remain
 literal strings, so a name never silently selects an enum ordinal.
 
 ## Lifetime and validation

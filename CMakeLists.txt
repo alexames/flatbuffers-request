@@ -95,6 +95,7 @@ cpp_library(
             fbrequest/Buffer.hpp
             fbrequest/Describe.hpp
             fbrequest/Edit.hpp
+            fbrequest/Limits.hpp
             fbrequest/Parse.hpp
             fbrequest/RequestTypes.hpp
             fbrequest/Builder.hpp
