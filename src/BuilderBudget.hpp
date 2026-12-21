@@ -8,6 +8,11 @@
 #include "fbrequest/Limits.hpp"
 #include "flatbuffers/allocator.h"
 
+// Refusals unwind through FlatBuffers' builder to the checked entry points.
+#if !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
+#error "flatbuffers-request requires C++ exceptions for builder budgets"
+#endif
+
 // One per checked call. FlatBuffers grows downwards by allocating the new
 // block before releasing the old one. Detached patch buffers retain their
 // capacity until the last use, even when the next builder is already live.
