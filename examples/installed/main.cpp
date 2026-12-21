@@ -13,7 +13,10 @@ struct serialized {};
 int main() {
   flatbuffers::Parser parser;
   if (!parser.Parse(
-          R"(table Player { health:int; } root_type Player; file_identifier "PLAY";)"))
+          R"(enum Rank:ubyte { Rookie, Expert }
+             struct Stats { scores:[int:3]; }
+             table Player { health:int; rank:Rank; stats:Stats; }
+             root_type Player; file_identifier "PLAY";)"))
     return 1;
   parser.Serialize();
   const auto* begin = parser.builder_.GetBufferPointer();
@@ -28,6 +31,13 @@ int main() {
   std::span<const uint8_t> input(initial.GetBufferPointer(), initial.GetSize());
   auto request = fbrequest::put(schema, "health", 100);
   if (!request) return 2;
+  enum class Rank : uint8_t { Expert = 1 };
+  const int scores[]{3, 5};
+  auto bonus = fbrequest::PatchBuilder(schema)
+                   .put("rank", Rank::Expert)
+                   .put("stats.scores", std::span{scores})
+                   .finish();
+  if (!bonus || !fbrequest::edit(schema, input, bonus->view())) return 14;
   auto saved = fbrequest::bindSchema(request->view(), "player/1");
   if (!saved) return 3;
   auto replay = fbrequest::readBound(*saved, "player/1");
