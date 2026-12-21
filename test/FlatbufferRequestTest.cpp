@@ -37,13 +37,13 @@ struct TestArgs {
   std::string final;
 };
 
-namespace {
-std::ostream& operator<<(std::ostream& out, const TestArgs& args) {
-  out << "TestArgs(R\"(" << args.initial << "\"), R\"(" << args.request
-      << "\"), R\"(" << args.final << "\"))";
-  return out;
+// Keep the formatter in the same namespace as TestArgs so GoogleTest finds
+// it by argument-dependent lookup instead of dumping string object bytes.
+void PrintTo(const TestArgs& args, std::ostream* out) {
+  *out << args.initial << " -> " << args.request << " -> " << args.final;
 }
 
+namespace {
 TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
   flatbuffers::FlatBufferBuilder fbb;
   const auto path = fbb.CreateVector(std::vector<uint32_t>{4});

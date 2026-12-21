@@ -28,6 +28,18 @@ The test executable loads `test_schema.bfbs` from the configured build tree,
 so you can run it from any working directory. Rebuild the `TestSchemas`
 target if the fixture is missing.
 
+**CMake 3.31.0 can duplicate CTest entries.** Its GoogleTestAddTests
+module can write a buffered chunk twice when the generated test script
+crosses 50,000 characters. This also affects non-parameterized tests.
+Use a patched CMake such as 3.31.10 and reconfigure and relink the test
+executable to refresh discovery. Alternatively, run the binary directly
+and run the CLI cases with `ctest -R fbrequest_cli_golden`.
+
+To audit discovery, compare the executable's `--gtest_list_tests` with
+`ctest --show-only=json-v1` for the same configuration. Each GoogleTest
+case should have exactly one matching `--gtest_filter=` command. The
+three CLI tests are separate when tools are enabled.
+
 New behaviour needs tests; bug fixes need a reproducing test. The suite lives in
 [test/FlatbufferRequestTest.cpp](test/FlatbufferRequestTest.cpp) and is mostly
 parameterized `(initial, request, expected)` triples — adding a case is usually
