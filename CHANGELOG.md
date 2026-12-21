@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `toString(const Error&)` formats checked errors with the same context
+  and operation indices as the CLI.
+
 - Retain a verified request with `Request(view)`. The CLI accepts a
   single text request with `--request-file` or a bound envelope with
   `--replay ID`. Stdin remains available for the document.
@@ -31,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
   fidelity diagnostics.
+
+- A malformed FlexBuffers payload in a replayed put can now return
+  `InvalidValue` from checked edits. Callers handling `Refused` should
+  handle this code too. Low-level `tryApplyRequest` still returns `Refused`.
 
 - The CLI now replaces an in-place file after successfully closing a
   temporary sibling. A symlink destination for `--in-place` or an

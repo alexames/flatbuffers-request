@@ -36,6 +36,9 @@ RequestView::fromBytes borrows aligned storage. Keep those bytes unchanged
 and alive while using the view. Both check the wire envelope and operation
 tag. Application checks the paths and payloads against the chosen schema.
 
+The [indexed insertion proposal](insertion.md) reserves a separate operation
+for shifting vector elements. The current wire schema is unchanged.
+
 ## Applying a request
 
 Plan.cpp checks operation shape, resolves stored values and classifies edits

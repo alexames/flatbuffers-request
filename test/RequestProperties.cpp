@@ -130,6 +130,101 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
+TEST(WireCompatibility, PreInsertionReaderRejectsTagFourAtomically) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { xs:[int]; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{xs:[10,20]}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  const auto original = input;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto unknown = static_cast<Operation>(4);
+  const std::vector<uint32_t> path{4, 0};
+  for (bool nested : {false, true}) {
+    flatbuffers::FlatBufferBuilder b;
+    auto tag = unknown;
+    auto body = wire::CreateDeleteDirect(b, &path).Union();
+    if (nested) {
+      const auto sibling = wire::CreateDeleteDirect(b, &path).Union();
+      body = wire::CreatePatch(
+                 b, b.CreateVector(std::vector<uint32_t>{}),
+                 b.CreateVector(std::vector{Operation::Delete, unknown}),
+                 b.CreateVector(std::vector{sibling, body}))
+                 .Union();
+      tag = Operation::Patch;
+    }
+    wire::FinishRequestBuffer(b, wire::CreateRequest(b, tag, body));
+    const auto request =
+        RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    if (!nested) {
+      EXPECT_FALSE(request);
+      continue;
+    }
+    ASSERT_TRUE(request);
+    EXPECT_FALSE(describe(schema, *request));
+    const auto result = edit(schema, input, *request);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
+    ASSERT_EQ(result.error().operations.size(), 1u);
+    EXPECT_EQ(result.error().operations.front(), 1u);
+    flatbuffers::FlatBufferBuilder output;
+    const auto applied = tryApplyRequest(
+        output, schema, *flatbuffers::GetRoot<flatbuffers::Table>(input.data()),
+        *request);
+    EXPECT_EQ(applied.outcome, ApplyOutcome::Refused);
+    EXPECT_TRUE(applied.root.IsNull());
+    EXPECT_EQ(output.GetSize(), 0);
+    EXPECT_EQ(input, original);
+  }
+}
+
+// Frozen at 1877600 with FlatBuffers 25.12.19.
+// bindSchema(parse(schema, "patch {put xs[1] 7; delete xs[0]}"), "xs-v1").
+// Keep these bytes independent of the current writer.
+TEST(WireCompatibility, ReadsPreInsertionPatchAndEnvelope) {
+  alignas(8) static constexpr uint8_t fixture[] = {
+      16,  0,   0,   0,   70, 66, 82, 81, 8,  0, 12,  0, 4,  0, 8,  0, 8,  0,
+      0,   0,   156, 0,   0,  0,  4,  0,  0,  0, 144, 0, 0,  0, 12, 0, 0,  0,
+      8,   0,   14,  0,   7,  0,  8,  0,  8,  0, 0,   0, 0,  0, 0,  2, 16, 0,
+      0,   0,   0,   0,   10, 0,  16, 0,  4,  0, 8,   0, 12, 0, 10, 0, 0,  0,
+      100, 0,   0,   0,   8,  0,  0,  0,  12, 0, 0,   0, 2,  0, 0,  0, 1,  3,
+      0,   0,   2,   0,   0,  0,  44, 0,  0,  0, 12,  0, 0,  0, 0,  0, 6,  0,
+      8,   0,   4,   0,   6,  0,  0,  0,  4,  0, 0,   0, 2,  0, 0,  0, 4,  0,
+      0,   0,   0,   0,   0,  0,  8,  0,  12, 0, 4,   0, 8,  0, 8,  0, 0,  0,
+      16,  0,   0,   0,   4,  0,  0,  0,  3,  0, 0,   0, 7,  4, 1,  0, 2,  0,
+      0,   0,   4,   0,   0,  0,  1,  0,  0,  0, 0,   0, 0,  0, 5,  0, 0,  0,
+      120, 115, 45,  118, 49, 0,  0,  0,
+  };
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { xs:[int]; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{xs:[10,20,30]}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto bound = readBound(fixture, "xs-v1");
+  ASSERT_TRUE(bound);
+  auto raw = RequestView::fromBytes(bound->bytes());
+  ASSERT_TRUE(raw);
+  for (auto request : {*bound, *raw}) {
+    auto result = edit(schema, input, request);
+    ASSERT_TRUE(result);
+    auto first = fbrequest::get(schema, *result, "xs[0]");
+    auto second = fbrequest::get(schema, *result, "xs[1]");
+    ASSERT_TRUE(first && second);
+    EXPECT_EQ(std::get<int64_t>(first->value), 7);
+    EXPECT_EQ(std::get<int64_t>(second->value), 30);
+    auto end = exists(schema, *result, "xs[2]");
+    ASSERT_TRUE(end);
+    EXPECT_FALSE(*end);
+  }
+}
+
 TEST(TypedComposites, OwnsSpansAndReplaysScopedReplacements) {
   std::string bfbs;
   ASSERT_TRUE(test::loadTestSchema(bfbs));
@@ -502,7 +597,8 @@ TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
   ASSERT_TRUE(view);
   auto result = edit(schema, input, *view);
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code, ErrorCode::Refused);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  EXPECT_FALSE(result.error().position);
   EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 1}));
   flatbuffers::FlatBufferBuilder dest;
   dest.CreateString("existing");

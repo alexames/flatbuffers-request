@@ -1,6 +1,16 @@
 #include "fbrequest/RequestTypes.hpp"
 
 namespace fbrequest {
+std::string toString(const Error& error) {
+  std::string text(toString(error.code));
+  if (!error.message.empty()) text += ": " + error.message;
+  if (error.position) text += " at byte " + std::to_string(*error.position);
+  if (!error.path.empty()) text += " (" + error.path + ")";
+  for (auto index : error.operations)
+    text += " in operation[" + std::to_string(index) + "]";
+  return text;
+}
+
 std::optional<RequestView> RequestView::fromBytes(
     std::span<const uint8_t> bytes) {
   if (bytes.size() < sizeof(flatbuffers::uoffset_t)

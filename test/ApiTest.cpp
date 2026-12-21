@@ -631,6 +631,14 @@ TEST(FileIdentifiers, FinishAndCopyUseTheSchemaIdentifier) {
       flatbuffers::BufferHasIdentifier(copy.GetBufferPointer(), "DEMO"));
 }
 
+TEST(DiagnosticFormat, OmitsMissingContextAndKeepsByteZero) {
+  Error error{ErrorCode::InvalidSource, "invalid source"};
+  EXPECT_EQ(toString(error), "InvalidSource: invalid source");
+  error.position = 0;
+  EXPECT_EQ(toString(error), "InvalidSource: invalid source at byte 0");
+  EXPECT_EQ(toString(Error{ErrorCode::InvalidArgument, ""}), "InvalidArgument");
+}
+
 TEST(ParseError, IdentifiesNestedOperationAndValue) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
@@ -644,6 +652,11 @@ TEST(ParseError, IdentifiesNestedOperationAndValue) {
   EXPECT_EQ(result.error().path, "x");
   EXPECT_EQ(result.error().position, text.find("false"));
   EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 0}));
+  EXPECT_EQ(
+      toString(result.error()),
+      "InvalidValue: value does not match the field type or range at byte "
+          + std::to_string(text.find("false"))
+          + " (x) in operation[1] in operation[0]");
   EXPECT_EQ(fbrequest::parse(schema, "put y 1").error().code,
             ErrorCode::InvalidPath);
   EXPECT_EQ(fbrequest::parse(schema, "move x").error().code,
@@ -1467,7 +1480,11 @@ TEST(ApplicationDiagnostics, PreservesFailurePrecedenceAndNestedLocations) {
   ASSERT_TRUE(replay);
   auto result = edit(schema, input, *replay);
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code, ErrorCode::Refused);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  EXPECT_FALSE(result.error().position);
+  EXPECT_EQ(
+      toString(result.error()),
+      "InvalidValue: malformed FlexBuffers put payload (y) in operation[1]");
   EXPECT_EQ(result.error().path, "y");
   EXPECT_EQ(result.error().operations, std::vector<size_t>{1});
   static_assert(toString(ErrorCode::NotStored) == "NotStored");
