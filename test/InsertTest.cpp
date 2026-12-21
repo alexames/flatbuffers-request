@@ -54,6 +54,66 @@ TEST_F(InsertTest, MissingValuesPointToTheEndOrPatchDelimiter) {
   }
 }
 
+TEST_F(InsertTest, RefusesOrphanedTagsBeforeBuildingUnionVectors) {
+  for (int count : {-1, 0, 1, 2}) {
+    SCOPED_TRACE(count);
+    for (bool nested : {false, true}) {
+      flatbuffers::FlatBufferBuilder b;
+      flatbuffers::Offset<flatbuffers::Vector<matcher_test::Number>> tags;
+      if (count >= 0)
+        tags = b.CreateVector(std::vector<matcher_test::Number>(
+            count, matcher_test::Number::Integer));
+      matcher_test::TestSchemaBuilder node(b);
+      if (count >= 0) node.add_number_vector_type(tags);
+      auto root = node.Finish();
+      if (nested) {
+        matcher_test::TestSchemaBuilder parent(b);
+        parent.add_object(root);
+        root = parent.Finish();
+      }
+      b.Finish(root);
+      const std::span<const uint8_t> source(b.GetBufferPointer(), b.GetSize());
+      ASSERT_TRUE(verifyBuffer(*schema, source));
+      for (std::string_view action : {"put", "insert", "grow"}) {
+        if (action == "grow" && count <= 0) continue;
+        const std::string target = action == "grow"
+                                       ? "number_vector[3].Integer"
+                                       : "number_vector[0].Integer";
+        const auto leaf =
+            (action == "insert" ? "insert " : "put ") + target + " {value:9}";
+        auto request =
+            parse(*schema, nested ? "patch object {" + leaf + "}" : leaf);
+        ASSERT_TRUE(request);
+        flatbuffers::FlatBufferBuilder dest;
+        dest.CreateString("retained");
+        const auto before = dest.GetSize();
+        auto applied = tryApplyRequest(dest, *schema,
+                                       *flatbuffers::GetAnyRoot(source.data()),
+                                       request->view());
+        auto checked = edit(*schema, source, request->view());
+        if (count > 0) {
+          EXPECT_EQ(applied.outcome, ApplyOutcome::Refused);
+          EXPECT_EQ(dest.GetSize(), before);
+          ASSERT_FALSE(checked);
+          EXPECT_EQ(checked.error().code, ErrorCode::Refused);
+          EXPECT_EQ(checked.error().path, target);
+          if (nested)
+            EXPECT_EQ(checked.error().operations, std::vector<size_t>{0});
+        } else {
+          ASSERT_TRUE(checked);
+          ASSERT_EQ(applied.outcome, ApplyOutcome::Applied);
+          finishBuffer(dest, *schema, applied.root);
+          EXPECT_TRUE(
+              verifyBuffer(*schema, {dest.GetBufferPointer(), dest.GetSize()}));
+          flatbuffers::Verifier verifier(dest.GetBufferPointer(),
+                                         dest.GetSize());
+          EXPECT_TRUE(matcher_test::VerifyTestSchemaBuffer(verifier));
+        }
+      }
+    }
+  }
+}
+
 TEST_F(InsertTest, MatchesVectorModelAtEachBoundary) {
   for (size_t index = 0; index <= 3; ++index) {
     auto name = "i32_vector[" + std::to_string(index) + "]";

@@ -315,7 +315,9 @@ elements. Two more cannot be kept by a copy that rebuilds tables field by
 field from the schema: a discriminant stored without the union it names,
 which the builders write only beside its value, and a field at a vtable
 offset the schema does not declare. A request that would copy any of these
-is `Refused` before anything is built.
+is `Refused` before anything is built. Indexed puts and inserts also refuse
+a nonempty union tag vector without its values, even for a single tag at
+the requested index. Empty tags can grow alongside a new values vector.
 One that does not copy it -- a delete of the union, the element or a table
 holding it, or a put switching the union to another member -- is applied.
 

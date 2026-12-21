@@ -487,6 +487,14 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
     }
     case reflection::Vector:
     case reflection::Vector64:
+      // The tag writer reads the original table even when the values
+      // vector is missing. Only an empty tag vector can grow from zero.
+      if (type->element() == reflection::Union && table
+          && !storesField(table, fieldDef)
+          && !fieldCopiesFaithfully(
+              schema, tableDef, table,
+              layout::discriminantField(tableDef, fieldDef)))
+        return ApplyOutcome::Refused;
       return classifyPutInVector(schema, tableDef, fieldDef,
                                  storesField(table, fieldDef) ? table : nullptr,
                                  payload, rest, budget);
