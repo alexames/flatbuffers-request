@@ -53,15 +53,21 @@ The last two cases depend on the order of operations.
 Windows x64 MSVC Release, median of three run means in microseconds,
 pooling disabled. Peaks count requested bytes live simultaneously.
 
-| Sibling | Work | Sequential | Current | Grouped | Current peak | Grouped peak |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 64 B | Repeated | 6.51 | 6.12 | 7.63 | 2,104 | 3,116 |
-| 4 KiB | Repeated | 7.38 | 6.60 | 7.15 | 16,416 | 11,659 |
-| 4 KiB | Disjoint | 3.45 | 3.83 | 5.28 | 16,396 | 11,671 |
-| 1 MiB | Repeated | 2,933 | 2,952 | 756 | 4,194,336 | 2,622,859 |
-| 1 MiB | Disjoint | 1,557 | 1,852 | 804 | 4,194,316 | 2,622,871 |
-| 1 MiB | Shift | 2,977 | 2,597 | 737 | 4,194,328 | 2,622,835 |
-| 1 MiB | Union | 2,216 | 2,292 | 795 | 4,194,352 | 2,622,943 |
+| Sibling | Work | Sequential | Current | Grouped | Sequential peak | Current peak | Grouped peak |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 B | Repeated | 6.51 | 6.12 | 7.63 | 1,392 | 2,104 | 3,116 |
+| 4 KiB | Repeated | 7.38 | 6.60 | 7.15 | 14,654 | 16,416 | 11,659 |
+| 4 KiB | Disjoint | 3.45 | 3.83 | 5.28 | 14,654 | 16,396 | 11,671 |
+| 1 MiB | Repeated | 2,933 | 2,952 | 756 | 3,670,334 | 4,194,336 | 2,622,859 |
+| 1 MiB | Disjoint | 1,557 | 1,852 | 804 | 3,670,334 | 4,194,316 | 2,622,871 |
+| 1 MiB | Shift | 2,977 | 2,597 | 737 | 3,670,318 | 4,194,328 | 2,622,835 |
+| 1 MiB | Union | 2,216 | 2,292 | 795 | 3,670,382 | 4,194,352 | 2,622,943 |
+
+For four repeated writes beside 1 MiB of data, one patch used about
+512 KiB more peak memory than four separate edits. Separate calls check
+each intermediate document. To preserve atomicity, callers must retain
+the original input and publish only the last successful result after
+every edit has passed.
 
 The current patch executor beat grouping on time for both smaller
 sizes in every scenario. At 1 MiB, grouping saved repeated copies.
