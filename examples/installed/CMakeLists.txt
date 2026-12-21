@@ -10,6 +10,10 @@ add_executable(ReflectedEditor editor.cpp)
 target_link_libraries(ReflectedEditor PRIVATE FlatbuffersRequest::FlatbuffersRequest)
 add_test(NAME ReflectedEditor COMMAND ReflectedEditor)
 
+add_executable(StructEdits structs.cpp)
+target_link_libraries(StructEdits PRIVATE FlatbuffersRequest::FlatbuffersRequest)
+add_test(NAME StructEdits COMMAND StructEdits)
+
 if(MSVC)
   target_compile_options(InstalledExample PRIVATE /WX)
   target_compile_options(ReflectedEditor PRIVATE /WX)
