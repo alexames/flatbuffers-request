@@ -84,7 +84,8 @@ void setBinaryStdio() {
 }
 
 // Stage a complete line so an invalid string never leaves partial JSON.
-bool appendValue(const fbrequest::ReadResult& result, std::string& out) {
+bool appendValue(const fbrequest::ReadResult& result, reflection::BaseType type,
+                 std::string& out) {
   return std::visit(
       [&]<typename T>(T value) {
         if constexpr (std::is_same_v<T, std::monostate>)
@@ -98,7 +99,12 @@ bool appendValue(const fbrequest::ReadResult& result, std::string& out) {
                                      : "\"inf\"";
           } else {
             char buf[64];
-            const auto end = std::to_chars(buf, buf + sizeof(buf), value);
+            const auto end = type == reflection::Float
+                                 ? std::to_chars(buf, buf + sizeof(buf),
+                                                 static_cast<float>(value),
+                                                 std::chars_format::general)
+                                 : std::to_chars(buf, buf + sizeof(buf), value,
+                                                 std::chars_format::general);
             if (end.ec != std::errc{}) return false;
             out.append(buf, end.ptr);
           }
@@ -118,7 +124,12 @@ bool appendValue(const fbrequest::ReadResult& result, std::string& out) {
 
 int inspect(const reflection::Schema& schema, const Bytes& input,
             std::string_view path, bool presenceOnly) {
-  auto result = fbrequest::get(schema, input, path);
+  auto resolved = fbrequest::resolvePath(schema, path);
+  if (!resolved) {
+    std::cerr << "fbrequest: InvalidPath: unknown path\n";
+    return kRuntimeError;
+  }
+  auto result = fbrequest::get(*resolved, input);
   if (!result) {
     const auto& error = result.error();
     std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
@@ -128,7 +139,7 @@ int inspect(const reflection::Schema& schema, const Bytes& input,
   std::string line = result->stored ? "true" : "false";
   if (!presenceOnly) {
     line = "{\"stored\":" + line + ",\"value\":";
-    if (!appendValue(*result, line)) {
+    if (!appendValue(*result, resolved->type(), line)) {
       std::cerr << "fbrequest: cannot represent value as JSON\n";
       return kRuntimeError;
     }
@@ -201,9 +212,11 @@ int main(int argc, char** argv) {
 
   const bool get = args.count("get") != 0U;
   const bool exists = args.count("exists") != 0U;
-  if ((get && exists) || ((get || exists) && (inPlace || haveOutput))) {
-    std::cerr
-        << "fbrequest: choose one read mode without --output or --in-place\n";
+  const bool ignoreMissing = args.count("ignore-missing") != 0U;
+  if ((get && exists)
+      || ((get || exists) && (inPlace || haveOutput || ignoreMissing))) {
+    std::cerr << "fbrequest: choose one read mode without --output, --in-place "
+                 "or --ignore-missing\n";
     return kUsageError;
   }
   if (inPlace && haveOutput) {
@@ -248,7 +261,7 @@ int main(int argc, char** argv) {
              : std::expected<Bytes, fbrequest::Error>{
                    std::unexpected(parsed.error())};
   const bool keepInput =
-      !edited && args.count("ignore-missing") != 0U && parsed
+      !edited && ignoreMissing && parsed
       && parsed->operation() == fbrequest::Operation::Delete
       && edited.error().code == fbrequest::ErrorCode::NotStored;
   if (!edited && !keepInput) {

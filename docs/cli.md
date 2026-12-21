@@ -18,15 +18,16 @@ An explicitly stored default has `"stored":true`. The `--exists` mode
 prints only `true` or `false`. Both answers have exit status 0.
 
 Scalar values use JSON booleans, numbers and escaped strings. Enum values
-use ordinals. Use a reader that preserves 64-bit integers. Non-finite
+use ordinals. Finite floats use round-trip precision for their declared
+width. Use a reader that preserves 64-bit integers. Non-finite
 floats use the strings `"inf"`, `"-inf"` and `"nan"`. Sequences report
 `{"size":3}` and objects report their type, for example
 `{"object":"app.Player"}`. Use a deeper path to read a member. Union
 endpoints include `activeMember` when the discriminator is available.
 
 Invalid paths, malformed buffers and strings that cannot be encoded as
-JSON give exit status 1. Combining read modes or requesting `--output`
-or `--in-place` during a read gives exit status 2. A valid path with no
+JSON give exit status 1. Combining read modes or requesting `--output`,
+`--in-place` or `--ignore-missing` during a read gives exit status 2. A valid path with no
 stored value is a successful read.
 
 ## Edit synopsis
