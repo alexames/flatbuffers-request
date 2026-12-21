@@ -24,6 +24,33 @@ struct ReadResult {
   // NONE. Null for other endpoints and unreachable unions.
   const reflection::EnumVal* activeMember = nullptr;
 };
+
+// Borrows a verified document and its schema. Both must remain alive and
+// unchanged. Create a new view after editing, swapping or reusing storage.
+class DocumentView {
+ public:
+  [[nodiscard]] static std::expected<DocumentView, Error> fromBytes(
+      const reflection::Schema& schema, std::span<const uint8_t> source);
+  template <std::ranges::range R>
+    requires(!std::ranges::borrowed_range<R>)
+  static void fromBytes(const reflection::Schema&, R&&) = delete;
+
+  [[nodiscard]] const reflection::Schema& schema() const { return *schema_; }
+  [[nodiscard]] std::span<const uint8_t> bytes() const { return bytes_; }
+  [[nodiscard]] std::expected<ReadResult, Error> get(const Path& path) const;
+  [[nodiscard]] std::expected<ReadResult, Error> get(
+      std::string_view name) const;
+  [[nodiscard]] std::expected<bool, Error> exists(const Path& path) const;
+  [[nodiscard]] std::expected<bool, Error> exists(std::string_view name) const;
+
+ private:
+  DocumentView(const reflection::Schema& schema,
+               std::span<const uint8_t> source)
+      : schema_(&schema), bytes_(source) {}
+  const reflection::Schema* schema_;
+  std::span<const uint8_t> bytes_;
+};
+
 [[nodiscard]] std::expected<ReadResult, Error> get(
     const Path& path, std::span<const uint8_t> source);
 [[nodiscard]] std::expected<ReadResult, Error> get(

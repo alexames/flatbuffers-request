@@ -164,6 +164,32 @@ while borrowing its `text()` or `offsets()`. Calls that return independent
 results, including `exists` and `Request::fromBytes`, can take temporary
 owners.
 
+### Read a document repeatedly
+
+`DocumentView::fromBytes` in `fbrequest/Inspect.hpp` verifies the entire
+document once, including alignment. Subsequent reads walk just the path.
+Resolve a path once to reuse it with the same schema instance.
+
+```cpp
+auto view = fbrequest::DocumentView::fromBytes(schema, bytes);
+auto health = fbrequest::resolvePath(schema, "health");
+if (view && health) {
+  auto value = view->get(*health);  // Can include an omitted scalar default.
+  auto present = view->exists("name");
+  if (value && present && *present) {
+    auto name = view->get("name");
+    // String values borrow bytes. Check name before using it.
+  }
+}
+```
+
+Keep the schema and bytes alive and unchanged. A path resolved against a
+separate copy of the schema fails with `SchemaMismatch`. Recreate the view
+after any mutation, reallocation, builder reuse or buffer swap. The view
+cannot detect changes to the backing memory. Temporary owning containers
+are rejected. Use the free `get` and `exists` functions to check the source
+on every call.
+
 ## Diagnostics and budgets
 
 Use `Error::code` for control flow. `toString(ErrorCode)` and

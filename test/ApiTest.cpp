@@ -764,6 +764,73 @@ TEST(Inspection, ReadsPresenceDefaultsSubscriptsAndUnionTags) {
   EXPECT_FALSE(get(schema, bytes, "typo"));
 }
 
+TEST(Inspection, DocumentViewBindsVerifiedSourceAndSchema) {
+  constexpr auto definition =
+      "table Root { n:int=7; name:string; } root_type Root;";
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(definition));
+  ASSERT_TRUE(parser.Parse(R"({name:"sample"})"));
+  ByteBuffer bytes(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto view = DocumentView::fromBytes(schema, bytes);
+  ASSERT_TRUE(view);
+  EXPECT_EQ(&view->schema(), &schema);
+  EXPECT_EQ(view->bytes().data(), bytes.data());
+
+  const auto name = resolvePath(schema, "name");
+  ASSERT_TRUE(name);
+  const auto direct = get(*name, bytes);
+  ASSERT_TRUE(direct);
+  const auto text = std::get<std::string_view>(direct->value);
+  EXPECT_EQ(text, "sample");
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(std::get<std::string_view>(view->get(*name).value().value).data(),
+              text.data());
+    EXPECT_EQ(view->exists(*name).value(), exists(*name, bytes).value());
+    EXPECT_EQ(view->exists("n").value(), exists(schema, bytes, "n").value());
+    const auto n = view->get("n");
+    ASSERT_TRUE(n);
+    EXPECT_FALSE(n->stored);
+    EXPECT_EQ(std::get<int64_t>(n->value), 7);
+  }
+  EXPECT_EQ(view->get("missing").error().path, "missing");
+  EXPECT_EQ(view->exists("missing").error().code, ErrorCode::InvalidPath);
+
+  flatbuffers::Parser other;
+  ASSERT_TRUE(other.Parse(definition));
+  other.Serialize();
+  auto foreign = resolvePath(
+      *reflection::GetSchema(other.builder_.GetBufferPointer()), "name");
+  ASSERT_TRUE(foreign);
+  EXPECT_EQ(view->get(*foreign).error().code, ErrorCode::SchemaMismatch);
+  EXPECT_EQ(view->exists(*foreign).error().code, ErrorCode::SchemaMismatch);
+
+  EXPECT_EQ(DocumentView::fromBytes(schema, {}).error().code,
+            ErrorCode::InvalidSource);
+  EXPECT_EQ(
+      DocumentView::fromBytes(schema, std::span(bytes).first(4)).error().code,
+      ErrorCode::InvalidSource);
+  ByteBuffer shifted(1);
+  shifted.insert(shifted.end(), bytes.begin(), bytes.end());
+  EXPECT_EQ(DocumentView::fromBytes(schema, std::span(shifted).subspan(1))
+                .error()
+                .code,
+            ErrorCode::InvalidSource);
+  flatbuffers::Parser rootless;
+  ASSERT_TRUE(rootless.Parse("table Root { n:int; }"));
+  rootless.Serialize();
+  EXPECT_EQ(
+      DocumentView::fromBytes(
+          *reflection::GetSchema(rootless.builder_.GetBufferPointer()), bytes)
+          .error()
+          .code,
+      ErrorCode::InvalidSchema);
+}
+
 TEST(Inspection, DistinguishesSelectedAndActiveUnionAliases) {
   flatbuffers::IDLOptions options;
   options.lang_to_generate = flatbuffers::IDLOptions::kCpp;

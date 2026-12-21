@@ -24,6 +24,10 @@ concept CanReadPath =
 template <class T>
 concept CanView = requires { RequestView::fromBytes(std::declval<T>()); };
 template <class T>
+concept CanViewDocument = requires(const reflection::Schema& schema) {
+  DocumentView::fromBytes(schema, std::declval<T>());
+};
+template <class T>
 concept CanReplay = requires { readBound(std::declval<T>(), "schema"); };
 template <class T>
 concept CanBorrowText = requires { std::declval<T>().text(); };
@@ -34,7 +38,8 @@ template <class T, bool allowed>
 constexpr bool text = CanSplit<T> == allowed && CanTokenize<T> == allowed;
 template <class T, bool allowed>
 constexpr bool bytes = CanRead<T> == allowed && CanReadPath<T> == allowed
-                       && CanView<T> == allowed && CanReplay<T> == allowed;
+                       && CanViewDocument<T> == allowed && CanView<T> == allowed
+                       && CanReplay<T> == allowed;
 static_assert(text<std::string, false> && text<const std::string, false>);
 static_assert(text<std::string&, true> && text<const std::string&, true>);
 static_assert(text<std::string_view, true> && text<decltype("delete x"), true>);
