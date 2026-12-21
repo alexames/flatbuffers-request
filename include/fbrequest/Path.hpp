@@ -33,8 +33,10 @@ class Path {
         ->values()
         ->LookupByKey(offsets_.back());
   }
-  [[nodiscard]] std::string_view text() const { return text_; }
-  [[nodiscard]] std::span<const uint32_t> offsets() const { return offsets_; }
+  [[nodiscard]] std::string_view text() const& { return text_; }
+  std::string_view text() const&& = delete;
+  [[nodiscard]] std::span<const uint32_t> offsets() const& { return offsets_; }
+  std::span<const uint32_t> offsets() const&& = delete;
   [[nodiscard]] bool operator==(const Path& other) const {
     return schema_ == other.schema_ && offsets_ == other.offsets_;
   }

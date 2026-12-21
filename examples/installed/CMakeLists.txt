@@ -22,7 +22,7 @@ endforeach()
 # Compile each installed header as the first and only include. A conflicting
 # type catches accidental global namespace imports from the focused headers.
 get_target_property(roots FlatbuffersRequest::FlatbuffersRequest INTERFACE_INCLUDE_DIRECTORIES)
-add_library(InstalledHeaders OBJECT)
+add_library(InstalledHeaders OBJECT lifetimes.cpp)
 target_link_libraries(InstalledHeaders PRIVATE FlatbuffersRequest::FlatbuffersRequest)
 foreach(root IN LISTS roots)
   file(GLOB headers RELATIVE "${root}" "${root}/fbrequest/*.hpp" "${root}/fbrequest/*.h")

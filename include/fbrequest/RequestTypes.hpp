@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -21,7 +22,9 @@ class RequestView {
  public:
   [[nodiscard]] static std::optional<RequestView> fromBytes(
       std::span<const uint8_t> bytes);
-  static std::optional<RequestView> fromBytes(ByteBuffer&&) = delete;
+  template <std::ranges::range R>
+    requires(!std::ranges::borrowed_range<R>)
+  static void fromBytes(R&&) = delete;
   [[nodiscard]] std::span<const uint8_t> bytes() const { return bytes_; }
   [[nodiscard]] const fbrequest::wire::Request& serialized() const {
     return *fbrequest::wire::GetRequest(bytes_.data());
@@ -61,6 +64,7 @@ class Request {
     RequestView request, std::string_view schemaId);
 [[nodiscard]] std::expected<RequestView, Error> readBound(
     std::span<const uint8_t> bytes, std::string_view expectedSchemaId);
-std::expected<RequestView, Error> readBound(ByteBuffer&&,
-                                            std::string_view) = delete;
+template <std::ranges::range R>
+  requires(!std::ranges::borrowed_range<R>)
+void readBound(R&&, std::string_view) = delete;
 }  // namespace fbrequest
