@@ -78,6 +78,38 @@ TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
   EXPECT_FALSE(copyBuffer(schema, {}));
 }
 
+TEST(EditLimits, EnforcesTextReplayAndOutputBudgets) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; v:[int]; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder source;
+  auto start = source.StartTable();
+  source.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+  std::span<const uint8_t> input(source.GetBufferPointer(), source.GetSize());
+  auto req = fbrequest::parse(schema, "patch {put x 1}");
+  ASSERT_TRUE(req);
+  EditOptions options;
+  options.limits.maxOperations = 1;
+  EXPECT_FALSE(edit(schema, input, req->view(), options));
+  EXPECT_TRUE(edit(schema, input, "put x 1", options));
+  options.limits.maxOperations = 2;
+  EXPECT_TRUE(edit(schema, input, req->view(), options));
+  options.limits.maxPatchDepth = 0;
+  EXPECT_FALSE(edit(schema, input, req->view(), options));
+  options.limits.maxPathDepth = 1;
+  EXPECT_FALSE(edit(schema, input, "put v[1] 3", options));
+  options.limits.maxPathDepth = 2;
+  options.limits.maxVectorBytes = 8;
+  EXPECT_TRUE(edit(schema, input, "put v[1] 3", options));
+  EXPECT_FALSE(edit(schema, input, "put v[2] 3", options));
+  options.limits.maxOutputBytes = 1;
+  EXPECT_FALSE(edit(schema, input, "put x 1", options));
+  options.limits.maxRequestBytes = 1;
+  EXPECT_FALSE(fbrequest::parse(schema, "put x 1", options.limits));
+}
 TEST(CheckedEdit, EditsFinishedBuffersAndReusesScratchStorage) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(

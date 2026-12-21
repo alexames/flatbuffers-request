@@ -10,6 +10,8 @@
 
 namespace fbrequest {
 
+bool withinLimits(RequestView request, const Limits& limits);
+
 // `tryApplyRequest`, with the most bytes the vectors a request grows may take,
 // counting what `fbb` already holds, given as `largestGrownVectorBytes`
 // rather than kLargestGrownVectorBytes. The bound is decided once, against

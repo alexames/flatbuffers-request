@@ -72,10 +72,20 @@ struct RequestParts {
 };
 [[nodiscard]] std::optional<RequestParts> split(std::string_view text);
 
+struct Limits {
+  std::size_t maxRequestBytes = FLATBUFFERS_MAX_BUFFER_SIZE - 1;
+  std::size_t maxOutputBytes = FLATBUFFERS_MAX_BUFFER_SIZE - 1;
+  std::size_t maxOperations = FLATBUFFERS_MAX_BUFFER_SIZE;
+  std::size_t maxPathDepth = 256;
+  std::size_t maxPatchDepth = 60;
+  uint64_t maxVectorBytes = FLATBUFFERS_MAX_BUFFER_SIZE / 2;
+};
+
 // Detailed parse errors use byte positions and zero-based nested operation
 // indices.
 [[nodiscard]] std::expected<Request, Error> parse(
-    const reflection::Schema& schema, std::string_view text);
+    const reflection::Schema& schema, std::string_view text,
+    const Limits& limits = {});
 
 // Parses a textual request (`put` / `patch` / `delete`) against `schema` into a
 // serialized Request buffer. Returns nullopt when the request is malformed.
@@ -88,6 +98,7 @@ std::optional<ByteBuffer> parseFlatbufferRequest(
 
 struct EditOptions {
   bool useStringPooling = false;
+  Limits limits{};
 };
 
 // Check the source and request, apply, finish and verify. The destination is
