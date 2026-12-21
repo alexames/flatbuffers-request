@@ -24,12 +24,26 @@ Execution applies a prepared request to an empty document.
 | Small | One list of A | 26 → 20 | 157 → 26 | 4.5 → 3.7 |
 | Large | Repeated put of A | 3433 → 264 | 3099 → 274 | 8.5 → 7.3 |
 | Large | Alternating A and B | 3115 → 253 | 2890 → 293 | 12 → 12 |
-| Large | One list of A | 210 → 351 | 2750 → 367 | 3.5 → 3.9 |
+| Large | One list of A | 210 → 351* | 2750 → 367 | 3.5 → 3.9 |
 
 Creating a parser and deserializing the schema alone cost about 6–7 µs
 and 247–286 µs respectively in this comparison. Wall times vary with
-machine load. The large list parse was slower in this sample. It already
-shared a parser and now selects the root per element. The main savings
+machine load.
+
+\* A later comparison did not reproduce this slowdown. It built the
+library at cbeed4a, the commit before parser preparation, and at a5bab17,
+a later main that also includes other parser changes (such as #249's
+numeric handling), so it does not isolate parser preparation alone. Each
+run took the median of 41 samples of 40 `parse` calls with the same
+schemas, three runs per revision. The large list parse took 377–404 µs at
+cbeed4a and 380–399 µs at a5bab17, mostly the schema load that both do
+once per request. The small list parse took 28.5–29.2 µs and 31.7–34.9 µs.
+Skipping the per-element root selection when the root is unchanged did
+not measurably change either list case at a5bab17, so the parser still
+selects the root for every element. Repeated puts took 196–201 → 36–39 µs
+(small) and 5.6 ms → 363–373 µs (large).
+
+The main savings
 come from avoiding 15 redundant schema loads for separate puts and
 list formatting. Execution does no parser setup. Keeping the parser
 local to one call also bounds the lifetime of retained builder storage
