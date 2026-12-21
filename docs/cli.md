@@ -1,11 +1,35 @@
 # `fbrequest` command-line tool
 
-A thin, Unix-style wrapper around the library: it applies a single
-put/patch/delete request to a FlatBuffers binary. It reads the input from a file
-or stdin, and writes the result to stdout, a file, or back to the input file in
-place.
+The CLI reads a FlatBuffers binary from a file or stdin. Edits produce a
+binary document. Read-only commands print one JSON line on stdout.
 
-## Synopsis
+## Read-only commands
+
+```text
+fbrequest --schema SCHEMA.bfbs --get PATH [INPUT]
+fbrequest --schema SCHEMA.bfbs --exists PATH [INPUT]
+```
+
+Omit `INPUT` or pass `-` for stdin. Supply one reflected path, without a
+request verb. For example, `fbrequest -s player.bfbs --get health player.bin`
+might print `{"stored":false,"value":100}` for an omitted default. With no
+reachable parent the same query prints `{"stored":false,"value":null}`.
+An explicitly stored default has `"stored":true`. The `--exists` mode
+prints only `true` or `false`. Both answers have exit status 0.
+
+Scalar values use JSON booleans, numbers and escaped strings. Enum values
+use ordinals. Use a reader that preserves 64-bit integers. Non-finite
+floats use the strings `"inf"`, `"-inf"` and `"nan"`. Sequences report
+`{"size":3}` and objects report their type, for example
+`{"object":"app.Player"}`. Use a deeper path to read a member. Union
+endpoints include `activeMember` when the discriminator is available.
+
+Invalid paths, malformed buffers and strings that cannot be encoded as
+JSON give exit status 1. Combining read modes or requesting `--output`
+or `--in-place` during a read gives exit status 2. A valid path with no
+stored value is a successful read.
+
+## Edit synopsis
 
 ```
 fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] REQUEST [INPUT]

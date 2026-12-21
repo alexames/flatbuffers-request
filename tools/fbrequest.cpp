@@ -6,6 +6,8 @@
 // against the given schema, and writes the result to stdout, a file, or back
 // to the input file in place.
 
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
@@ -14,11 +16,15 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "cxxopts.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/util.h"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -75,15 +81,79 @@ void setBinaryStdio() {
 #endif
 }
 
+// Stage a complete line so an invalid string never leaves partial JSON.
+bool appendValue(const fbrequest::ReadResult& result, std::string& out) {
+  return std::visit(
+      [&]<typename T>(T value) {
+        if constexpr (std::is_same_v<T, std::monostate>)
+          out += "null";
+        else if constexpr (std::is_same_v<T, bool>)
+          out += value ? "true" : "false";
+        else if constexpr (std::is_same_v<T, double>) {
+          if (!std::isfinite(value)) {
+            out += std::isnan(value) ? "\"nan\""
+                   : value < 0       ? "\"-inf\""
+                                     : "\"inf\"";
+          } else {
+            char buf[64];
+            const auto end = std::to_chars(buf, buf + sizeof(buf), value);
+            if (end.ec != std::errc{}) return false;
+            out.append(buf, end.ptr);
+          }
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+          return flatbuffers::EscapeString(value.data(), value.size(), &out,
+                                           false, false);
+        } else if constexpr (std::is_same_v<T, fbrequest::Sequence>) {
+          out += "{\"size\":" + std::to_string(value.size) + "}";
+        } else if constexpr (std::is_same_v<T, fbrequest::Object>) {
+          out += "{\"object\":\"" + value.definition->name()->str() + "\"}";
+        } else
+          out += std::to_string(value);
+        return true;
+      },
+      result.value);
+}
+
+int inspect(const reflection::Schema& schema, const Bytes& input,
+            std::string_view path, bool presenceOnly) {
+  auto result = fbrequest::get(schema, input, path);
+  if (!result) {
+    const auto& error = result.error();
+    std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
+              << error.message << '\n';
+    return kRuntimeError;
+  }
+  std::string line = result->stored ? "true" : "false";
+  if (!presenceOnly) {
+    line = "{\"stored\":" + line + ",\"value\":";
+    if (!appendValue(*result, line)) {
+      std::cerr << "fbrequest: cannot represent value as JSON\n";
+      return kRuntimeError;
+    }
+    if (result->activeMember)
+      line +=
+          ",\"activeMember\":\"" + result->activeMember->name()->str() + "\"";
+    line += '}';
+  }
+  std::cout << line << '\n' << std::flush;
+  if (!std::cout) {
+    std::cerr << "fbrequest: failed to write to stdout\n";
+    return kRuntimeError;
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  cxxopts::Options options(
-      "fbrequest", "Apply a put/patch/delete request to a FlatBuffers binary.");
+  cxxopts::Options options("fbrequest",
+                           "Inspect or edit a FlatBuffers binary.");
   // clang-format off
   options.add_options()
     ("s,schema", "Binary reflection schema (.bfbs) [required]",
      cxxopts::value<std::string>())
+    ("get", "Read PATH and print its presence and value as JSON")
+    ("exists", "Print true or false for storage at PATH")
     ("o,output", "Write the result to FILE (default: stdout)",
      cxxopts::value<std::string>(), "FILE")
     ("ignore-missing", "Keep the original bytes for an absent standalone delete")
@@ -95,7 +165,7 @@ int main(int argc, char** argv) {
      cxxopts::value<std::string>());
   // clang-format on
   options.parse_positional({"request", "input"});
-  options.positional_help("REQUEST [INPUT]");
+  options.positional_help("REQUEST|PATH [INPUT]");
   options.show_positional_help();
 
   cxxopts::ParseResult args;
@@ -116,7 +186,7 @@ int main(int argc, char** argv) {
     return kUsageError;
   }
   if (args.count("request") == 0U) {
-    std::cerr << "fbrequest: a REQUEST argument is required\n\n"
+    std::cerr << "fbrequest: a REQUEST or PATH argument is required\n\n"
               << options.help() << '\n';
     return kUsageError;
   }
@@ -127,6 +197,13 @@ int main(int argc, char** argv) {
   const bool haveInputFile =
       args.count("input") != 0U && args["input"].as<std::string>() != "-";
 
+  const bool get = args.count("get") != 0U;
+  const bool exists = args.count("exists") != 0U;
+  if ((get && exists) || ((get || exists) && (inPlace || haveOutput))) {
+    std::cerr
+        << "fbrequest: choose one read mode without --output or --in-place\n";
+    return kUsageError;
+  }
   if (inPlace && haveOutput) {
     std::cerr << "fbrequest: --in-place cannot be combined with --output\n";
     return kUsageError;
@@ -161,6 +238,7 @@ int main(int argc, char** argv) {
     std::cerr << "fbrequest: failed to read input\n";
     return kRuntimeError;
   }
+  if (get || exists) return inspect(owner->schema(), *input, request, exists);
 
   const auto parsed = fbrequest::parse(owner->schema(), request);
   const auto edited =
