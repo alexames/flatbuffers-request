@@ -193,6 +193,7 @@ TEST(NestedDocument, ChecksEmbeddedRootsWithSharedDepthBudget) {
   table NestedDocument {
   v:int;
   payload:[ubyte] (nested_flatbuffer: "NestedDocument");
+  d:double;
 }
   root_type NestedDocument;)";
   flatbuffers::IDLOptions opts;
@@ -214,6 +215,28 @@ TEST(NestedDocument, ChecksEmbeddedRootsWithSharedDepthBudget) {
   flatbuffers::FlatBufferBuilder b;
   b.Finish(matcher_test::CreateNestedDocument(b, 5));
   ByteBuffer leaf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  // A plain byte vector need only be 4-aligned. The double is 8-aligned
+  // relative to the embedded buffer even when its absolute address is not.
+  flatbuffers::FlatBufferBuilder inner;
+  inner.Finish(matcher_test::CreateNestedDocument(inner, 1, 0, 3.5));
+  bool sawMisaligned = false;
+  for (size_t pad = 1; pad <= 4; ++pad) {
+    flatbuffers::FlatBufferBuilder outer;
+    outer.CreateVector(ByteBuffer(pad));
+    auto payload =
+        outer.CreateVector(inner.GetBufferPointer(), inner.GetSize());
+    outer.Finish(matcher_test::CreateNestedDocument(outer, 1, payload));
+    ByteBuffer doc(outer.GetBufferPointer(),
+                   outer.GetBufferPointer() + outer.GetSize());
+    const auto* root =
+        flatbuffers::GetRoot<matcher_test::NestedDocument>(doc.data());
+    sawMisaligned |= (root->payload()->data() - doc.data()) % 8 == 4;
+    ASSERT_TRUE(generated(doc));
+    EXPECT_TRUE(verifyBuffer(schema, doc));
+    EXPECT_TRUE(edit(schema, doc, "put v 2"));
+    EXPECT_TRUE(copyBuffer(schema, doc));
+  }
+  EXPECT_TRUE(sawMisaligned);
   auto input = wrap(leaf);
   ASSERT_TRUE(generated(input));
   ASSERT_TRUE(verifyBuffer(schema, input));

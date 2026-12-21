@@ -196,6 +196,7 @@ table TestSchema {
 table NestedDocument {
   v:int;
   payload:[ubyte] (nested_flatbuffer: "NestedDocument");
+  d:double;
 }
 
 root_type TestSchema;
