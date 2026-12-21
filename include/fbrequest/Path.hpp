@@ -1,0 +1,50 @@
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "flatbuffers/reflection.h"
+
+namespace fbrequest {
+// Owns the spelling and offsets. The schema must outlive this path. Numeric
+// offsets compare only within the same schema instance.
+class Path {
+ public:
+  [[nodiscard]] const reflection::Schema& schema() const { return *schema_; }
+  [[nodiscard]] const reflection::Field& field() const { return *field_; }
+  [[nodiscard]] const reflection::Object* object() const { return object_; }
+  [[nodiscard]] bool isElement() const { return element_; }
+  [[nodiscard]] reflection::BaseType type() const {
+    const auto* t = field_->type();
+    return element_ ? t->element() : t->base_type();
+  }
+  [[nodiscard]] std::string_view text() const { return text_; }
+  [[nodiscard]] std::span<const uint32_t> offsets() const { return offsets_; }
+  [[nodiscard]] bool operator==(const Path& other) const {
+    return schema_ == other.schema_ && offsets_ == other.offsets_;
+  }
+  [[nodiscard]] bool isDescendantOf(const Path& parent) const {
+    return schema_ == parent.schema_ && offsets_.size() > parent.offsets_.size()
+           && std::equal(parent.offsets_.begin(), parent.offsets_.end(),
+                         offsets_.begin());
+  }
+  [[nodiscard]] std::optional<Path> append(std::string_view relative) const;
+
+ private:
+  friend std::optional<Path> resolvePath(const reflection::Schema&,
+                                         std::string_view);
+  Path() = default;
+  const reflection::Schema* schema_{};
+  const reflection::Field* field_{};
+  const reflection::Object* object_{};
+  bool element_{};
+  std::string text_;
+  std::vector<uint32_t> offsets_;
+};
+[[nodiscard]] std::optional<Path> resolvePath(const reflection::Schema& schema,
+                                              std::string_view text);
+}  // namespace fbrequest

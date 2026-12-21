@@ -48,6 +48,7 @@ cpp_library(
     SOURCES
         PUBLIC
             fbrequest/Error.hpp
+            fbrequest/Path.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
         PRIVATE
