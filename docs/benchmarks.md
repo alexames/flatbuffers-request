@@ -7,6 +7,34 @@ would carry the counter into consumers. Disable install rules in this
 build and use the default `FBREQUEST_BUILD_BENCHMARKS=OFF` for distribution.
 Only `PatchBenchmark` and `SubtreeBenchmark` link the allocation tracker.
 
+## Table parser reuse
+
+An MSVC Release comparison on Windows x64 used three tables
+(`A{x:int}`, `B{y:int}`, `R{a:A,b:B,rows:[A]}`) and a larger version
+with 100 additional tables containing an integer, string and double
+vector. Each sample warmed up once and averaged 40 calls. The rows
+below give microseconds per call before and after preparing a private
+parser once per request. Formatting includes `describe` and `format`.
+Execution applies a prepared request to an empty document.
+
+| Schema | 16 values | Parse | Format | Execute |
+| --- | --- | ---: | ---: | ---: |
+| Small | Repeated put of A | 139 → 24 | 148 → 38 | 8.5 → 8.6 |
+| Small | Alternating A and B | 134 → 24 | 150 → 30 | 12 → 9.7 |
+| Small | One list of A | 26 → 20 | 157 → 26 | 4.5 → 3.7 |
+| Large | Repeated put of A | 3433 → 264 | 3099 → 274 | 8.5 → 7.3 |
+| Large | Alternating A and B | 3115 → 253 | 2890 → 293 | 12 → 12 |
+| Large | One list of A | 210 → 351 | 2750 → 367 | 3.5 → 3.9 |
+
+Creating a parser and deserializing the schema alone cost about 6–7 µs
+and 247–286 µs respectively in this comparison. Wall times vary with
+machine load. The large list parse was slower in this sample. It already
+shared a parser and now selects the root per element. The main savings
+come from avoiding 15 redundant schema loads for separate puts and
+list formatting. Execution does no parser setup. Keeping the parser
+local to one call also bounds the lifetime of retained builder storage
+and avoids shared mutable state or a persistent schema cache.
+
 ## Patch benchmark
 
 Run the Release benchmark three times on the same machine. Supply the

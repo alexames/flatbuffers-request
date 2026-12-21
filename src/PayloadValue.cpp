@@ -956,10 +956,19 @@ bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder) {
   return takeValue(text, builder, 0);
 }
 
-bool fbrequest::detail::parseTableJson(flatbuffers::Parser& parser,
-                                       const reflection::Schema& schema,
-                                       const reflection::Object& root,
-                                       std::string_view text) {
+bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
+                                           std::string_view text) {
+  const auto& schema = schema_;
+  if (!parser_) {
+    parser_ = std::make_unique<flatbuffers::Parser>();
+    parser_->opts.require_json_eof = requireEnd_;
+    if (!prepareTableParser(*parser_, schema)) return false;
+  }
+  // ParseJson resets the input cursor. A failure ends this call's traversal.
+  auto& parser = *parser_;
+  parser.error_.clear();
+  parser.builder_.Clear();
+  if (!parser.SetRootType(root.name()->c_str())) return false;
   flexbuffers::Builder tokens;
   auto remaining = text;
   if (!takeValue(remaining, tokens, 0, true)) return false;

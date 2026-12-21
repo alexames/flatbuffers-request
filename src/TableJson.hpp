@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string_view>
 
 #include "flatbuffers/idl.h"
@@ -11,10 +12,8 @@ namespace fbrequest::detail {
 // sorting only on the parser's private schema. The checked editor still uses
 // the original reflection metadata to enforce key order on the final result.
 inline bool prepareTableParser(flatbuffers::Parser& parser,
-                               const reflection::Schema& schema,
-                               const reflection::Object& root) {
-  if (!parser.Deserialize(&schema) || !parser.SetRootType(root.name()->c_str()))
-    return false;
+                               const reflection::Schema& schema) {
+  if (!parser.Deserialize(&schema)) return false;
   // Reconstructed schema defaults can lose precision. Even exact equality
   // would conflate the two signs of zero. Keep every supplied scalar.
   parser.builder_.ForceDefaults(true);
@@ -30,8 +29,22 @@ inline bool prepareTableParser(flatbuffers::Parser& parser,
   return true;
 }
 
-// Input is the remaining suffix of a NUL-terminated request.
-bool parseTableJson(flatbuffers::Parser& parser,
-                    const reflection::Schema& schema,
-                    const reflection::Object& root, std::string_view text);
+// One private parser per parse or describe call, allocated on the first
+// table. Parsed bytes remain valid only until the next value.
+class TableParser {
+ public:
+  TableParser(const reflection::Schema& schema, bool requireEnd)
+      : schema_(schema), requireEnd_(requireEnd) {}
+  // Input is a suffix of a NUL-terminated request.
+  bool parse(const reflection::Object& root, std::string_view text);
+  auto bytes() const { return parser_->builder_.GetBufferSpan(); }
+  size_t consumed() const {
+    return static_cast<size_t>(parser_->BytesConsumed());
+  }
+
+ private:
+  const reflection::Schema& schema_;
+  bool requireEnd_;
+  std::unique_ptr<flatbuffers::Parser> parser_;
+};
 }  // namespace fbrequest::detail
