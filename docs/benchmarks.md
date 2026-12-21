@@ -30,17 +30,18 @@ Creating a parser and deserializing the schema alone cost about 6–7 µs
 and 247–286 µs respectively in this comparison. Wall times vary with
 machine load.
 
-\* The large list parse did not regress. A later run with the same schemas
-built the library at the commit before parser preparation and at the
-change, then took the median of 41 samples of 40 `parse` calls, three runs
-each. The large list parse took 377–404 µs before and 380–399 µs after,
-mostly the schema load that both versions do once per request. The 210 µs
-sample above was not reproducible. The small list parse rose from
-28.5–29.2 µs to 31.7–34.9 µs. Skipping the per-element root selection
-when the root is unchanged did not measurably change either list case,
-so the parser still selects the root for every element. The same run
-confirmed the repeated-put savings: 196–201 → 36–39 µs (small) and
-5.6 ms → 363–373 µs (large).
+\* A later comparison did not reproduce this slowdown. It built the
+library at cbeed4a, the commit before parser preparation, and at a5bab17,
+a later main that also includes other parser changes (such as #249's
+numeric handling), so it does not isolate parser preparation alone. Each
+run took the median of 41 samples of 40 `parse` calls with the same
+schemas, three runs per revision. The large list parse took 377–404 µs at
+cbeed4a and 380–399 µs at a5bab17, mostly the schema load that both do
+once per request. The small list parse took 28.5–29.2 µs and 31.7–34.9 µs.
+Skipping the per-element root selection when the root is unchanged did
+not measurably change either list case at a5bab17, so the parser still
+selects the root for every element. Repeated puts took 196–201 → 36–39 µs
+(small) and 5.6 ms → 363–373 µs (large).
 
 The main savings
 come from avoiding 15 redundant schema loads for separate puts and
