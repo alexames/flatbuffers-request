@@ -268,6 +268,54 @@ TEST(TypedComposites, OwnsSpansAndReplaysScopedReplacements) {
   EXPECT_FALSE(put(schema, "i64_vector", std::span{big}));
 }
 
+TEST(TypedComposites, EnumOrdinalsAndFixedArrayPrefixesReplayLikeText) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  auto input = edit(schema, {b.GetBufferPointer(), b.GetSize()},
+                    "put object.nested.inner.arr [1,2,3]");
+  ASSERT_TRUE(input);
+  auto path = resolvePath(schema, "object.nested.inner.arr");
+  ASSERT_TRUE(path);
+  int prefix[]{-32768, 32767};
+  const Value saved = std::span{prefix};
+  prefix[0] = 40000;
+  using matcher_test::Color;
+  const Color colors[]{Color::Green, Color::Blue};
+  auto request = PatchBuilder(schema, "object")
+                     .put(*path, saved)
+                     .put("color", Color::Blue)
+                     .put("color_vector", std::span{colors})
+                     .insert("color_vector[1]", Color::Red)
+                     .finish();
+  ASSERT_TRUE(request) << request.error().message;
+  auto actual = edit(schema, *input, request->view());
+  auto expected =
+      edit(schema, *input,
+           "patch object {put nested.inner.arr [-32768,32767]; put color 5; "
+           "put color_vector [4,5]; insert color_vector[1] 0}");
+  ASSERT_TRUE(actual && expected);
+  EXPECT_EQ(*actual, *expected);
+  EXPECT_EQ(std::get<int64_t>(
+                get(schema, *actual, "object.nested.inner.arr[2]")->value),
+            3);
+  auto description = describe(schema, request->view());
+  ASSERT_TRUE(description);
+  EXPECT_EQ(*actual, edit(schema, *input, description->format()).value());
+  EXPECT_FALSE(put(*path, std::span{prefix}));
+  EXPECT_FALSE(put(*path, std::span<const int>{}));
+  const int oversized[]{1, 2, 3, 4};
+  EXPECT_FALSE(put(*path, std::span{oversized}));
+  enum class Signed : int { negative = -1 };
+  enum class Unsigned : uint64_t { max = UINT64_MAX };
+  EXPECT_FALSE(put(schema, "color", Signed::negative));
+  EXPECT_TRUE(put(schema, "i8", Signed::negative));
+  EXPECT_TRUE(put(schema, "ui64", Unsigned::max));
+  EXPECT_FALSE(put(schema, "i64", Unsigned::max));
+}
+
 TEST(TypedComposites, ChecksFinishedTablesAndPreservesExplicitDefaults) {
   std::string bfbs;
   ASSERT_TRUE(test::loadTestSchema(bfbs));

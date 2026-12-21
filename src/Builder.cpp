@@ -44,7 +44,9 @@ struct detail::ValueEncoder {
                         || std::is_arithmetic_v<T>) {
             scalar(b, value);
           } else {
-            if (path.isElement() || type->base_type() != reflection::Vector)
+            if (path.isElement()
+                || (type->base_type() != reflection::Vector
+                    && type->base_type() != reflection::Array))
               return false;
             const bool strings =
                 std::same_as<typename T::value_type, std::string>;
