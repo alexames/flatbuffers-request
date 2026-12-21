@@ -111,6 +111,25 @@ flatbuffers::Offset<wire::Patch> packPatch(flatbuffers::FlatBufferBuilder& b,
   return wire::CreatePatch(b, b.CreateVector(prefix), b.CreateVector(types),
                            b.CreateVector(operations));
 }
+// Old requests may contain a put replacing its enclosing patch. Such
+// bytes remain replayable, but have no relative path to spell in text.
+std::optional<Error> checkChildren(const wire::PatchT& patch) {
+  for (size_t i = 0; i < patch.updates.size(); ++i) {
+    const auto& child = patch.updates[i];
+    if (const auto* nested = child.AsPatch()) {
+      if (auto error = checkChildren(*nested)) {
+        error->operations.insert(error->operations.begin(), i);
+        return error;
+      }
+    } else if ((child.AsPut() && child.AsPut()->offsets.empty())
+               || (child.AsDelete() && child.AsDelete()->offsets.empty())) {
+      Error error{ErrorCode::InvalidPath, "put and delete need a named target"};
+      error.operations.push_back(i);
+      return error;
+    }
+  }
+  return std::nullopt;
+}
 }  // namespace
 std::expected<Request, Error> put(const reflection::Schema& schema,
                                   std::string_view path, const Value& value) {
@@ -185,6 +204,9 @@ PatchBuilder& PatchBuilder::appendRoot(Update update) {
                 "put and delete must target a descendant of the patch scope"};
     error.path = scope_;
     return fail(std::move(error));
+  }
+  if (const auto* patch = update.AsPatch()) {
+    if (auto error = checkChildren(*patch)) return fail(std::move(*error));
   }
   path.erase(path.begin(), path.begin() + prefix_.size());
   updates_.push_back(std::move(update));

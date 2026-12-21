@@ -908,6 +908,16 @@ TEST(PatchComposition, ReplaceScopeFromParentAndKeepWireReplay) {
       b, wire::CreateRequest(b, Operation::Patch, scope.Union()));
   auto replay = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
   ASSERT_TRUE(replay);
+  for (auto scopeName : {"", "child", "child.child"}) {
+    auto rejected = PatchBuilder(schema, scopeName)
+                        .put("x", 1)
+                        .append(*replay)
+                        .put("x", 9)
+                        .finish();
+    ASSERT_FALSE(rejected);
+    EXPECT_EQ(rejected.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(rejected.error().operations, (std::vector<size_t>{1, 0}));
+  }
   auto restored = edit(schema, input, *replay);
   ASSERT_TRUE(restored) << restored.error().message;
   auto replaced = edit(schema, input, putChild->view());
