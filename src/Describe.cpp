@@ -283,12 +283,8 @@ std::expected<RequestDescription, Error> describeOperation(
     const reflection::Schema& schema, const reflection::Object* scope,
     std::string prefix, Operation type, const void* op) {
   RequestDescription result{type, {}, {}, {}};
-  const auto* offsets = (type == Operation::Put || type == Operation::Insert)
-                            ? wireWrite(type, op).offsets
-                        : type == Operation::Delete
-                            ? static_cast<const Delete*>(op)->offsets()
-                            : static_cast<const Patch*>(op)->offsets();
-  auto target = validatePath(&schema, scope, type, operationPath(offsets),
+  const auto node = decodeOperation(type, op);
+  auto target = validatePath(&schema, scope, type, operationPath(node.offsets),
                              nullptr, &result.path);
   if (!target) return std::unexpected(target.error());
   if (!result.path.empty()) {
@@ -308,7 +304,7 @@ std::expected<RequestDescription, Error> describeOperation(
       return std::unexpected(std::move(error));
     }
   } else if (type == Operation::Patch) {
-    const auto* patch = static_cast<const Patch*>(op);
+    const auto* patch = node.patch;
     for (uoffset_t i = 0; i < patch->updates()->size(); ++i) {
       auto child = describeOperation(schema, *target, prefix,
                                      patch->updates_type()->Get(i),

@@ -8,66 +8,6 @@
 
 namespace fbrequest {
 namespace {
-// Count each envelope once and bound the composed offset path, including
-// enclosing patch prefixes. Never follow an unknown union discriminant.
-std::expected<void, Error> checkOperation(Operation type, const void* op,
-                                          const Limits& limits, size_t depth,
-                                          size_t pathLeft, size_t& left) {
-  const auto malformed = [] {
-    return std::unexpected(
-        Error{ErrorCode::InvalidRequest, "missing or invalid operation data"});
-  };
-  const auto exceeded = [] {
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "request exceeds operation or path limits"});
-  };
-  if (!op) return malformed();
-  if (!left) return exceeded();
-  --left;
-  const flatbuffers::Vector<uint32_t>* path = nullptr;
-  const wire::Patch* patch = nullptr;
-  switch (type) {
-    case Operation::Insert: {
-      const auto* insert = static_cast<const wire::Insert*>(op);
-      if (!insert->payload()) return malformed();
-      path = insert->offsets();
-      break;
-    }
-    case Operation::Put: {
-      const auto* put = static_cast<const wire::Put*>(op);
-      if (!put->payload()) return malformed();
-      path = put->offsets();
-      break;
-    }
-    case Operation::Delete:
-      path = static_cast<const wire::Delete*>(op)->offsets();
-      break;
-    case Operation::Patch:
-      patch = static_cast<const wire::Patch*>(op);
-      path = patch->offsets();
-      break;
-    default:
-      return malformed();
-  }
-  if (!path) return malformed();
-  if (path->size() > pathLeft) return exceeded();
-  if (!patch) return {};
-  const auto* types = patch->updates_type();
-  const auto* updates = patch->updates();
-  if (!types || !updates || types->size() != updates->size())
-    return malformed();
-  if (depth >= limits.maxPatchDepth) return exceeded();
-  for (flatbuffers::uoffset_t i = 0; i < updates->size(); ++i) {
-    auto result = checkOperation(types->Get(i), updates->Get(i), limits,
-                                 depth + 1, pathLeft - path->size(), left);
-    if (!result) {
-      auto& indices = result.error().operations;
-      indices.insert(indices.begin(), i);
-      return result;
-    }
-  }
-  return {};
-}
 // Called after shape validation. Wrapping one deletion in patch scopes
 // preserves the same element-shift guarantee as a top-level delete.
 bool singleDeletion(RequestView request) {
@@ -82,20 +22,6 @@ bool singleDeletion(RequestView request) {
   return type == Operation::Delete;
 }
 }  // namespace
-
-std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
-                                              RequestView request,
-                                              const Limits& limits) {
-  if (request.bytes().size() > limits.maxRequestBytes)
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "serialized request exceeds byte limit"});
-  auto remaining = limits.maxOperations;
-  auto check =
-      checkOperation(request.operation(), request.serialized().operation(),
-                     limits, 0, limits.maxPathDepth, remaining);
-  if (!check) detail::locateError(schema, request, check.error());
-  return check;
-}
 
 std::expected<DocumentView, Error> editInto(
     flatbuffers::FlatBufferBuilder& destination,
