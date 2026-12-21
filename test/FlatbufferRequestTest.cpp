@@ -44,6 +44,28 @@ std::ostream& operator<<(std::ostream& out, const TestArgs& args) {
   return out;
 }
 
+TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto path = fbb.CreateVector(std::vector<uint32_t>{4});
+  serialized::FinishRequestBuffer(
+      fbb,
+      serialized::CreateRequest(fbb, Operation::Delete,
+                                serialized::CreateDelete(fbb, path).Union()));
+  auto bytes = ByteBuffer(fbb.GetBufferPointer(),
+                          fbb.GetBufferPointer() + fbb.GetSize());
+  auto borrowed = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(borrowed);
+  EXPECT_EQ(borrowed->bytes().data(), bytes.data());
+  auto owned = fbrequest::Request::fromBytes(bytes);
+  ASSERT_TRUE(owned);
+  EXPECT_NE(owned->bytes().data(), bytes.data());
+  EXPECT_EQ(owned->operation(), Operation::Delete);
+  EXPECT_EQ(owned->serialized().operation_as_Delete()->offsets()->Get(0), 4U);
+  bytes.resize(3);
+  EXPECT_FALSE(RequestView::fromBytes(bytes));
+  EXPECT_FALSE(fbrequest::Request::fromBytes(bytes));
+}
+
 // Whether `request`, a serialized Request, passes the generated Request
 // verifier, which `tryApplyRequest` takes as its precondition.
 bool verifiesAsRequest(const ByteBuffer& request) {

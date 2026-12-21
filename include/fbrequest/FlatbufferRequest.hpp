@@ -5,13 +5,10 @@
 #include <string_view>
 #include <vector>
 
-#include "fbrequest/FlatbufferRequest_generated.h"
+#include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
-
-// Owned storage for a serialized flatbuffer.
-using ByteBuffer = std::vector<uint8_t>;
 
 // Deep-copies the table at `ptr` (interpreted against `schema`'s root type)
 // into `fbb`, finishing the buffer. Returns the offset of the copied root.

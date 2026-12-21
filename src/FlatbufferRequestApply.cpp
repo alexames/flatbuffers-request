@@ -34,7 +34,6 @@ using serialized::FinishRequestBuffer;
 using serialized::Operation;
 using serialized::Patch;
 using serialized::Put;
-using serialized::Request;
 
 static uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
                                  const reflection::Schema* schema,
@@ -2268,8 +2267,8 @@ static uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
 
 fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Request* request, bool useStringPooling,
-    uint64_t largestGrownVectorBytes) {
+    const Table* sourceTable, const serialized::Request* request,
+    bool useStringPooling, uint64_t largestGrownVectorBytes) {
   const auto* rootTableDef = schema->root_table();
   if (not wellFormed(schema, rootTableDef, request->operation_type(),
                      request->operation())) {
@@ -2318,7 +2317,8 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
 
 fbrequest::ApplyResult fbrequest::tryApplyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Request* request, bool useStringPooling) {
+    const Table* sourceTable, const serialized::Request* request,
+    bool useStringPooling) {
   return tryApplyRequestGrowingWithin(fbb, schema, sourceTable, request,
                                       useStringPooling,
                                       kLargestGrownVectorBytes);
@@ -2331,7 +2331,8 @@ bool fbrequest::verifyBuffer(const reflection::Schema* schema,
 
 flatbuffers::Offset<const flatbuffers::Table*> fbrequest::applyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Request* request, bool useStringPooling) {
+    const Table* sourceTable, const serialized::Request* request,
+    bool useStringPooling) {
   return tryApplyRequest(fbb, schema, sourceTable, request, useStringPooling)
       .root;
 }
