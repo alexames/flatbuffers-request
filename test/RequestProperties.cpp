@@ -235,6 +235,94 @@ TEST(RequestProperties, RefusesToLoseExplicitDefaultsInTableJson) {
   EXPECT_EQ(result.error().path, "child");
 }
 
+TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Child { a:int; b:double; text:string (required); }
+    union Choice { Child }
+    table Root { child:Child (required); data:[long]; other:string; choice:Choice; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse(
+      R"({child:{a:7,b:2.5,text:"same"}, data:[1,2,3],other:"same"})"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  const auto original = input;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool pooling : {false, true}) {
+    EditOptions options;
+    options.useStringPooling = pooling;
+    for (auto [first, second] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"put child.a 0", "put child.b 1.2345678901234567"},
+             {"put data[2] -1", "put data[0] 9223372036854775807"},
+             {"put child.a 2", "put child.a 3"},
+             {"put data[4] 9", "put data[3] 4"},
+             {"delete data[0]", "put data[1] 5"},
+             {R"(put choice.Child {text:"same"})", "put choice.Child.a 1"}}) {
+      SCOPED_TRACE(first);
+      // A nested wrapper around just the second child forces the ordered
+      // path while preserving the same final copy and pooling policy.
+      auto direct = "patch {" + first + "; " + second + "}";
+      auto ordered = "patch {" + first + "; patch {" + second + "}}";
+      const auto expected = edit(schema, input, ordered, options);
+      ASSERT_TRUE(expected) << expected.error().message;
+      expectSame(expected, edit(schema, input, direct, options));
+      auto small = options;
+      small.limits.maxOutputBytes = expected->size() - 1;
+      expectSame(edit(schema, input, ordered, small),
+                 edit(schema, input, direct, small));
+    }
+    options.limits.maxVectorBytes = 1;
+    auto nested =
+        edit(schema, input, "patch child {put a 0; put b 9.25}", options);
+    ASSERT_TRUE(nested);
+    EXPECT_TRUE(exists(schema, *nested, "child.a").value());
+    EXPECT_EQ(std::get<double>(get(schema, *nested, "child.b").value().value),
+              9.25);
+    auto limited =
+        edit(schema, input, "patch {put data[0] 4; put data[3] 5}", options);
+    ASSERT_FALSE(limited);
+    EXPECT_EQ(limited.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(limited.error().operations, std::vector<size_t>{1});
+    auto missed = edit(
+        schema, input,
+        "patch {patch child {put a 1; put b 2}; delete data[99]}", options);
+    ASSERT_FALSE(missed);
+    EXPECT_EQ(missed.error().code, ErrorCode::NotStored);
+    EXPECT_EQ(missed.error().operations, std::vector<size_t>{1});
+  }
+  auto patch =
+      parse(schema, "patch {delete data[99]; patch child {put a 1; put b 2}}");
+  ASSERT_TRUE(patch);
+  auto corrupt = std::move(*patch).release();
+  const auto* parent = wire::GetRequest(corrupt.data())->operation_as_Patch();
+  const auto* child =
+      static_cast<const wire::Patch*>(parent->updates()->Get(1));
+  const auto* payload =
+      static_cast<const wire::Put*>(child->updates()->Get(1))->payload();
+  std::fill_n(corrupt.data() + (payload->data() - corrupt.data()),
+              payload->size(), uint8_t{0});
+  auto view = RequestView::fromBytes(corrupt);
+  ASSERT_TRUE(view);
+  auto result = edit(schema, input, *view);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::Refused);
+  EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 1}));
+  flatbuffers::FlatBufferBuilder dest;
+  dest.CreateString("existing");
+  const auto before = dest.GetSize();
+  EXPECT_EQ(tryApplyRequest(dest, schema,
+                            *flatbuffers::GetAnyRoot(input.data()), *view)
+                .outcome,
+            ApplyOutcome::Refused);
+  EXPECT_EQ(dest.GetSize(), before);
+  EXPECT_EQ(input, original);
+}
+
 TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {
   flatbuffers::IDLOptions opts;
   opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
