@@ -354,10 +354,19 @@ bool verifyObject(const Verification& check,
 
 }  // namespace
 
+#ifdef FBREQUEST_MEASURE_VERIFICATION
+namespace fbrequest::detail {
+thread_local size_t verificationPasses = 0;
+}
+#endif
+
 bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
                           std::span<const uint8_t> bytes, VectorLimit limit,
                           OutputChecks* output) {
+#ifdef FBREQUEST_MEASURE_VERIFICATION
+  ++fbrequest::detail::verificationPasses;
+#endif
   if (bytes.size() < sizeof(uoffset_t)
       || !aligned(bytes.data(), sizeof(uoffset_t))
       or bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {

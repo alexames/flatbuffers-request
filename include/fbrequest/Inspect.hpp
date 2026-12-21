@@ -25,6 +25,9 @@ struct ReadResult {
   const reflection::EnumVal* activeMember = nullptr;
 };
 
+class RequestView;
+struct EditOptions;
+
 // Borrows a verified document and its schema. Both must remain alive and
 // unchanged. Create a new view after editing, swapping or reusing storage.
 class DocumentView {
@@ -44,6 +47,8 @@ class DocumentView {
   [[nodiscard]] std::expected<bool, Error> exists(std::string_view name) const;
 
  private:
+  friend std::expected<DocumentView, Error> editInto(
+      flatbuffers::FlatBufferBuilder&, DocumentView, RequestView, EditOptions);
   DocumentView(const reflection::Schema& schema,
                std::span<const uint8_t> source)
       : schema_(&schema), bytes_(source) {}

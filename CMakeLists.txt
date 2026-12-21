@@ -119,6 +119,17 @@ target_compile_features(FlatbuffersRequest PUBLIC cxx_std_23)
 # Command-line tool
 # ---------------------------------------------------------------------------
 if(FBREQUEST_BUILD_BENCHMARKS)
+  target_compile_definitions(FlatbuffersRequest PRIVATE FBREQUEST_MEASURE_VERIFICATION)
+  cpp_binary(
+      TARGET DocumentBenchmark
+      SOURCE_DIR "tools"
+      SOURCES
+          "DocumentBenchmark.cpp"
+      DEPENDENCIES
+          PRIVATE
+              FlatbuffersRequest
+              flatbuffers::flatbuffers
+  )
   cpp_binary(
       TARGET PatchBenchmark
       SOURCE_DIR "tools"

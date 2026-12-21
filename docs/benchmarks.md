@@ -31,3 +31,30 @@ retain ordered execution. In a follow-up run on the same Windows host, the
 1 MiB case averaged 615 microseconds for two independent puts and 641 for
 four. Destination allocations stayed unchanged. Treat this as a local
 observation since the benchmark also measures allocator and machine load.
+
+## Verification reuse
+
+Build the `DocumentBenchmark` target with `FBREQUEST_BUILD_BENCHMARKS=ON`
+and run it without arguments. It measures 16 reads through resolved paths,
+16 finished copies or 16 edits alternating two builders. The source is a
+vector of tables, each holding a scalar. Each edit puts a root scalar.
+View timings include the initial verification. A benchmark-only counter
+in `verifyTableStructure` checks the expected number of passes. It excludes
+copy fidelity checks, request validation and path traversal.
+
+Windows x64, Core i9-14900HX, MSVC 19.44 Release, FlatBuffers 25.12.19.
+Times are median microseconds per 16-operation loop over three runs of
+ten loops each, following one warm-up loop.
+
+| Tables | Operation | Span passes | View passes | Span us | View us |
+|---:|---|---:|---:|---:|---:|
+| 32 | Read | 16 | 1 | 7.42 | 1.02 |
+| 32 | Copy | 16 | 1 | 48.92 | 41.24 |
+| 32 | Edit | 32 | 17 | 58.96 | 49.88 |
+| 2048 | Read | 16 | 1 | 397.01 | 24.06 |
+| 2048 | Copy | 16 | 1 | 3059.44 | 2561.88 |
+| 2048 | Edit | 32 | 17 | 3329.20 | 2804.79 |
+
+The largest gain was in repeated reads. Edits still rebuild the document
+and verify each output. The 2,048-table edit times overlapped across runs.
+The pass counts are deterministic. Timings depend on the machine and load.
