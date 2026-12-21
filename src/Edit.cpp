@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "ApplyInternal.hpp"
 #include "ElementIndex.hpp"
 #include "RequestApply.hpp"
 #include "TableCopy.hpp"
@@ -8,18 +9,57 @@
 
 namespace fbrequest {
 namespace {
-// Called after shape validation. Wrapping one deletion in patch scopes
-// preserves the same element-shift guarantee as a top-level delete.
-bool singleDeletion(RequestView request) {
-  auto type = request.operation();
-  auto* operation = request.serialized().operation();
-  while (type == Operation::Patch) {
-    const auto* patch = static_cast<const wire::Patch*>(operation);
-    if (patch->updates()->size() != 1) return false;
-    type = patch->updates_type()->Get(0);
-    operation = patch->updates()->Get(0);
+// Only replay paths after successful application. At this point every
+// deletion removed its target and every insert shifted exactly one suffix.
+void trackChanges(const reflection::Schema& schema,
+                  const reflection::Object* scope, Operation operation,
+                  const void* data, IndexChanges* changes) {
+  if (operation == Operation::Put && changes->children.empty()
+      && changes->shifts.empty())
+    return;
+  const auto node = detail::decodeOperation(operation, data);
+  auto path = detail::operationPath(node.offsets);
+  while (!path.empty()) {
+    if (scope->is_struct()) return;
+    const auto* field = layout::fieldAtOffset(scope, path.front());
+    const auto* type = field->type();
+    auto kind = type->base_type();
+    if (kind != reflection::Obj && kind != reflection::Union
+        && kind != reflection::Vector)
+      return;
+    changes = &changes->children[path.front()];
+    path = path.subspan(1);
+    if (kind == reflection::Vector && !path.empty()) {
+      kind = type->element();
+      if (kind != reflection::Obj && kind != reflection::Union) return;
+      const auto index = path.front();
+      path = path.subspan(1);
+      if ((operation == Operation::Insert || operation == Operation::Delete)
+          && (path.empty()
+              || (kind == reflection::Union && path.size() == 1))) {
+        changes->shifts.push_back({index, operation == Operation::Insert});
+        return;
+      }
+      auto old = changes->original(index);
+      if (!old) return;  // An inserted parent has no inherited key sequences.
+      changes = &changes->children[*old];
+    }
+    if (kind == reflection::Union && !path.empty()) {
+      type = layout::unionMemberType(&schema, type->index(), path.front());
+      changes = &changes->children[path.front()];
+      path = path.subspan(1);
+      kind = type->base_type();
+    }
+    if (kind == reflection::Obj) scope = layout::objectOf(&schema, type);
   }
-  return type == Operation::Delete;
+  if (!node.patch) {
+    // A replacement discards prior shifts within the replaced subtree.
+    *changes = {};
+    return;
+  }
+  for (flatbuffers::uoffset_t i = 0; i < node.patch->updates()->size(); ++i)
+    trackChanges(schema, scope, node.patch->updates_type()->Get(i),
+                 node.patch->updates()->Get(i), changes);
 }
 }  // namespace
 
@@ -69,8 +109,11 @@ std::expected<DocumentView, Error> editInto(
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
+  IndexChanges changes;
+  trackChanges(schema, schema.root_table(), request.operation(),
+               request.serialized().operation(), &changes);
   OutputChecks output{flatbuffers::GetAnyRoot(source.data()),
-                      singleDeletion(request)};
+                      changes.children.empty() ? nullptr : &changes};
   if (!verifyTableStructure(
           &schema, schema.root_table(),
           {destination.GetBufferPointer(), destination.GetSize()}, {},
