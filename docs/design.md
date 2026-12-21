@@ -23,7 +23,7 @@
    walks the target reflection schema and rebuilds the buffer, copying every
    field that is unchanged and substituting the field named by the offset path.
    Everything the path does not reach is copied by the library's own
-   reflection-driven copy ([src/TableCopy.cpp](../src/TableCopy.cpp)); see
+   reflection-driven copy ([src/TableCopy.cpp](../src/TableCopy.cpp), sharing its layout rules with [verification](../src/Verification.cpp)); see
    [Copying what a request does not edit](#copying-what-a-request-does-not-edit).
 
 Splitting parse from apply means a request can be serialized, logged, sent over

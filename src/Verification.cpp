@@ -1,0 +1,214 @@
+#include "ReflectionLayout.hpp"
+#include "TableCopy.hpp"
+
+using namespace fbrequest::layout;
+using flatbuffers::Offset;
+using flatbuffers::Vector;
+using flatbuffers::Verifier;
+namespace {
+bool verifyObject(Verifier& verifier, const reflection::Schema* schema,
+                  const reflection::Object* objectDef, const Table* table);
+
+bool verifyField(Verifier& verifier, const reflection::Schema* schema,
+                 const reflection::Object* objectDef, const Table* table,
+                 const reflection::Field* fieldDef);
+
+// Whether `value`, a union value the verifier has reached through a checked
+// offset, is the member `member` declares.
+bool verifyUnionValue(Verifier& verifier, const reflection::Schema* schema,
+                      int32_t enumIndex, uint32_t member,
+                      const uint8_t* value) {
+  if (member == 0) {
+    // As FlatBuffers' own verifier, which reads nothing stored under NONE.
+    // copiesFaithfully refuses to copy one.
+    return true;
+  }
+  const auto* memberType = unionMemberType(schema, enumIndex, member);
+  if (memberType == nullptr) {
+    return false;
+  }
+  switch (memberType->base_type()) {
+    case reflection::Obj: {
+      const auto* memberDef = objectOf(schema, memberType);
+      if (memberDef->is_struct()) {
+        return verifier.VerifyFromPointer(value, memberDef->bytesize());
+      }
+      return verifyObject(verifier, schema, memberDef,
+                          reinterpret_cast<const Table*>(value));
+    }
+    case reflection::String:
+      return verifier.VerifyString(reinterpret_cast<const String*>(value));
+    default:
+      return false;
+  }
+}
+
+// Whether the field at vtable offset `field` of `table`, of `size` bytes and
+// `alignment`, lies within the buffer; true where it is not stored.
+bool verifyInline(const Verifier& verifier, const Table* table,
+                  flatbuffers::voffset_t field, size_t size, size_t alignment) {
+  const auto fieldOffset = table->GetOptionalFieldOffset(field);
+  return fieldOffset == 0
+         or verifier.VerifyFieldStruct(reinterpret_cast<const uint8_t*>(table),
+                                       fieldOffset, size, alignment);
+}
+
+bool verifyVector(Verifier& verifier, const reflection::Schema* schema,
+                  const reflection::Object* objectDef, const Table* table,
+                  const reflection::Field* fieldDef) {
+  const auto* type = fieldDef->type();
+  const auto* vector = storedVector(table, fieldDef);
+  const auto wideLength = hasWideLength(fieldDef);
+  const auto lengthChecked = wideLength
+                                 ? verifier.VerifyVectorOrString<uint64_t>(
+                                       vector, elementSize(schema, type))
+                                 : verifier.VerifyVectorOrString<uint32_t>(
+                                       vector, elementSize(schema, type));
+  if (not lengthChecked) {
+    return false;
+  }
+  if (hasInlineElements(schema, type)) {
+    return true;
+  }
+  if (isWideOffsetField(fieldDef)) {
+    // FlatBuffers stores no offsets in a vector held through a 64-bit
+    // offset; nothing here says how wide they would be.
+    return false;
+  }
+  const auto* offsets = reinterpret_cast<const Vector<Offset<Table>>*>(vector);
+  switch (type->element()) {
+    case reflection::String:
+      for (uoffset_t i = 0; i < offsets->size(); i++) {
+        if (not verifier.VerifyString(
+                reinterpret_cast<const String*>(offsets->Get(i)))) {
+          return false;
+        }
+      }
+      return true;
+    case reflection::Obj:
+      for (uoffset_t i = 0; i < offsets->size(); i++) {
+        if (not verifyObject(verifier, schema, objectOf(schema, type),
+                             offsets->Get(i))) {
+          return false;
+        }
+      }
+      return true;
+    case reflection::Union: {
+      // The discriminants are read here, before the field loop may reach
+      // them, so they are verified first.
+      const auto* typeFieldDef = discriminantField(objectDef, fieldDef);
+      if (typeFieldDef == nullptr or not isDiscriminant(typeFieldDef)
+          or not table->CheckField(typeFieldDef->offset())
+          or not verifyField(verifier, schema, objectDef, table,
+                             typeFieldDef)) {
+        return false;
+      }
+      const auto* types =
+          table->GetPointer<const Vector<uint8_t>*>(typeFieldDef->offset());
+      if (types->size() != offsets->size()) {
+        return false;
+      }
+      for (uoffset_t i = 0; i < offsets->size(); i++) {
+        if (not verifyUnionValue(
+                verifier, schema, type->index(), types->Get(i),
+                reinterpret_cast<const uint8_t*>(offsets->Get(i)))) {
+          return false;
+        }
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+bool verifyField(Verifier& verifier, const reflection::Schema* schema,
+                 const reflection::Object* objectDef, const Table* table,
+                 const reflection::Field* fieldDef) {
+  const auto* type = fieldDef->type();
+  const auto baseType = type->base_type();
+  const auto field = fieldDef->offset();
+  if (fieldDef->required() and not table->CheckField(field)) return false;
+  if (IsScalar(baseType)) {
+    return verifyInline(verifier, table, field, GetTypeSize(baseType),
+                        GetTypeSize(baseType));
+  }
+  if (baseType == reflection::Obj and objectOf(schema, type)->is_struct()) {
+    const auto* structDef = objectOf(schema, type);
+    return verifyInline(verifier, table, field, structDef->bytesize(),
+                        structDef->minalign());
+  }
+  if (not table->CheckField(field)) {
+    return true;
+  }
+  const auto offsetChecked =
+      isWideOffsetField(fieldDef)
+          ? table->VerifyOffset<uoffset64_t>(verifier, field)
+          : table->VerifyOffset<uoffset_t>(verifier, field);
+  if (not offsetChecked) {
+    return false;
+  }
+  switch (baseType) {
+    case reflection::String:
+      return verifier.VerifyString(storedString(table, fieldDef));
+    case reflection::Obj:
+      return verifyObject(verifier, schema, objectOf(schema, type),
+                          table->GetPointer<const Table*>(field));
+    case reflection::Union: {
+      const auto* typeFieldDef = discriminantField(objectDef, fieldDef);
+      if (typeFieldDef == nullptr or isWideOffsetField(fieldDef)
+          or typeFieldDef->type()->base_type() != reflection::UType
+          or not verifyField(verifier, schema, objectDef, table,
+                             typeFieldDef)) {
+        return false;
+      }
+      return verifyUnionValue(
+          verifier, schema, type->index(),
+          table->GetField<uint8_t>(typeFieldDef->offset(), 0),
+          table->GetPointer<const uint8_t*>(field));
+    }
+    case reflection::Vector:
+    case reflection::Vector64:
+      return verifyVector(verifier, schema, objectDef, table, fieldDef);
+    default:
+      return false;
+  }
+}
+
+bool verifyObject(Verifier& verifier, const reflection::Schema* schema,
+                  const reflection::Object* objectDef, const Table* table) {
+  if (objectDef->is_struct() or not table->VerifyTableStart(verifier)) {
+    return false;
+  }
+  for (const auto* fieldDef : *objectDef->fields()) {
+    if (not verifyField(verifier, schema, objectDef, table, fieldDef)) {
+      return false;
+    }
+  }
+  return verifier.EndTable();
+}
+
+}  // namespace
+
+bool verifyTableStructure(const reflection::Schema* schema,
+                          const reflection::Object* objectDef,
+                          std::span<const uint8_t> bytes) {
+  if (bytes.size() < sizeof(uoffset_t)
+      or bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+    return false;
+  }
+  auto verifier = Verifier(bytes.data(), bytes.size());
+  if (verifier.VerifyOffset<uoffset_t>(0) == 0) {
+    return false;
+  }
+  return verifyObject(verifier, schema, objectDef,
+                      flatbuffers::GetAnyRoot(bytes.data()));
+}
+
+bool verifyTableBuffer(const reflection::Schema* schema,
+                       const reflection::Object* objectDef,
+                       std::span<const uint8_t> bytes) {
+  return verifyTableStructure(schema, objectDef, bytes)
+         and copiesFaithfully(schema, objectDef,
+                              flatbuffers::GetAnyRoot(bytes.data()));
+}
