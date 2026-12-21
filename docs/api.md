@@ -113,6 +113,36 @@ integral code unit value. This keeps byte-sized integers usable on
 platforms where they alias character types. Use `"a"` for a string and
 `'a'` for a numeric code unit.
 
+### Replace vectors and tables
+
+A `std::span` of booleans, integers, floating-point values, `std::string`
+or `std::string_view` replaces a whole scalar or string vector. Pass an
+empty span to store an empty vector. The usual element range and type
+checks apply. A byte span means a vector of numbers.
+
+```cpp
+int scores[] = {1, 3, 5};
+std::string_view labels[] = {"north", "south"};
+auto request = fbrequest::PatchBuilder(schema, "player")
+    .put("scores", std::span{scores})
+    .put("labels", std::span{labels})
+    .put("profile", fbrequest::Value::table(profileBytes))
+    .finish();
+```
+
+`Value::table` takes a finished FlatBuffer rooted at the replacement
+table, including a selected union table or one indexed table. Both
+constructors copy their inputs immediately. At `put`, the builder verifies
+the table against the target and rejects layouts it cannot copy faithfully.
+Wire bytes carry no type identity. Choose the correct schema explicitly.
+The replacement preserves stored defaults and removes previous fields
+omitted from the new table. Use a scoped patch for partial edits.
+
+Struct maps currently update selected members, while replacing a whole
+vector of structs requires complete images. A future typed struct API
+needs distinct operations for those two cases. Use a parsed request for
+struct maps, fixed arrays or whole table and struct lists.
+
 ## Inspect and format a request
 
 `describe(schema, request.view())` returns an owned `RequestDescription`
@@ -181,9 +211,7 @@ source compatibility are checked at application. An invalid child poisons
 the builder and `finish()` returns the first construction error with the
 child index. On application failure the original buffer stays unchanged.
 
-For table and list replacements, append a parsed request so the schema
-determines the payload representation. Typed values remain scalars and
-strings. For an enum, pass its numeric value, for example
+For an enum, pass its numeric value, for example
 `static_cast<int>(Status::Ready)` for an int-backed enum. Strings remain
 literal strings, so a name never silently selects an enum ordinal.
 
