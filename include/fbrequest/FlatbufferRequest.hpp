@@ -34,6 +34,11 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 // its discriminants pair with, and its discriminants whole. A field at a
 // vtable offset the schema does not declare is dropped. `tryApplyRequest`
 // refuses a request that would copy any of these.
+#ifdef FBREQUEST_WARN_DEPRECATED
+[[deprecated(
+    "Use copyBuffer for finished bytes or tryCopyTable and finishBuffer for a "
+    "faithful copy")]]
+#endif
 flatbuffers::Offset<const flatbuffers::Table*> copyTable(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const uint8_t* ptr, bool useStringPooling);
@@ -103,6 +108,11 @@ struct Limits {
 // The buffer returned passes `fbrequest::wire::VerifyRequestBuffer`, whatever
 // kind of payload it carries. Read the result with
 // flatbuffers::GetRoot<fbrequest::wire::Request>(buffer.data()).
+#ifdef FBREQUEST_WARN_DEPRECATED
+[[deprecated(
+    "Use parse(schema, text) and keep the returned Request "
+    "alive")]] [[nodiscard]]
+#endif
 std::optional<ByteBuffer> parseFlatbufferRequest(
     const reflection::Schema* schema, std::string_view requestString);
 
@@ -216,9 +226,16 @@ struct ApplyResult {
 // built, where the request does not make the edit it names. A null offset
 // must not be passed to `Finish`; `tryApplyRequest` answers why it is null.
 // When `useStringPooling` is true, identical strings are shared in the output.
-[[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> applyRequest(
-    flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const flatbuffers::Table* sourceTable,
-    const fbrequest::wire::Request* request, bool useStringPooling = false);
+#ifdef FBREQUEST_WARN_DEPRECATED
+[[deprecated(
+    "Use edit for finished bytes or tryApplyRequest and check ApplyOutcome "
+    "before finishing")]]
+#endif
+[[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*>
+applyRequest(flatbuffers::FlatBufferBuilder& fbb,
+             const reflection::Schema* schema,
+             const flatbuffers::Table* sourceTable,
+             const fbrequest::wire::Request* request,
+             bool useStringPooling = false);
 
 }  // namespace fbrequest

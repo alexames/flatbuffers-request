@@ -24,6 +24,8 @@ to fbrequest.wire when importing the .fbs directly.
 Prefer parse and edit for checked callers and tryApplyRequest for low-level
 results. The original parseFlatbufferRequest, applyRequest and copyTable
 functions remain available. The legacy copy may lose undeclared fields.
+Define `FBREQUEST_WARN_DEPRECATED` to see migration hints at call sites.
+See the [migration examples](docs/api.md#migrating-legacy-callers).
 
 ## Install (vcpkg)
 

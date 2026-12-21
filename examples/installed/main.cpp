@@ -30,6 +30,13 @@ int main() {
     std::cerr << updated.error().message << '\n';
     return 5;
   }
+  // A checked copy returns an unfinished root. Finish it exactly once.
+  flatbuffers::FlatBufferBuilder copy;
+  auto copied = fbrequest::tryCopyTable(copy, schema, *updated);
+  if (copied.IsNull()) return 8;
+  fbrequest::finishBuffer(copy, schema, copied);
+  if (!flatbuffers::BufferHasIdentifier(copy.GetBufferPointer(), "PLAY"))
+    return 9;
   auto health = fbrequest::get(schema, *updated, "health");
   if (!health || !health->stored) return 6;
   return std::get<int64_t>(health->value) == 100 ? 0 : 7;
