@@ -734,6 +734,85 @@ TEST(TypedRequests, ConstructsAndAppliesScopedOperationsWithoutText) {
   EXPECT_TRUE(PatchBuilder(schema).finish());
 }
 
+TEST(PatchComposition, CopiesRootRequestsAndRebasesOnlyTheOuterScope) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Item { n:int; nums:[int]; }
+    table Root { item:Item; x:int; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  PatchBuilder root(schema);
+  {
+    auto table = parse(schema, "put item {n:1}");
+    auto list = parse(schema, "put item.nums [2,3]");
+    auto nested = parse(schema, "patch item {patch {put n 4}}");
+    auto empty = parse(schema, "patch {}");
+    ASSERT_TRUE(table && list && nested && empty);
+    PatchBuilder child(schema, "item");
+    child.append(list->view()).append(nested->view()).put("nums[1]", 5);
+    root.put("x", 1).append(table->view()).append(child).append(empty->view());
+    child.remove("n");
+  }
+  auto request = root.put("x", 2).finish();
+  ASSERT_TRUE(request);
+  auto updated = edit(schema, input, request->view());
+  ASSERT_TRUE(updated);
+  auto expected = edit(schema, input,
+                       "patch {put x 1; put item {n:1}; put item.nums [2,3]; "
+                       "put item.n 4; put item.nums[1] 5; put x 2}");
+  ASSERT_TRUE(expected);
+  EXPECT_EQ(*updated, *expected);
+  auto missing = fbrequest::remove(schema, "item.nums[9]");
+  ASSERT_TRUE(missing);
+  auto rollback = root.append(missing->view()).finish();
+  ASSERT_TRUE(rollback);
+  flatbuffers::FlatBufferBuilder destination;
+  auto failed = editInto(destination, schema, input, rollback->view());
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().code, ErrorCode::NotStored);
+  EXPECT_EQ(destination.GetSize(), 0U);
+}
+
+TEST(PatchComposition, RejectsInvalidChildrenAndRetainsFirstFailure) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { x:int; child:Root; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto outside = put(schema, "x", 3);
+  ASSERT_TRUE(outside);
+  PatchBuilder inner(schema, "child");
+  inner.put("x", 2).append(outside->view()).put("bad", 1);
+  auto result =
+      PatchBuilder(schema).put("x", 1).append(inner).remove("bad").finish();
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 1}));
+  auto sibling = ByteBuffer(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  PatchBuilder other(*reflection::GetSchema(sibling.data()));
+  auto mismatch = PatchBuilder(schema).append(other).finish();
+  ASSERT_FALSE(mismatch);
+  EXPECT_EQ(mismatch.error().code, ErrorCode::SchemaMismatch);
+  flatbuffers::FlatBufferBuilder b;
+  b.Finish(
+      wire::CreateRequest(b, Operation::Delete, wire::CreateDelete(b).Union()));
+  auto bad = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(bad);
+  auto malformed = PatchBuilder(schema).append(*bad).finish();
+  ASSERT_FALSE(malformed);
+  EXPECT_EQ(malformed.error().code, ErrorCode::InvalidRequest);
+}
+
 TEST(Inspection, ReadsPresenceDefaultsSubscriptsAndUnionTags) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
