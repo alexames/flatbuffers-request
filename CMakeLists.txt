@@ -145,6 +145,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/RequestApply.hpp
           test/ApiTest.cpp
           test/FlatbufferRequestTest.cpp
+          test/RequestProperties.cpp
           test/TableCopyTest.cpp
           test/matchers/FlatbufferMatcher.cpp
           test/matchers/FlexbufferMatcher.cpp
