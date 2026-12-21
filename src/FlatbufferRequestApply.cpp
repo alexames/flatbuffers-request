@@ -25,13 +25,14 @@ flatbuffers::Offset<const flatbuffers::Table*> fbrequest::copyTable(
 fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const fbrequest::wire::Request* request,
-    bool useStringPooling, uint64_t largestGrownVectorBytes) {
+    bool useStringPooling, uint64_t largestGrownVectorBytes,
+    std::optional<Error>* error) {
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
   const auto* rootTableDef = schema->root_table();
   if (not wellFormed(schema, rootTableDef, request->operation_type(),
-                     request->operation())) {
+                     request->operation(), error)) {
     return {0, ApplyOutcome::Refused};
   }
   // Past the real bound a grown vector could overrun what a flatbuffer holds.

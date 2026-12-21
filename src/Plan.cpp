@@ -529,112 +529,123 @@ std::span<const uint8_t> operationPayload(const Put* put) {
 // ---------------------------------------------------------------------------
 // Request shape
 //
-// What the schema alone decides about a request is checked once, before any
-// operation is classified, so that the classify pass and the builders see
-// only a request of the shape the parser writes: every operation present and
-// of a type the union declares, with every member the parser writes, and
-// every patch stopping at a table or struct. The paths of puts and deletes
-// are resolved by the classify pass, against the buffer as well.
-// ---------------------------------------------------------------------------
-
-// The table or struct a patch along `path` from `objectDef` patches, or null
-// where the path stops anywhere else -- at a scalar, a string, a whole
-// vector, a union with no member named, or in an array -- or does not
-// resolve. `objectDef` itself for an empty path.
-static const reflection::Object* patchTarget(
-    const reflection::Schema* schema, const reflection::Object* objectDef,
-    std::span<const uint32_t> path) {
-  const auto* current = objectDef;
-  // The table member of the union `fieldDef` names that the next step names,
-  // consuming the step; null where there is none.
-  const auto takeMember =
-      [&](const reflection::Field* fieldDef) -> const reflection::Object* {
-    if (path.empty()) {
-      return nullptr;
-    }
-    const auto member = path.front();
-    path = path.subspan(1);
-    return getUnionTableDefFromEnumIndex(schema, fieldDef, member);
+// Check the same schema-only rules for parsed, typed and replayed paths.
+// Presence, padding, the remaining growth budget and payload validity are
+// decided separately against the running source during classification.
+std::expected<const reflection::Object*, Error> validatePath(
+    const reflection::Schema* schema, const reflection::Object* scope,
+    Operation operation, std::span<const uint32_t> path) {
+  const auto invalid = [] {
+    return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
-  while (not path.empty()) {
-    const auto* fieldDef = fieldAtOffset(current, path.front());
+  const bool removing = operation == Operation::Delete;
+  if (path.empty() && removing) return invalid();
+  while (!path.empty()) {
+    if (removing && scope->is_struct()) return invalid();
+    const auto* field = fieldAtOffset(scope, path.front());
+    if (!field || isDiscriminator(field)) return invalid();
     path = path.subspan(1);
-    if (fieldDef == nullptr or isDiscriminator(fieldDef)) {
+    if (removing && path.empty() && field->required())
+      return std::unexpected(
+          Error{ErrorCode::RequiredField, "cannot delete required field"});
+
+    const auto* type = field->type();
+    auto kind = type->base_type();
+    if (kind == reflection::Vector64) {
+      if (!removing || !path.empty()) return invalid();
       return nullptr;
     }
-    const auto* type = fieldDef->type();
-    switch (type->base_type()) {
-      case reflection::Obj:
-        current = schema->objects()->Get(type->index());
-        break;
-      case reflection::Union:
-        current = takeMember(fieldDef);
-        break;
-      case reflection::Vector:
-        if (path.empty()) {
-          return nullptr;
-        }
-        path = path.subspan(1);
-        if (type->element() == reflection::Obj) {
-          current = schema->objects()->Get(type->index());
-        } else if (type->element() == reflection::Union) {
-          current = takeMember(fieldDef);
-        } else {
-          return nullptr;
-        }
-        break;
-      default:
+    if (kind == reflection::Vector || kind == reflection::Array) {
+      const bool array = kind == reflection::Array;
+      kind = type->element();
+      if (array && kind == reflection::Obj) return invalid();
+      if (path.empty()) {
+        if (operation == Operation::Patch
+            || (!removing && kind == reflection::Union))
+          return invalid();
         return nullptr;
+      }
+      const auto index = path.front();
+      path = path.subspan(1);
+      if (array) {
+        if (index >= type->fixed_length()) return invalid();
+      } else {
+        if (isWideOffsetField(field)) return invalid();
+        if (!removing) {
+          const auto* def = kind == reflection::Obj
+                                ? schema->objects()->Get(type->index())
+                                : nullptr;
+          if (!(def && def->is_struct() ? structVectorCanGrowTo(def, index)
+                                        : vectorCanGrowTo(kind, index)))
+            return invalid();
+        }
+      }
     }
-    if (current == nullptr) {
+    if (kind == reflection::Union) {
+      if (path.empty()) {
+        if (removing) return nullptr;
+        return invalid();
+      }
+      scope = getUnionTableDefFromEnumIndex(schema, field, path.front());
+      if (!scope) return invalid();
+      path = path.subspan(1);
+      // Removing the selected member clears a scalar union. For a vector
+      // of unions it only removes one element, leaving the field stored.
+      if (removing && path.empty() && type->base_type() == reflection::Union
+          && field->required())
+        return std::unexpected(
+            Error{ErrorCode::RequiredField, "cannot delete required field"});
+    } else if (kind == reflection::Obj) {
+      scope = schema->objects()->Get(type->index());
+    } else {
+      if (!path.empty() || operation == Operation::Patch) return invalid();
       return nullptr;
     }
   }
-  return current;
+  return scope;
 }
 
-// Whether `operation`, of type `type`, is of the shape the parser writes,
-// its path relative to `objectDef`: a put carries a path and a payload, a
-// delete a path, and a patch a path to a table or struct (see patchTarget)
-// and one type for each of its operations, each of this shape relative to
-// what the patch patches.
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
-                const void* operation) {
-  if (operation == nullptr) {
-    return false;
-  }
+                const void* operation, std::optional<Error>* error) {
+  if (!operation) return false;
+  const Vector<uint32_t>* offsets = nullptr;
   switch (type) {
     case Operation::Put: {
       const auto* put = static_cast<const Put*>(operation);
-      return put->offsets() != nullptr and put->payload() != nullptr;
+      if (!put->payload()) return false;
+      offsets = put->offsets();
+      break;
     }
     case Operation::Delete:
-      return static_cast<const Delete*>(operation)->offsets() != nullptr;
-    case Operation::Patch: {
-      const auto* patch = static_cast<const Patch*>(operation);
-      const auto* offsets = patch->offsets();
-      const auto* types = patch->updates_type();
-      const auto* updates = patch->updates();
-      if (offsets == nullptr or types == nullptr or updates == nullptr
-          or types->size() != updates->size()) {
-        return false;
-      }
-      const auto* target = patchTarget(
-          schema, objectDef, std::span{offsets->data(), offsets->size()});
-      if (target == nullptr) {
-        return false;
-      }
-      for (uoffset_t i = 0; i < updates->size(); i++) {
-        if (not wellFormed(schema, target, types->Get(i), updates->Get(i))) {
-          return false;
-        }
-      }
-      return true;
-    }
+      offsets = static_cast<const Delete*>(operation)->offsets();
+      break;
+    case Operation::Patch:
+      offsets = static_cast<const Patch*>(operation)->offsets();
+      break;
     default:
       return false;
   }
+  if (!offsets) return false;
+  const auto target =
+      validatePath(schema, objectDef, type, operationPath(offsets));
+  if (!target) {
+    if (error) *error = target.error();
+    return false;
+  }
+  if (type != Operation::Patch) return true;
+  const auto* patch = static_cast<const Patch*>(operation);
+  const auto* types = patch->updates_type();
+  const auto* updates = patch->updates();
+  if (!types || !updates || types->size() != updates->size()) return false;
+  for (uoffset_t i = 0; i < updates->size(); ++i) {
+    if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), error)) {
+      if (error && *error)
+        (*error)->operations.insert((*error)->operations.begin(), i);
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace fbrequest::detail

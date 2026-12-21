@@ -197,6 +197,140 @@ TEST(RequestTokensTest, KeepsExactSuffixAndPartialInput) {
   EXPECT_FALSE(fbrequest::split("put x"));
 }
 
+TEST(OperationPaths, ChecksWriteReachabilityWithoutRestrictingReads) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    struct Element { n:int; }
+    struct Container { items:[Element:2]; }
+    table Child { n:int; }
+    table Root { xs:[int]; children:[Child]; data:Container; }
+    root_type Root;
+  )"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto name : {"xs[4294967295]", "data.items[0].n"}) {
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(resolvePath(schema, name));
+    auto typed = put(schema, name, 1);
+    auto parsed = parse(schema, std::string("put ") + name + " 1");
+    ASSERT_FALSE(typed);
+    ASSERT_FALSE(parsed);
+    EXPECT_EQ(typed.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(parsed.error().code, typed.error().code);
+  }
+  EXPECT_TRUE(fbrequest::remove(schema, "xs[4294967295]"));
+  for (auto scope : {"children[4294967295]", "data.items[0]", "children"}) {
+    EXPECT_FALSE(PatchBuilder(schema, scope).finish());
+    EXPECT_FALSE(parse(schema, std::string("patch ") + scope + " {}"));
+  }
+  auto failed =
+      PatchBuilder(schema).put("xs[0]", 1).put("xs[4294967295]", 1).finish();
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().operations, (std::vector<size_t>{1}));
+}
+
+TEST(OperationPaths, RequiredFieldErrorsAgreeAcrossConstructionAndReplay) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { xs:[int] (required); } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{xs:[1]}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto typed = fbrequest::remove(schema, "xs");
+  auto parsed = parse(schema, "delete xs");
+  auto edited = edit(schema, input, "delete xs");
+  ASSERT_FALSE(typed);
+  ASSERT_FALSE(parsed);
+  ASSERT_FALSE(edited);
+  EXPECT_EQ(typed.error().code, ErrorCode::RequiredField);
+  EXPECT_EQ(parsed.error().code, typed.error().code);
+  EXPECT_EQ(edited.error().code, typed.error().code);
+
+  auto element = fbrequest::remove(schema, "xs[0]");
+  ASSERT_TRUE(element);
+  auto removed = edit(schema, input, element->view());
+  ASSERT_TRUE(removed);
+  EXPECT_TRUE(exists(schema, *removed, "xs").value());
+  EXPECT_FALSE(exists(schema, *removed, "xs[0]").value());
+
+  constexpr auto text = "patch {delete xs[0]; patch {delete xs}}";
+  auto nested = parse(schema, text);
+  ASSERT_FALSE(nested);
+  EXPECT_EQ(nested.error().code, ErrorCode::RequiredField);
+  EXPECT_EQ(nested.error().path, "xs");
+  EXPECT_EQ(nested.error().operations, (std::vector<size_t>{1, 0}));
+
+  // Recheck offsets even when a different producer allowed this deletion.
+  flatbuffers::Parser producer;
+  ASSERT_TRUE(producer.Parse("table Root { xs:[int]; } root_type Root;"));
+  producer.Serialize();
+  auto request =
+      parse(*reflection::GetSchema(producer.builder_.GetBufferPointer()), text);
+  ASSERT_TRUE(request);
+  auto replay = edit(schema, input, request->view());
+  ASSERT_FALSE(replay);
+  EXPECT_EQ(replay.error().code, nested.error().code);
+  EXPECT_EQ(replay.error().operations, nested.error().operations);
+  flatbuffers::FlatBufferBuilder dest;
+  EXPECT_EQ(
+      tryApplyRequest(dest, &schema, flatbuffers::GetAnyRoot(input.data()),
+                      &request->serialized())
+          .outcome,
+      ApplyOutcome::Refused);
+  EXPECT_EQ(dest.GetSize(), 0U);
+}
+
+TEST(OperationPaths, DeletingARequiredUnionMemberClearsTheField) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    table T { n:int; }
+    table Other { m:int; }
+    union U { T, Other }
+    table Root { ru:U (required); us:[U] (required); }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(
+      parser.Parse(R"({ru_type:"T",ru:{n:1},us_type:["T"],us:[{n:2}]})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto name : {"ru.T", "ru.Other"}) {
+    SCOPED_TRACE(name);
+    auto typed = fbrequest::remove(schema, name);
+    ASSERT_FALSE(typed);
+    EXPECT_EQ(typed.error().code, ErrorCode::RequiredField);
+    auto patch = PatchBuilder(schema).remove(name).finish();
+    ASSERT_FALSE(patch);
+    EXPECT_EQ(patch.error().code, typed.error().code);
+    const auto direct = std::string("delete ") + name;
+    for (const auto& text : {direct, "patch { " + direct + " }"}) {
+      auto parsed = parse(schema, text);
+      auto edited = edit(schema, input, text);
+      ASSERT_FALSE(parsed);
+      ASSERT_FALSE(edited);
+      EXPECT_EQ(parsed.error().code, typed.error().code);
+      EXPECT_EQ(edited.error().code, typed.error().code);
+      EXPECT_EQ(edited.error().path, name);
+      if (text != direct)
+        EXPECT_EQ(edited.error().operations, (std::vector<size_t>{0}));
+    }
+  }
+  EXPECT_TRUE(fbrequest::remove(schema, "us[0].T"));
+  EXPECT_TRUE(edit(schema, input, "delete us[0].T"));
+  EXPECT_TRUE(edit(schema, input, "delete ru.T.n"));
+  EXPECT_TRUE(edit(schema, input, "patch ru.T {delete n}"));
+}
+
 TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

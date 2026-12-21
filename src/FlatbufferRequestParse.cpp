@@ -3,7 +3,6 @@
 #include <span>
 #include <string>
 
-#include "ElementIndex.hpp"
 #include "PayloadValue.hpp"
 #include "RequestApply.hpp"
 #include "StringScan.hpp"
@@ -67,10 +66,10 @@ const reflection::Enum* getUnionEnum(const reflection::Schema* schema,
 bool parseFlatbufferOffsetPath_ParseUnionName(
     const reflection::Schema* schema, const reflection::Field* field,
     std::string_view* path, std::vector<uint32_t>* outOffsets,
-    const reflection::Object** outObject, bool writing) {
+    const reflection::Object** outObject) {
   if (not advanceOver(*path, ".")) {
     *outObject = nullptr;
-    return not writing;
+    return true;
   }
   const std::string_view unionName =
       path->substr(0, findAnyOf(*path, ".[ \t\r\n;}"));
@@ -114,35 +113,14 @@ bool isUnionDiscriminator(const reflection::Field* field) {
              and type->element() == reflection::UType);
 }
 
-// Whether element `index` of the vector or array `type`, whose elements are
-// of `elementDef` where they are tables or structs, is one a request can
-// name: an array cannot grow, so it holds only the elements its length gives,
-// and a `put` (`writing`) may not grow a vector past what a flatbuffer holds.
-bool elementReachable(const reflection::Type* type,
-                      const reflection::Object* elementDef, uint32_t index,
-                      bool writing) {
-  if (type->base_type() == reflection::Array) {
-    return index < type->fixed_length();
-  }
-  if (not writing) {
-    return true;
-  }
-  return (elementDef != nullptr and elementDef->is_struct())
-             ? structVectorCanGrowTo(elementDef, index)
-             : vectorCanGrowTo(type->element(), index);
-}
-
-// `writing` refuses the paths only a `put` cannot serve, for a put and for a
-// patch, whose operations may be puts: a delete resolves the same text and
-// removes a whole element, which is well defined where writing one is not.
-// `outInsideStruct` is set where the path names a member of a struct, which
-// a delete cannot remove.
+// Resolve names independently of edit permissions. Inspection has no
+// operation and may address elements that a put could never create.
 std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     std::string_view* path, const reflection::Type** outType,
     const reflection::Object** outObject, bool* outElementInVector,
-    const reflection::Object* startObject = nullptr, bool writing = false,
-    bool* outInsideStruct = nullptr,
+    const reflection::Object* startObject, Operation operation,
+    ParseContext* context, bool* outInsideStruct = nullptr,
     const reflection::Field** lastField = nullptr) {
   *outType = nullptr;
   // Paths inside a patch's nested operations are relative to the patched
@@ -200,23 +178,15 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
                                        ? schema->objects()->Get(type->index())
                                        : nullptr;
           const auto isArray = type->base_type() == reflection::Array;
-          if (not elementReachable(type, elementDef, *arrayIndex, writing)) {
-            // An array cannot grow, so the element is not there; a vector
-            // that grew to reach it would not fit in a flatbuffer.
+          if (isArray && *arrayIndex >= type->fixed_length())
             return std::nullopt;
-          }
           *outElementInVector = true;
           offsets.push_back(*arrayIndex);
           if (elementDef != nullptr) {
-            if (writing and isArray and elementDef->is_struct()) {
-              // The struct writer computes no stride for an element of an
-              // array of structs.
-              return std::nullopt;
-            }
             *outObject = elementDef;
           } else if (elementBaseType == reflection::Union) {
             if (not parseFlatbufferOffsetPath_ParseUnionName(
-                    schema, *field, path, &offsets, outObject, writing)) {
+                    schema, *field, path, &offsets, outObject)) {
               return std::nullopt;
             }
           } else {
@@ -231,16 +201,6 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
           const auto* elementDef = (type->element() == reflection::Obj)
                                        ? schema->objects()->Get(type->index())
                                        : nullptr;
-          const auto arrayOfStructs =
-              type->base_type() == reflection::Array and elementDef != nullptr;
-          if (writing
-              and (type->element() == reflection::Union or arrayOfStructs)) {
-            // A vector of unions has no whole-vector payload: the types of
-            // its elements live in a second vector that a JSON array cannot
-            // carry. An array of structs is not written, as its elements
-            // are not.
-            return std::nullopt;
-          }
           if (path->starts_with(".")) {
             // The element type is what a whole-vector payload is parsed as,
             // not an object the path steps into: the next step would be read
@@ -256,8 +216,8 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
         break;
       }
       case reflection::Union: {
-        if (not parseFlatbufferOffsetPath_ParseUnionName(
-                schema, *field, path, &offsets, outObject, writing)) {
+        if (not parseFlatbufferOffsetPath_ParseUnionName(schema, *field, path,
+                                                         &offsets, outObject)) {
           return std::nullopt;
         }
         break;
@@ -271,6 +231,16 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
     // An index into something that is not a vector or an array, or a second
     // one into an element: left here, it would be parsed as the payload.
     return std::nullopt;
+  }
+  if (context) {
+    auto target = fbrequest::detail::validatePath(
+        schema, startObject ? startObject : schema->root_table(), operation,
+        offsets);
+    if (!target) {
+      context->error.code = target.error().code;
+      context->error.message = target.error().message;
+      return std::nullopt;
+    }
   }
   return fbb.CreateVector(offsets);
 }
@@ -364,9 +334,9 @@ std::optional<Offset<Put>> parseFlatbufferPut(
   const reflection::Type* type = nullptr;
   const reflection::Object* typeObject = nullptr;
   bool elementInVector = false;
-  auto offsets = parseFlatbufferOffsetPath(fbb, schema, requestString, &type,
-                                           &typeObject, &elementInVector,
-                                           startObject, /*writing=*/true);
+  auto offsets = parseFlatbufferOffsetPath(
+      fbb, schema, requestString, &type, &typeObject, &elementInVector,
+      startObject, Operation::Put, &context);
   if (not offsets || requestString->empty()
       || requestString->find_first_of(" \t\r\n") != 0) {
     return std::nullopt;
@@ -422,19 +392,10 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
   } else {
     const reflection::Type* type = nullptr;
     bool elementInVector = false;
-    offsets =
-        parseFlatbufferOffsetPath(fbb, schema, requestString, &type,
-                                  &targetObject, &elementInVector, baseObject,
-                                  /*writing=*/true);
-    // A patch target must be a table, or a struct: a whole vector names its
-    // element type, but the patch's operations would step into the vector
-    // with their own first step read as an element index.
-    const auto wholeVector = type != nullptr
-                             and type->base_type() == reflection::Vector
-                             and not elementInVector;
-    if (not offsets or targetObject == nullptr or wholeVector) {
-      return std::nullopt;
-    }
+    offsets = parseFlatbufferOffsetPath(fbb, schema, requestString, &type,
+                                        &targetObject, &elementInVector,
+                                        baseObject, Operation::Patch, &context);
+    if (!offsets) return std::nullopt;
   }
 
   advanceOver(*requestString, " ");
@@ -479,20 +440,15 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
 
 std::optional<Offset<Delete>> parseFlatbufferDelete(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema,
-    const reflection::Object* startObject = nullptr) {
+    const reflection::Schema* schema, const reflection::Object* startObject,
+    ParseContext& context) {
   const reflection::Type* type = nullptr;
   const reflection::Object* object = nullptr;
   bool elementInVector = false;
-  bool insideStruct = false;
   auto offsets = parseFlatbufferOffsetPath(
       fbb, schema, requestString, &type, &object, &elementInVector, startObject,
-      /*writing=*/false, &insideStruct);
-  // A struct's members are all always stored, so there is no member, nor
-  // element of an array in one, to remove.
-  if (not offsets or insideStruct) {
-    return std::nullopt;
-  }
+      Operation::Delete, &context);
+  if (!offsets) return std::nullopt;
   return CreateDelete(fbb, *offsets);
 }
 
@@ -532,8 +488,8 @@ std::optional<Offset<void>> parseFlatbufferOperation(
       return result->Union();
     }
     case Operation::Delete: {
-      auto result =
-          parseFlatbufferDelete(fbb, requestString, schema, startObject);
+      auto result = parseFlatbufferDelete(fbb, requestString, schema,
+                                          startObject, context);
       if (not result) {
         return std::nullopt;
       }
@@ -671,7 +627,7 @@ std::optional<fbrequest::Path> fbrequest::resolvePath(
   FlatBufferBuilder builder;
   auto path = parseFlatbufferOffsetPath(
       builder, &schema, &text, &type, &result.object_, &result.element_,
-      nullptr, false, &result.insideStruct_, &result.field_);
+      nullptr, Operation::NONE, nullptr, &result.insideStruct_, &result.field_);
   if (!path || !text.empty()) return std::nullopt;
   const auto* vector = flatbuffers::GetTemporaryPointer(builder, *path);
   result.offsets_.assign(vector->begin(), vector->end());
