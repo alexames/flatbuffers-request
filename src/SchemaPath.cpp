@@ -15,10 +15,12 @@ std::string_view name(std::string_view& text) {
 
 std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
                                               const reflection::Object& scope,
-                                              std::string_view& text) {
+                                              std::string_view& text,
+                                              bool diagnose) {
   const auto input = text;
   auto invalid = [&](std::string_view segment,
                      const char* message = "invalid path segment") {
+    if (!diagnose) return std::unexpected(Error{ErrorCode::InvalidPath, {}});
     const auto start = input.size() - segment.size();
     const auto end = segment.find_first_of(". \t\r\n{;}", 0);
     Error error{ErrorCode::InvalidPath, message, start};
@@ -189,21 +191,18 @@ std::expected<const reflection::Object*, Error> validatePath(
 
 }  // namespace fbrequest::detail
 
-std::optional<fbrequest::Path> fbrequest::resolvePath(
-    const reflection::Schema& schema, std::string_view text) {
-  auto result = resolvePathChecked(schema, text);
-  if (!result) return std::nullopt;
-  return std::move(*result);
-}
-
-std::expected<fbrequest::Path, fbrequest::Error> fbrequest::resolvePathChecked(
-    const reflection::Schema& schema, std::string_view text) {
-  if (auto error = detail::rootError(schema))
-    return std::unexpected(std::move(*error));
+std::expected<fbrequest::Path, fbrequest::Error> fbrequest::Path::resolve(
+    const reflection::Schema& schema, std::string_view text, bool diagnose) {
+  if (!schema.root_table() || schema.root_table()->is_struct()) {
+    if (!diagnose) return std::unexpected(Error{ErrorCode::InvalidSchema, {}});
+    return std::unexpected(std::move(*detail::rootError(schema)));
+  }
   auto remaining = text;
-  auto path = detail::resolveSteps(schema, *schema.root_table(), remaining);
+  auto path =
+      detail::resolveSteps(schema, *schema.root_table(), remaining, diagnose);
   if (!path) return std::unexpected(std::move(path.error()));
   if (!remaining.empty()) {
+    if (!diagnose) return std::unexpected(Error{ErrorCode::InvalidPath, {}});
     Error error{ErrorCode::InvalidPath, "unexpected text after path",
                 text.size() - remaining.size()};
     error.path = text;
@@ -219,6 +218,18 @@ std::expected<fbrequest::Path, fbrequest::Error> fbrequest::resolvePathChecked(
   result.insideStruct_ = path->insideStruct;
   result.offsets_ = std::move(path->offsets);
   return result;
+}
+
+std::optional<fbrequest::Path> fbrequest::resolvePath(
+    const reflection::Schema& schema, std::string_view text) {
+  auto result = Path::resolve(schema, text, false);
+  if (!result) return std::nullopt;
+  return std::move(*result);
+}
+
+std::expected<fbrequest::Path, fbrequest::Error> fbrequest::resolvePathChecked(
+    const reflection::Schema& schema, std::string_view text) {
+  return Path::resolve(schema, text, true);
 }
 
 std::optional<fbrequest::Path> fbrequest::Path::append(

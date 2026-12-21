@@ -27,8 +27,10 @@ struct SchemaPath {
 };
 
 // Consume the path prefix, leaving request delimiters for the caller.
-// Write permissions are checked separately by validatePath.
+// Write permissions are checked separately by validatePath. Without
+// diagnose, a failure carries only its code so probes avoid allocating.
 std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
                                               const reflection::Object& scope,
-                                              std::string_view& text);
+                                              std::string_view& text,
+                                              bool diagnose = true);
 }  // namespace fbrequest::detail

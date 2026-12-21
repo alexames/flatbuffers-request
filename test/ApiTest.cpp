@@ -127,6 +127,45 @@ TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
   EXPECT_EQ(invalid.error().code, ErrorCode::InvalidPath);
 }
 
+TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Item { n:int; } union Pick { Item } table Root { "
+                   "child:Root; list:[Item]; pick:Pick; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (std::string_view text :
+       {"list[1].n", "pick.Item.n", "child.child.list", "list", "list.n",
+        "list[1].n x", "pick.Item.n]", "child[0]", "", "unknown"}) {
+    SCOPED_TRACE(text);
+    auto probe = resolvePath(schema, text);
+    auto checked = resolvePathChecked(schema, text);
+    ASSERT_EQ(probe.has_value(), checked.has_value());
+    if (probe) {
+      EXPECT_EQ(*probe, *checked);
+      EXPECT_EQ(probe->text(), checked->text());
+    } else {
+      EXPECT_EQ(checked.error().code, ErrorCode::InvalidPath);
+      EXPECT_FALSE(checked.error().message.empty());
+      EXPECT_TRUE(checked.error().position);
+    }
+  }
+  auto trailing = resolvePathChecked(schema, "list[1].n x");
+  ASSERT_FALSE(trailing);
+  EXPECT_EQ(trailing.error().message, "unexpected text after path");
+  EXPECT_EQ(trailing.error().position, 9u);
+
+  flatbuffers::Parser structs;
+  ASSERT_TRUE(structs.Parse("table T { x:int; }"));
+  structs.Serialize();
+  const auto& rootless =
+      *reflection::GetSchema(structs.builder_.GetBufferPointer());
+  EXPECT_FALSE(resolvePath(rootless, "x"));
+  EXPECT_EQ(resolvePathChecked(rootless, "x").error().code,
+            ErrorCode::InvalidSchema);
+}
+
 TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
