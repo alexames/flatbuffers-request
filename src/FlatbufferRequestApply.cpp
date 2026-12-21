@@ -1839,6 +1839,61 @@ static ApplyOutcome applyOperationList(
   return outcome;
 }
 
+// A bounded set of distinct scalar writes at the root observes no preceding
+// edits. Validate every payload before copying the untouched offsets once.
+// nullopt leaves ordered, nested or overlapping edits to the general path.
+static std::optional<fbrequest::ApplyResult> batchScalars(
+    FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const Table* source, const Patch* patch, bool pooling, uint64_t budget) {
+  const auto count = patch->updates()->size();
+  if (patch->offsets()->size() != 0 || count < 2 || count > 32)
+    return std::nullopt;
+  const auto* root = schema->root_table();
+  struct Write {
+    const reflection::Field* field;
+    std::vector<PayloadWord> storage;
+    std::span<const uint8_t> payload;
+    std::span<const uint32_t> path;
+  };
+  std::vector<Write> writes;
+  writes.reserve(count);
+  for (uoffset_t i = 0; i < count; ++i) {
+    if (patch->updates_type()->Get(i) != Operation::Put) return std::nullopt;
+    const auto* put = static_cast<const Put*>(patch->updates()->Get(i));
+    const auto path = operationPath(put->offsets());
+    if (path.size() != 1) return std::nullopt;
+    const auto* field = fieldAtOffset(root, path.front());
+    if (!field || !flatbuffers::IsScalar(field->type()->base_type())
+        || isDiscriminator(field))
+      return std::nullopt;
+    if (std::any_of(writes.begin(), writes.end(),
+                    [field](const Write& w) { return w.field == field; }))
+      return std::nullopt;
+    auto& write = writes.emplace_back();
+    write.field = field;
+    write.path = path;
+    write.payload = alignPayload(operationPayload(put), write.storage);
+    if (classifyPut(schema, root, source, write.payload, path, budget)
+        != ApplyOutcome::Applied)
+      return fbrequest::ApplyResult{};
+  }
+  const auto& first = writes.front();
+  auto offsets = applyRequestPut_GenerateOffsets(
+      fbb, schema, root, source, first.payload, first.path, pooling);
+  const auto start = fbb.StartTable();
+  size_t index = 0;
+  for (const auto* field : *root->fields()) {
+    auto match =
+        std::find_if(writes.begin(), writes.end(),
+                     [field](const Write& w) { return w.field == field; });
+    const auto& write = match == writes.end() ? first : *match;
+    applyRequestPut_BuildTableField(fbb, schema, root, field, source,
+                                    write.payload, write.path, offsets, index);
+  }
+  FLATBUFFERS_ASSERT(index == offsets.size());
+  return fbrequest::ApplyResult{fbb.EndTable(start), ApplyOutcome::Applied};
+}
+
 static fbrequest::ApplyResult applyRequestPatch(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const Patch* patch, bool useStringPooling,
@@ -1854,6 +1909,10 @@ static fbrequest::ApplyResult applyRequestPatch(
             ApplyOutcome::Applied};
   }
 
+  if (auto batch = batchScalars(
+          fbb, schema, sourceTable, patch, useStringPooling,
+          vectorGrowthBudget(fbb.GetSize(), largestGrownVectorBytes)))
+    return *batch;
   auto result = flatbuffers::DetachedBuffer{};
   const auto outcome = applyOperationList(
       schema, sourceTable,
