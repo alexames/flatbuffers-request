@@ -625,13 +625,19 @@ bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
                 std::optional<Error>* error, size_t tableDepth) {
-  if (!operation) return false;
+  const auto malformed = [&] {
+    if (error)
+      *error =
+          Error{ErrorCode::InvalidRequest, "missing or invalid operation data"};
+    return false;
+  };
+  if (!operation) return malformed();
   const Vector<uint32_t>* offsets = nullptr;
   switch (type) {
     case Operation::Insert:
     case Operation::Put: {
       const auto write = wireWrite(type, operation);
-      if (!write.payload) return false;
+      if (!write.payload) return malformed();
       offsets = write.offsets;
       break;
     }
@@ -642,9 +648,9 @@ bool wellFormed(const reflection::Schema* schema,
       offsets = static_cast<const Patch*>(operation)->offsets();
       break;
     default:
-      return false;
+      return malformed();
   }
-  if (!offsets) return false;
+  if (!offsets) return malformed();
   const auto target = validatePath(schema, objectDef, type,
                                    operationPath(offsets), &tableDepth);
   if (!target) {
@@ -667,7 +673,8 @@ bool wellFormed(const reflection::Schema* schema,
   const auto* patch = static_cast<const Patch*>(operation);
   const auto* types = patch->updates_type();
   const auto* updates = patch->updates();
-  if (!types || !updates || types->size() != updates->size()) return false;
+  if (!types || !updates || types->size() != updates->size())
+    return malformed();
   for (uoffset_t i = 0; i < updates->size(); ++i) {
     if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), phase,
                     error, tableDepth)) {
