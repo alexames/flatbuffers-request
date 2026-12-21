@@ -191,16 +191,23 @@ std::expected<const reflection::Object*, Error> validatePath(
 
 }  // namespace fbrequest::detail
 
-// The probe builds no diagnostics. Checked resolution reuses it on success
-// and repeats the same steps with diagnostics only after a failure.
-std::optional<fbrequest::Path> fbrequest::resolvePath(
-    const reflection::Schema& schema, std::string_view text) {
-  if (!schema.root_table() || schema.root_table()->is_struct())
-    return std::nullopt;
+std::expected<fbrequest::Path, fbrequest::Error> fbrequest::Path::resolve(
+    const reflection::Schema& schema, std::string_view text, bool diagnose) {
+  if (!schema.root_table() || schema.root_table()->is_struct()) {
+    if (!diagnose) return std::unexpected(Error{ErrorCode::InvalidSchema, {}});
+    return std::unexpected(std::move(*detail::rootError(schema)));
+  }
   auto remaining = text;
   auto path =
-      detail::resolveSteps(schema, *schema.root_table(), remaining, false);
-  if (!path || !remaining.empty()) return std::nullopt;
+      detail::resolveSteps(schema, *schema.root_table(), remaining, diagnose);
+  if (!path) return std::unexpected(std::move(path.error()));
+  if (!remaining.empty()) {
+    if (!diagnose) return std::unexpected(Error{ErrorCode::InvalidPath, {}});
+    Error error{ErrorCode::InvalidPath, "unexpected text after path",
+                text.size() - remaining.size()};
+    error.path = text;
+    return std::unexpected(std::move(error));
+  }
   Path result;
   result.schema_ = &schema;
   result.text_ = text;
@@ -213,19 +220,16 @@ std::optional<fbrequest::Path> fbrequest::resolvePath(
   return result;
 }
 
+std::optional<fbrequest::Path> fbrequest::resolvePath(
+    const reflection::Schema& schema, std::string_view text) {
+  auto result = Path::resolve(schema, text, false);
+  if (!result) return std::nullopt;
+  return std::move(*result);
+}
+
 std::expected<fbrequest::Path, fbrequest::Error> fbrequest::resolvePathChecked(
     const reflection::Schema& schema, std::string_view text) {
-  if (auto path = resolvePath(schema, text)) return std::move(*path);
-  if (auto error = detail::rootError(schema))
-    return std::unexpected(std::move(*error));
-  auto remaining = text;
-  auto path = detail::resolveSteps(schema, *schema.root_table(), remaining);
-  if (!path) return std::unexpected(std::move(path.error()));
-  // The probe failed, so the only remaining cause is trailing text.
-  Error error{ErrorCode::InvalidPath, "unexpected text after path",
-              text.size() - remaining.size()};
-  error.path = text;
-  return std::unexpected(std::move(error));
+  return Path::resolve(schema, text, true);
 }
 
 std::optional<fbrequest::Path> fbrequest::Path::append(

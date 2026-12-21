@@ -45,8 +45,15 @@ class Path {
   [[nodiscard]] std::optional<Path> append(std::string_view relative) const;
 
  private:
+  friend std::expected<Path, Error> resolvePathChecked(
+      const reflection::Schema&, std::string_view);
   friend std::optional<Path> resolvePath(const reflection::Schema&,
                                          std::string_view);
+  // One resolution pass. Without diagnose, a failure carries only its code
+  // and allocates nothing.
+  static std::expected<Path, Error> resolve(const reflection::Schema& schema,
+                                            std::string_view text,
+                                            bool diagnose);
   Path() = default;
   const reflection::Schema* schema_{};
   const reflection::Field* field_{};
