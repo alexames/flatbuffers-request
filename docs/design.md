@@ -273,7 +273,11 @@ before rebuilding that put. Parsing and payload storage can allocate earlier.
 
 The sum of new vector element bytes across the request also cannot
 exceed `maxOutputBytes`. Extending a vector charges only the added
-elements. Replacing a vector or supplying it in a table charges all its
+elements. For skipped indices in string, table or union vectors, the
+aggregate guard reserves 16 bytes per gap element, including the offset,
+empty target and any union tag, even when pooling can reuse a string.
+This estimate does not change the per-vector limit.
+Replacing a vector or supplying it in a table charges all its
 elements. This is a conservative allocation guard, so later deletes
 and replacements do not refund earlier allocations. A patch stops before
 building the operation that would exceed the limit.

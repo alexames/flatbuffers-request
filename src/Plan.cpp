@@ -359,7 +359,14 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
     const auto* existing = getFieldVA(table, fieldDef);
     const auto previous = existing ? existing->size() : 0U;
     const auto count = uint64_t{rest.front()} + 1;
-    if (!budget.perVector.charge(count, stride, previous)
+    // The aggregate allowance also covers empty strings and tables created
+    // to fill gaps. Offsets and union tags are already charged separately.
+    const bool offsets = !structs && !IsScalar(elementType);
+    const auto paddingExtra =
+        offsets ? kMostBytesPerPaddedOffsetElement - sizeof(uoffset_t)
+                      - (elementType == reflection::Union ? sizeof(uint8_t) : 0)
+                : 0;
+    if (!budget.perVector.charge(count, stride, previous, paddingExtra)
         || (elementType == reflection::Union
             && !budget.perVector.charge(count, sizeof(uint8_t), previous)))
       return ApplyOutcome::Refused;
