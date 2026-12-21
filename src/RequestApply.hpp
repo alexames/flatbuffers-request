@@ -8,6 +8,8 @@
 // only by code that includes this header from src/, which the tests do to
 // name a bound small enough to reach.
 
+struct VectorLimit;
+
 namespace fbrequest {
 
 namespace detail {
@@ -40,6 +42,7 @@ bool withinLimits(RequestView request, const Limits& limits);
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling,
-    uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr);
+    uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr,
+    const VectorLimit* limit = nullptr);
 
 }  // namespace fbrequest

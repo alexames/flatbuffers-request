@@ -57,11 +57,26 @@ inline bool vectorCanGrowTo(reflection::BaseType elementType, uint64_t index,
   return grownVectorBytes(elementType, index) <= budget;
 }
 
-// The bytes a put may grow vectors to in a builder already holding
-// `bytesBuilt`, of at most `largestGrownVectorBytes` in all.
-inline uint64_t vectorGrowthBudget(uint64_t bytesBuilt,
-                                   uint64_t largestGrownVectorBytes) {
-  return (bytesBuilt < largestGrownVectorBytes)
-             ? largestGrownVectorBytes - bytesBuilt
-             : 0;
-}
+// The checked API limits each vector's element storage independently.
+// Offsets count at wire width. Their targets are separate objects.
+struct VectorLimit {
+  uint64_t bytes = FLATBUFFERS_MAX_BUFFER_SIZE;
+  bool* exceeded = nullptr;
+
+  bool allows(uint64_t count, uint64_t stride) const {
+    if (count == 0 || stride <= bytes / count) return true;
+    if (exceeded) *exceeded = true;
+    return false;
+  }
+};
+
+// Only the internal cumulative guard accounts for padding, sibling
+// allocations and intermediate patch buffers.
+struct GrowthBudget {
+  uint64_t remaining;
+  VectorLimit perVector;
+
+  GrowthBudget after(uint64_t used) const {
+    return {used < remaining ? remaining - used : 0, perVector};
+  }
+};

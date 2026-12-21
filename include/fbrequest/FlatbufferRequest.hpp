@@ -84,6 +84,8 @@ struct Limits {
   std::size_t maxOperations = FLATBUFFERS_MAX_BUFFER_SIZE;
   std::size_t maxPathDepth = 256;
   std::size_t maxPatchDepth = 60;
+  // Element bytes per new, replaced or grown vector, including vectors in
+  // table payloads. Offset targets and patch scratch are separate.
   uint64_t maxVectorBytes = FLATBUFFERS_MAX_BUFFER_SIZE / 2;
 };
 

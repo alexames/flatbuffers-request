@@ -255,7 +255,7 @@ ApplyOutcome classifyDelete(const reflection::Schema* schema,
 ApplyOutcome classifyPut(const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
                          std::span<const uint8_t> payload,
-                         std::span<const uint32_t> path, uint64_t growthBudget);
+                         std::span<const uint32_t> path, GrowthBudget budget);
 std::span<const uint32_t> operationPath(const Vector<uint32_t>* offsets);
 std::span<const uint8_t> operationPayload(const Put* put);
 bool wellFormed(const reflection::Schema* schema,
@@ -266,5 +266,5 @@ fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
                                          const Table* sourceTable,
                                          const Patch* patch,
                                          bool useStringPooling,
-                                         uint64_t largestGrownVectorBytes);
+                                         GrowthBudget budget);
 }  // namespace fbrequest::detail

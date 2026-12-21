@@ -271,22 +271,23 @@ ApplyOutcome classifyDelete(const reflection::Schema* schema,
 ApplyOutcome classifyPut(const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
                          std::span<const uint8_t> payload,
-                         std::span<const uint32_t> path, uint64_t growthBudget);
+                         std::span<const uint32_t> path, GrowthBudget budget);
 
 // Whether `payload` is a flatbuffer whose root is a table of `tableDef` that
 // the builders copy as it was written (see verifyTableBuffer). `payload` must
 // already be aligned (see alignPayload).
 static bool tablePayloadFits(const reflection::Schema* schema,
                              const reflection::Object* tableDef,
-                             std::span<const uint8_t> payload) {
-  return verifyTableBuffer(schema, tableDef, payload);
+                             std::span<const uint8_t> payload,
+                             VectorLimit limit) {
+  return verifyTableBuffer(schema, tableDef, payload, limit);
 }
 
 // Whether a whole-vector payload for a vector of tables of `tableDef` is a
 // list of the flatbuffers that build its elements.
 static bool tableListFits(const reflection::Schema* schema,
                           const reflection::Object* tableDef,
-                          flexbuffers::Reference root) {
+                          flexbuffers::Reference root, VectorLimit limit) {
   if (root.GetType() != flexbuffers::FBT_VECTOR) {
     return false;
   }
@@ -299,7 +300,8 @@ static bool tableListFits(const reflection::Schema* schema,
     const auto blob = elements[i].AsBlob();
     if (not tablePayloadFits(
             schema, tableDef,
-            alignPayload(std::span{blob.data(), blob.size()}, storage))) {
+            alignPayload(std::span{blob.data(), blob.size()}, storage),
+            limit)) {
       return false;
     }
   }
@@ -336,7 +338,7 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
                                         const Table* table,
                                         std::span<const uint8_t> payload,
                                         std::span<const uint32_t> rest,
-                                        uint64_t growthBudget) {
+                                        GrowthBudget budget) {
   const auto* type = fieldDef->type();
   const auto elementType = type->element();
   const auto* elementDef = (elementType == reflection::Obj)
@@ -349,15 +351,26 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
     // written through 32-bit accessors.
     return ApplyOutcome::Refused;
   }
-  if (elementDef != nullptr and elementDef->is_struct()) {
+  const bool structs = elementDef && elementDef->is_struct();
+  const auto stride = structs ? static_cast<size_t>(elementDef->bytesize())
+                      : IsScalar(elementType) ? GetTypeSize(elementType)
+                                              : sizeof(uoffset_t);
+  if (!rest.empty()) {
+    const auto* existing = getFieldVA(table, fieldDef);
+    if ((!existing || rest.front() >= existing->size())
+        && !budget.perVector.allows(uint64_t{rest.front()} + 1, stride))
+      return ApplyOutcome::Refused;
+  }
+  if (structs) {
     if (rest.empty()) {
       return appliedIf(flexPayloadFits(payload, [&](auto root) {
         return payloadFits(schema, type, false, root)
+               and budget.perVector.allows(root.AsVector().size(), stride)
                and structVectorCanHold(elementDef, root.AsVector().size(),
-                                       growthBudget);
+                                       budget.remaining);
       }));
     }
-    if (not structVectorCanGrowTo(elementDef, rest.front(), growthBudget)) {
+    if (not structVectorCanGrowTo(elementDef, rest.front(), budget.remaining)) {
       return ApplyOutcome::Refused;
     }
     return appliedIf(flexPayloadFits(payload, [&](auto root) {
@@ -372,20 +385,22 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
       return ApplyOutcome::Refused;
     }
     return appliedIf(flexPayloadFits(payload, [&](auto root) {
-      const auto fits = (elementDef != nullptr)
-                            ? tableListFits(schema, elementDef, root)
-                            : payloadFits(schema, type, false, root);
-      return fits and wholeVectorBytes(type, root) <= growthBudget;
+      const auto fits =
+          (elementDef != nullptr)
+              ? tableListFits(schema, elementDef, root, budget.perVector)
+              : payloadFits(schema, type, false, root);
+      return fits and budget.perVector.allows(root.AsVector().size(), stride)
+             and wholeVectorBytes(type, root) <= budget.remaining;
     }));
   }
   const auto index = rest.front();
   const auto deeper = rest.subspan(1);
-  if (not vectorCanGrowTo(elementType, index, growthBudget)) {
+  if (not vectorCanGrowTo(elementType, index, budget.remaining)) {
     return ApplyOutcome::Refused;
   }
   // What the path reaches inside the element is built beside the vector, so
   // it shares what the vector leaves of the budget.
-  const auto deeperBudget = growthBudget - grownVectorBytes(elementType, index);
+  const auto deeperBudget = budget.after(grownVectorBytes(elementType, index));
   const auto othersFaithful =
       otherElementsCopyFaithfully(schema, tableDef, fieldDef, table, index);
   if (elementDef != nullptr) {
@@ -441,7 +456,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
                                      const Table* table,
                                      std::span<const uint8_t> payload,
                                      std::span<const uint32_t> rest,
-                                     uint64_t growthBudget) {
+                                     GrowthBudget budget) {
   const auto* type = fieldDef->type();
   switch (type->base_type()) {
     case reflection::Obj: {
@@ -453,7 +468,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
         }));
       }
       return classifyPut(schema, subDef, storedSubtable(table, fieldDef),
-                         payload, rest, growthBudget);
+                         payload, rest, budget);
     }
     case reflection::Union: {
       if (rest.empty()) {
@@ -470,13 +485,13 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
           and storedUnionMember(tableDef, fieldDef, table) == member;
       return classifyPut(schema, memberDef,
                          held ? GetFieldT(*table, *fieldDef) : nullptr, payload,
-                         rest.subspan(1), growthBudget);
+                         rest.subspan(1), budget);
     }
     case reflection::Vector:
     case reflection::Vector64:
       return classifyPutInVector(schema, tableDef, fieldDef,
                                  storesField(table, fieldDef) ? table : nullptr,
-                                 payload, rest, growthBudget);
+                                 payload, rest, budget);
     case reflection::Array:
       return ApplyOutcome::Refused;
     default:
@@ -494,15 +509,15 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
 // flexbuffer, checked against the type it is written as. The fields of
 // `table` the path does not name are copied, so a put is Refused where one of
 // them does not copy faithfully. A vector it grows, or builds whole of
-// structs, may take `growthBudget` bytes (see vectorGrowthBudget); the builders
+// structs, must fit both vector limits; the builders
 // grow every vector a put classified Applied grows.
 ApplyOutcome classifyPut(const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
                          std::span<const uint8_t> payload,
-                         std::span<const uint32_t> path,
-                         uint64_t growthBudget) {
+                         std::span<const uint32_t> path, GrowthBudget budget) {
   if (path.empty()) {
-    return appliedIf(tablePayloadFits(schema, tableDef, payload));
+    return appliedIf(
+        tablePayloadFits(schema, tableDef, payload, budget.perVector));
   }
   const auto* fieldDef = fieldAtOffset(tableDef, path.front());
   if (fieldDef == nullptr or isDiscriminator(fieldDef)) {
@@ -512,7 +527,7 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
     return ApplyOutcome::Refused;
   return refusedUnlessFaithful(
       classifyPutField(schema, tableDef, fieldDef, table, payload,
-                       path.subspan(1), growthBudget),
+                       path.subspan(1), budget),
       copiesFaithfully(schema, tableDef, table, fieldDef));
 }
 
