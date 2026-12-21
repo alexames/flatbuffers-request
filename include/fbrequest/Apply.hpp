@@ -29,6 +29,9 @@ enum class ApplyOutcome : uint8_t {
   // only as it would be for an empty builder; a hand-built request can still
   // carry one.
   //
+  // A put path exceeding the default verifier depth (including the root)
+  // is refused before building, even for a well-formed request.
+  //
   // Also a request missing a member the parser always writes -- an
   // operation's path, a put's payload, a patch's operations and their types
   // -- and a patch whose path stops anywhere but a table or a struct a put

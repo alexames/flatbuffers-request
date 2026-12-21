@@ -173,8 +173,14 @@ The finished request owns its data and does not retain the `Path`.
 Appended
 requests and builders already have root-relative paths. Their outer
 path must start with the destination scope. That prefix is removed once.
-A delete must target a descendant. To delete the scope itself, use its
-parent. Append a root patch to a root builder.
+A put or delete must target a descendant. Replace or delete the scope
+itself from its parent. Only a patch can target the same scope, written
+as `patch { ... }`. Append a root patch to a root builder. Older wire
+requests containing a put with an empty relative path still replay,
+though that operation has no text spelling. Appending such bytes fails
+even when the operation is nested. The indices identify the child with
+the empty path. A direct attempt to replace or delete the builder scope
+reports its root-relative scope name because the relative path is empty.
 
 Two builders must reference the same live schema instance. Wire requests
 carry no schema identity. Use `readBound` first when loading versioned
@@ -289,6 +295,23 @@ The ID is an application-supplied label. Verification cannot authenticate
 its sender or prove compatibility. Use a trusted registry, reject unknown
 IDs and check the result of the edit. Schema-specific path and payload
 validation still happens during application.
+
+To keep a verified request after releasing its envelope, use the explicit
+constructor from a view. It copies the verified wire bytes once.
+Only the embedded request is retained. Keep the ID separately if you need
+it for routing or persistence.
+
+```cpp
+auto replay = fbrequest::readBound(bytes, "matcher/1");
+if (replay) {
+  fbrequest::Request retained(*replay);
+  bytes.clear();
+  auto edited = fbrequest::edit(schema, input, retained.view());
+}
+```
+
+Use `Request::fromBytes` for unchecked bytes. See also the
+[CLI file modes](cli.md#request-files).
 
 ### Keep the owners alive
 
@@ -434,7 +457,14 @@ cases and include the child indices for nested operations.
 `maxPathDepth` counts composed wire offsets, including vector indices and
 union selectors. Independently, source and output verification use the
 FlatBuffers defaults of 64 nested tables (root included) and 1,000,000 table
-visits. A source that fails verification gives `InvalidSource`. Checked edits
+visits. Parsing, typed construction, composition and description can all
+represent a path deeper than the document verifier allows. A successful
+construction checks the path against the schema, but cannot certify the
+resulting document without its source. Application checks put depth including
+every enclosing patch scope. The low-level builder returns `Refused` when
+that path is too deep, even without diagnostic storage.
+
+A source that fails verification gives `InvalidSource`. Checked edits
 report `ResourceLimit` before building a put whose path alone would exceed
 the table depth. A payload can add deeper tables and the total visit count
 depends on the resulting document. These limits are checked again on the

@@ -233,7 +233,7 @@ bool tableText(const reflection::Schema& schema, const reflection::Object& def,
   if (!fbrequest::detail::prepareTableParser(parser, schema, def)
       || !TableText{schema, json}.object(
           def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
-      || !parser.ParseJson(json.c_str()))
+      || !fbrequest::detail::parseTableJson(parser, schema, def, json))
     return false;
   auto rebuilt = parser.builder_.GetBufferSpan();
   if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {})
@@ -334,7 +334,8 @@ std::expected<RequestDescription, Error> describe(
     return std::unexpected(check.error());
   std::optional<Error> error;
   if (!detail::wellFormed(&schema, schema.root_table(), request.operation(),
-                          request.serialized().operation(), &error)) {
+                          request.serialized().operation(),
+                          detail::ValidationPhase::Construction, &error)) {
     if (!error) error.emplace(ErrorCode::InvalidRequest, "malformed operation");
     detail::locateError(schema, request, *error);
     return std::unexpected(std::move(*error));
