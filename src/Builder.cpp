@@ -40,8 +40,20 @@ struct detail::ValueEncoder {
     const bool valid = std::visit(
         [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
-          if constexpr (std::same_as<T, std::string>
-                        || std::is_arithmetic_v<T>) {
+          if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
+            const auto* element = path.object();
+            if (path.isElement() || type->base_type() != reflection::Vector
+                || type->element() != reflection::Obj || !element
+                || element->is_struct())
+              return false;
+            const auto start = b.StartVector();
+            for (const auto& bytes : value) {
+              if (!verifyTableBuffer(&schema, element, bytes, {})) return false;
+              b.Blob(bytes.data(), bytes.size());
+            }
+            b.EndVector(start, false, false);
+          } else if constexpr (std::same_as<T, std::string>
+                               || std::is_arithmetic_v<T>) {
             scalar(b, value);
           } else {
             if (path.isElement() || type->base_type() != reflection::Vector)
@@ -62,8 +74,9 @@ struct detail::ValueEncoder {
         input.data_);
     if (!valid) return false;
     b.Finish();
-    if (!payloadFits(&schema, type, path.isElement(),
-                     flexbuffers::GetRoot(b.GetBuffer())))
+    if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
+        && !payloadFits(&schema, type, path.isElement(),
+                        flexbuffers::GetRoot(b.GetBuffer())))
       return false;
     payload = b.GetBuffer();
     return true;

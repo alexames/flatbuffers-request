@@ -307,6 +307,78 @@ TEST(TypedComposites, ChecksFinishedTablesAndPreservesExplicitDefaults) {
   EXPECT_EQ(*byText, *byValue);
 }
 
+TEST(TypedComposites, TableListsOwnAndVerifyEveryElementBeforeReplay) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder source;
+  matcher_test::FinishTestSchemaBuffer(source,
+                                       matcher_test::CreateTestSchema(source));
+  const std::span<const uint8_t> input(source.GetBufferPointer(),
+                                       source.GetSize());
+  auto row = [](int id, int value) {
+    flatbuffers::FlatBufferBuilder b;
+    b.ForceDefaults(true);
+    b.Finish(matcher_test::CreateById(b, id, value));
+    return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  };
+  auto rows = Value::tables(std::vector{row(1, 0), row(1, 9), row(3, 1)});
+  auto request = PatchBuilder(schema, "object").put("by_id", rows).finish();
+  ASSERT_TRUE(request) << request.error().message;
+  auto bound = bindSchema(request->view(), "test");
+  ASSERT_TRUE(bound);
+  auto replay = readBound(*bound, "test");
+  ASSERT_TRUE(replay);
+  auto out = edit(schema, input, *replay);
+  ASSERT_TRUE(out) << out.error().message;
+  const auto* root = matcher_test::GetTestSchema(out->data());
+  ASSERT_NE(root->object(), nullptr);
+  auto* values = root->object()->by_id();
+  ASSERT_NE(values, nullptr);
+  ASSERT_EQ(values->size(), 3u);
+  EXPECT_EQ(values->Get(0)->value(), 0);
+  EXPECT_EQ(values->Get(1)->value(), 9);
+  EXPECT_EQ(values->Get(2)->id(), 3);
+  EXPECT_TRUE(get(schema, *out, "object.by_id[0].value")->stored);
+  auto expected =
+      edit(schema, input,
+           "put object.by_id [{id:1,value:0},{id:1,value:9},{id:3,value:1}]");
+  ASSERT_TRUE(expected);
+  auto* text = matcher_test::GetTestSchema(expected->data())->object()->by_id();
+  ASSERT_EQ(text->size(), values->size());
+  for (flatbuffers::uoffset_t i = 0; i < values->size(); ++i) {
+    EXPECT_EQ(values->Get(i)->id(), text->Get(i)->id());
+    EXPECT_EQ(values->Get(i)->value(), text->Get(i)->value());
+  }
+  EditOptions limits;
+  limits.limits.maxVectorBytes = 8;
+  EXPECT_EQ(edit(schema, input, *replay, limits).error().code,
+            ErrorCode::ResourceLimit);
+  auto clear = put(schema, "object.by_id", Value::tables({}));
+  ASSERT_TRUE(clear);
+  auto empty = edit(schema, *out, clear->view());
+  ASSERT_TRUE(empty);
+  EXPECT_EQ(
+      matcher_test::GetTestSchema(empty->data())->object()->by_id()->size(),
+      0u);
+  auto reversed =
+      put(schema, "by_id", Value::tables(std::vector{row(2, 3), row(1, 4)}));
+  ASSERT_TRUE(reversed);
+  EXPECT_EQ(edit(schema, input, reversed->view()).error().code,
+            ErrorCode::Refused);
+  auto description = describe(schema, reversed->view());
+  ASSERT_TRUE(description);
+  EXPECT_TRUE(parse(schema, description->format()));
+  auto invalid = Value::tables(std::vector{row(1, 2), ByteBuffer{1, 2}});
+  auto bad = PatchBuilder(schema).put("i32", 1).put("by_id", invalid).finish();
+  ASSERT_FALSE(bad);
+  EXPECT_EQ(bad.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(bad.error().operations, std::vector<size_t>{1});
+  for (auto path :
+       {"by_id[0]", "object", "i32_vector", "aligned_vector", "by_name"})
+    EXPECT_FALSE(put(schema, path, rows)) << path;
+}
+
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
   std::string bfbs;
   ASSERT_TRUE(test::loadTestSchema(bfbs));

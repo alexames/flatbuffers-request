@@ -152,10 +152,18 @@ Wire bytes carry no type identity. Choose the correct schema explicitly.
 The replacement preserves stored defaults and removes previous fields
 omitted from the new table. Use a scoped patch for partial edits.
 
+Use `Value::tables(buffers)` for a whole vector of tables. Pass a
+`std::span<const ByteBuffer>` or a vector of finished buffers in the
+desired order. Each buffer is copied immediately and checked against
+the element type at construction. One invalid element fails the entire
+write. An empty list stores an empty vector. The checked editor applies
+vector limits and checks final key order, allowing duplicate keys.
+The wire representation matches a parsed table list.
+
 Struct maps currently update selected members, while replacing a whole
 vector of structs requires complete images. A future typed struct API
 needs distinct operations for those two cases. Use a parsed request for
-struct maps, fixed arrays or whole table and struct lists.
+struct maps, fixed arrays or whole struct lists.
 
 ## Inspect and format a request
 
