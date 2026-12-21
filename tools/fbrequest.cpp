@@ -183,6 +183,10 @@ int main(int argc, char** argv) {
     ("s,schema", "Binary reflection schema (.bfbs) [required]",
      cxxopts::value<std::string>())
     ("request-file", "Read REQUEST as a file containing one text operation")
+    ("bind", "Save a text request as a binary envelope with this schema ID",
+     cxxopts::value<std::string>(), "ID")
+    ("describe", "Format a bound request file with this expected schema ID",
+     cxxopts::value<std::string>(), "ID")
     ("replay", "Read REQUEST as a bound request file and require this schema ID",
      cxxopts::value<std::string>(), "ID")
     ("get", "Read PATH and print its presence and value as JSON")
@@ -239,15 +243,30 @@ int main(int argc, char** argv) {
   const bool get = args.count("get") != 0U;
   const bool exists = args.count("exists") != 0U;
   const bool textFile = args.count("request-file") != 0U;
+  const bool bind = args.count("bind") != 0U;
+  const bool describe = args.count("describe") != 0U;
+  const bool requestOnly = bind || describe;
+  if (requestOnly
+      && (args.count("bind") + args.count("describe") != 1U
+          || args.count("replay") || args.count("input")
+          || args.count("ignore-missing") || inPlace || get || exists
+          || (describe && (textFile || haveOutput))
+          || args[bind ? "bind" : "describe"].as<std::string>().empty())) {
+    std::cerr << "fbrequest: --bind or --describe requires one nonempty ID and "
+                 "no document or edit options\n";
+    return kUsageError;
+  }
   std::optional<std::string> replayId;
   if (args.count("replay")) replayId = args["replay"].as<std::string>();
+  if (describe) replayId = args["describe"].as<std::string>();
   if ((textFile || replayId)
       && (get || exists || request == "-" || request.empty()
           || (replayId
               && (textFile || replayId->empty()
-                  || args.count("replay") != 1U)))) {
+                  || args.count("replay") > 1U)))) {
     std::cerr
-        << "fbrequest: choose --request-file or --replay ID with a request "
+        << "fbrequest: choose --request-file, --describe ID or --replay ID "
+           "with a request "
            "filename and no read mode. Stdin is reserved for the document\n";
     return kUsageError;
   }
@@ -281,27 +300,47 @@ int main(int argc, char** argv) {
     return kRuntimeError;
   }
 
-  // Load the input flatbuffer (file or stdin).
+  // Request-only modes never read a document, even from stdin.
   std::optional<Bytes> input;
-  if (haveInputFile) {
-    input = readFile(args["input"].as<std::string>());
-  } else {
-    setBinaryStdio();
-    input = readStream(std::cin);
+  if (!requestOnly) {
+    if (haveInputFile) {
+      input = readFile(args["input"].as<std::string>());
+    } else {
+      setBinaryStdio();
+      input = readStream(std::cin);
+    }
+    if (!input) {
+      std::cerr << "fbrequest: failed to read input\n";
+      return kRuntimeError;
+    }
+    if (get || exists) return inspect(owner->schema(), *input, request, exists);
   }
-  if (!input) {
-    std::cerr << "fbrequest: failed to read input\n";
-    return kRuntimeError;
-  }
-  if (get || exists) return inspect(owner->schema(), *input, request, exists);
 
   const auto parsed = loadRequest(owner->schema(), request, textFile, replayId);
+  if (!parsed) {
+    std::cerr << "fbrequest: " << fbrequest::toString(parsed.error()) << '\n';
+    return kRuntimeError;
+  }
+  if (describe) {
+    auto description = fbrequest::describe(owner->schema(), parsed->view());
+    if (!description) {
+      std::cerr << "fbrequest: " << fbrequest::toString(description.error())
+                << '\n';
+      return kRuntimeError;
+    }
+    std::cout << description->format() << '\n' << std::flush;
+    if (!std::cout) {
+      std::cerr << "fbrequest: failed to write to stdout\n";
+      return kRuntimeError;
+    }
+    return EXIT_SUCCESS;
+  }
   const auto edited =
-      parsed ? fbrequest::edit(owner->schema(), *input, parsed->view())
-             : std::expected<Bytes, fbrequest::Error>{
-                   std::unexpected(parsed.error())};
+      bind ? fbrequest::bindSchema(parsed->view(),
+                                   args["bind"].as<std::string>())
+           : fbrequest::edit(owner->schema(), *input, parsed->view());
   const bool keepInput =
-      !edited && ignoreMissing && parsed
+      !edited && ignoreMissing
       && parsed->operation() == fbrequest::Operation::Delete
       && edited.error().code == fbrequest::ErrorCode::NotStored;
   if (!edited && !keepInput) {
