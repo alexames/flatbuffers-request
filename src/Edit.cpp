@@ -112,17 +112,20 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
-  bool exhausted = false;
+  OutputChecks output;
   if (!verifyTableStructure(
           &schema, schema.root_table(),
           {destination.GetBufferPointer(), destination.GetSize()}, {},
-          &exhausted)) {
-    if (exhausted)
+          &output)) {
+    if (output.exceeded())
       return std::unexpected(Error{ErrorCode::ResourceLimit,
                                    "edited output exceeds verifier limits"});
     return std::unexpected(
         Error{ErrorCode::Refused, "edited output failed verification"});
   }
+  if (output.unordered)
+    return std::unexpected(
+        Error{ErrorCode::Refused, "vector keys must be strictly increasing"});
   return {};
 }
 

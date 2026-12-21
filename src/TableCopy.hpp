@@ -65,6 +65,18 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
                                 int32_t enumIndex, uint32_t member,
                                 const void* value);
 
+// Checked edits also track verifier complexity and key ordering during
+// the final structural walk. Input and payload verification omit this.
+struct OutputChecks {
+  flatbuffers::uoffset_t depth = 0;
+  flatbuffers::uoffset_t tables = 0;
+  bool unordered = false;
+  bool exceeded() const {
+    constexpr flatbuffers::Verifier::Options defaults{};
+    return depth > defaults.max_depth || tables > defaults.max_tables;
+  }
+};
+
 // Whether `bytes` is a flatbuffer whose root is a table of `objectDef`, each
 // field within it read as its type declares: a string or vector through the
 // width of offset it is held through, a vector of structs at the struct's
@@ -79,7 +91,8 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
 bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
                           std::span<const uint8_t> bytes,
-                          VectorLimit limit = {}, bool* exhausted = nullptr);
+                          VectorLimit limit = {},
+                          OutputChecks* output = nullptr);
 
 // Whether `bytes` is a flatbuffer whose root is a table of `objectDef` that a
 // copy reads as it was written: it verifies, each field read as its type
