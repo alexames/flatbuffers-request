@@ -8,6 +8,7 @@
 
 #include "fbrequest/Builder.hpp"
 #include "fbrequest/Error.hpp"
+#include "fbrequest/Inspect.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
