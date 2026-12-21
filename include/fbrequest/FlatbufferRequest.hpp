@@ -1,10 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include "fbrequest/Error.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
@@ -70,6 +72,11 @@ struct RequestParts {
   std::string_view value;
 };
 [[nodiscard]] std::optional<RequestParts> split(std::string_view text);
+
+// Detailed parse errors use byte positions and zero-based nested operation
+// indices.
+[[nodiscard]] std::expected<Request, Error> parse(
+    const reflection::Schema& schema, std::string_view text);
 
 // Parses a textual request (`put` / `patch` / `delete`) against `schema` into a
 // serialized Request buffer. Returns nullopt when the request is malformed.

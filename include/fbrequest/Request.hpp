@@ -38,6 +38,7 @@ class Request {
  public:
   [[nodiscard]] static std::optional<Request> fromBytes(ByteBuffer bytes);
   [[nodiscard]] RequestView view() const& { return RequestView(bytes_); }
+  ByteBuffer release() && { return std::move(bytes_); }
   RequestView view() const&& = delete;
   [[nodiscard]] std::span<const uint8_t> bytes() const& { return bytes_; }
   std::span<const uint8_t> bytes() const&& = delete;

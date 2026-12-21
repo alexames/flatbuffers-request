@@ -3773,6 +3773,26 @@ TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
   }
 }
 
+TEST(ParseError, IdentifiesNestedOperationAndValue) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  constexpr std::string_view text = "patch { put x 1; patch { put x false } }";
+  const auto result = fbrequest::parse(schema, text);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(result.error().path, "x");
+  EXPECT_EQ(result.error().position, text.find("false"));
+  EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 0}));
+  EXPECT_EQ(fbrequest::parse(schema, "put y 1").error().code,
+            ErrorCode::InvalidPath);
+  EXPECT_EQ(fbrequest::parse(schema, "move x").error().code,
+            ErrorCode::UnknownOperation);
+  EXPECT_TRUE(fbrequest::parse(schema, "put x 1"));
+}
+
 TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

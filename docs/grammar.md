@@ -48,6 +48,13 @@ single request. A patch includes its braces in the value. Keep the original
 text alive. Splitting checks token boundaries and path spelling only. Parse
 against the schema to validate field types and values.
 
+## Diagnostics
+
+The C++ parse function returns an owning Request or an Error. Use the code
+for control flow and message for display. Position counts bytes from the
+start of the input. Path is relative to the enclosing patch. Operations
+lists the zero-based child indices from the outermost patch inward.
+
 ## Values
 
 A value is checked against the scalar, string, struct, vector or array it is
