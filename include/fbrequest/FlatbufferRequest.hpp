@@ -1,10 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include "fbrequest/Error.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
@@ -71,6 +73,11 @@ struct RequestParts {
 };
 [[nodiscard]] std::optional<RequestParts> split(std::string_view text);
 
+// Detailed parse errors use byte positions and zero-based nested operation
+// indices.
+[[nodiscard]] std::expected<Request, Error> parse(
+    const reflection::Schema& schema, std::string_view text);
+
 // Parses a textual request (`put` / `patch` / `delete`) against `schema` into a
 // serialized Request buffer. Returns nullopt when the request is malformed.
 // Only the bytes `requestString` views are read; it need not be terminated.
@@ -79,6 +86,24 @@ struct RequestParts {
 // flatbuffers::GetRoot<serialized::Request>(buffer.data()).
 std::optional<ByteBuffer> parseFlatbufferRequest(
     const reflection::Schema* schema, std::string_view requestString);
+
+struct EditOptions {
+  bool useStringPooling = false;
+};
+
+// Check the source and request, apply, finish and verify. The destination is
+// scratch storage and must not alias schema, request or source. Only read the
+// result on success. A failed edit never changes the original source.
+[[nodiscard]] std::expected<void, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination,
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    RequestView request, EditOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> edit(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    RequestView request, EditOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> edit(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    std::string_view text, EditOptions options = {});
 
 // What applying a request came to.
 enum class ApplyOutcome : uint8_t {

@@ -78,6 +78,34 @@ TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
   EXPECT_FALSE(copyBuffer(schema, {}));
 }
 
+TEST(CheckedEdit, EditsFinishedBuffersAndReusesScratchStorage) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      R"(table Root { x:int; } root_type Root; file_identifier "DEMO";)"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder source;
+  auto start = source.StartTable();
+  source.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+  std::span<const uint8_t> input(source.GetBufferPointer(), source.GetSize());
+  auto edited = fbrequest::edit(schema, input, "put x 5");
+  ASSERT_TRUE(edited);
+  EXPECT_TRUE(flatbuffers::BufferHasIdentifier(edited->data(), "DEMO"));
+  EXPECT_EQ(flatbuffers::GetAnyRoot(edited->data())->GetField<int32_t>(4, 0),
+            5);
+  auto request = fbrequest::parse(schema, "delete x");
+  ASSERT_TRUE(request);
+  flatbuffers::FlatBufferBuilder dest;
+  EXPECT_TRUE(editInto(dest, schema, *edited, request->view()));
+  auto missing = fbrequest::edit(schema, input, request->view());
+  ASSERT_FALSE(missing);
+  EXPECT_EQ(missing.error().code, ErrorCode::NotStored);
+  EXPECT_EQ(fbrequest::edit(schema, {}, "put x 1").error().code,
+            ErrorCode::InvalidSource);
+}
+
 TEST(FileIdentifiers, FinishAndCopyUseTheSchemaIdentifier) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
@@ -3771,6 +3799,26 @@ TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
     EXPECT_EQ(copied->Get(0) == copied->Get(1), pooled);
     EXPECT_EQ(copied->Get(1)->string_view(), "same");
   }
+}
+
+TEST(ParseError, IdentifiesNestedOperationAndValue) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  constexpr std::string_view text = "patch { put x 1; patch { put x false } }";
+  const auto result = fbrequest::parse(schema, text);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(result.error().path, "x");
+  EXPECT_EQ(result.error().position, text.find("false"));
+  EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 0}));
+  EXPECT_EQ(fbrequest::parse(schema, "put y 1").error().code,
+            ErrorCode::InvalidPath);
+  EXPECT_EQ(fbrequest::parse(schema, "move x").error().code,
+            ErrorCode::UnknownOperation);
+  EXPECT_TRUE(fbrequest::parse(schema, "put x 1"));
 }
 
 TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {

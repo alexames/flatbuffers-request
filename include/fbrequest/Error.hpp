@@ -1,0 +1,33 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace fbrequest {
+enum class ErrorCode : uint8_t {
+  InvalidSchema,
+  InvalidSource,
+  InvalidRequest,
+  UnknownOperation,
+  InvalidPath,
+  InvalidValue,
+  TrailingInput,
+  RequiredField,
+  NotStored,
+  Refused,
+  ResourceLimit,
+  SchemaMismatch
+};
+struct Error {
+  Error(ErrorCode kind, const char* detail,
+        std::optional<std::size_t> offset = std::nullopt)
+      : code(kind), message(detail), position(offset) {}
+  ErrorCode code;
+  std::string message;
+  std::optional<std::size_t> position{};
+  std::string path{};
+  std::vector<std::size_t> operations{};
+};
+}  // namespace fbrequest

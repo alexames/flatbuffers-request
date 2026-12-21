@@ -73,3 +73,8 @@ binary under `tools/flatbuffers-request/`):
 ```
 
 Or build from source with `-DFBREQUEST_BUILD_TOOLS=ON`.
+
+The CLI uses the same checked edit path as the C++ API. Parse errors include
+a byte offset and the offending path where known. Nested operation indices
+start at zero. Failed validation or application returns before opening the
+destination for writing, including in-place edits.

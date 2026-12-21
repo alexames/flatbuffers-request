@@ -43,6 +43,24 @@ target_link_libraries(my_app PRIVATE FlatbuffersRequest::FlatbuffersRequest)
 
 ## Usage
 
+For an owned, finished buffer use the checked C++23 API.
+
+~~~cpp
+auto result = fbrequest::edit(schema, inputBytes, "put player.health 100");
+if (!result) {
+  report(result.error().message);
+  return;
+}
+save(*result);
+~~~
+
+Here schema is a verified reflection schema reference and inputBytes is an
+aligned byte span. To reuse a request, call fbrequest::parse once and pass
+its view to edit. For double buffering, editInto accepts an independent
+scratch builder. Swap buffers only on success.
+
+### Low-level builder API
+
 ```cpp
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/flatbuffers.h"
