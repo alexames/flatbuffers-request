@@ -27,6 +27,12 @@ std::expected<void, Error> checkOperation(Operation type, const void* op,
   const flatbuffers::Vector<uint32_t>* path = nullptr;
   const wire::Patch* patch = nullptr;
   switch (type) {
+    case Operation::Insert: {
+      const auto* insert = static_cast<const wire::Insert*>(op);
+      if (!insert->payload()) return malformed();
+      path = insert->offsets();
+      break;
+    }
     case Operation::Put: {
       const auto* put = static_cast<const wire::Put*>(op);
       if (!put->payload()) return malformed();
@@ -123,7 +129,10 @@ std::expected<DocumentView, Error> editInto(
       &failure, &limit);
   if (applied.outcome != ApplyOutcome::Applied || usage.exceeded) {
     if (!failure) failure = detail::applicationError(applied.outcome);
-    if (usage.exceeded) {
+    if (usage.pastEnd) {
+      failure->code = ErrorCode::InvalidPath;
+      failure->message = "insertion index exceeds vector length";
+    } else if (usage.exceeded) {
       failure->code = ErrorCode::ResourceLimit;
       failure->message = "vector storage exceeds configured byte limit";
     }

@@ -26,3 +26,12 @@ fbrequest -s <build>/flatbuffers/test_schema.bfbs 'put i8 99' \
 `put-i8.fbrq` contains `bindSchema(request.view(), "matcher/1")` for
 `put i8 99` parsed against `test/test_schema.fbs` with FlatBuffers 25.12.19.
 The CLI replay test compares its effect on `input.bin` with `expected.bin`.
+
+The insertion envelopes use the same schema and identity. The frozen
+fixtures exercise [old and new readers](../../docs/insertion.md).
+
+| File | Request |
+| --- | --- |
+| `insert.fbrq` | `insert i32_vector[0] 7` |
+| `insert-patch.fbrq` | `patch {put i32 21; patch {insert i32_vector[0] 9}}` |
+| `insert-union.fbrq` | `insert number_vector[0].Integer {value:11}` |

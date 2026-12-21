@@ -1,4 +1,4 @@
-// Schema for serialized FlatbufferRequest operations (put / patch / delete).
+// Schema for serialized FlatbufferRequest operations (put / patch / delete / insert).
 //
 // A Request wraps a single Operation. Put stores a payload plus the
 // reflection offset path to the target field; Patch carries a nested list of
@@ -23,7 +23,8 @@ namespace fbrequest.wire;
 union Operation {
   Put,
   Patch,
-  Delete
+  Delete,
+  Insert
 }
 
 table Put {
@@ -38,6 +39,13 @@ table Patch {
 
 table Delete {
   offsets: [uint32];
+}
+
+// Same payload convention as an indexed Put. Older readers must reject
+// this operation instead of overwriting the element at the insertion point.
+table Insert {
+  offsets: [uint32] (required);
+  payload: [uint8] (required);
 }
 
 table Request {

@@ -61,6 +61,7 @@ inline bool vectorCanGrowTo(reflection::BaseType elementType, uint64_t index,
 struct VectorUsage {
   uint64_t remaining;
   bool exceeded = false;
+  bool pastEnd = false;
 
   bool consume(uint64_t count, uint64_t stride) {
     if (count && stride > remaining / count) {

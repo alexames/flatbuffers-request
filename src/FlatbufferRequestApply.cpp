@@ -34,11 +34,15 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
           ? *limit
           : VectorLimit{}}.after(fbb.GetSize());
   switch (request->operation_type()) {
+    case Operation::Insert:
     case Operation::Put: {
-      const auto* put = request->operation_as_Put();
+      const auto write =
+          wireWrite(request->operation_type(), request->operation());
       auto storage = std::vector<PayloadWord>{};
-      const auto payload = alignPayload(operationPayload(put), storage);
-      const auto path = operationPath(put->offsets());
+      const WritePayload payload{
+          alignPayload(write.bytes(), storage),
+          request->operation_type() == Operation::Insert};
+      const auto path = operationPath(write.offsets);
       const auto outcome =
           classifyPut(schema, rootTableDef, sourceTable, payload, path, budget);
       if (outcome != ApplyOutcome::Applied) {

@@ -19,7 +19,7 @@ Include individual headers under `fbrequest/` for new code. For example,
 | `Parse.hpp` | Parsing, splitting and limits |
 | `Edit.hpp` | Checked edits and edit options |
 | `Buffer.hpp` | Buffer verification, faithful copying and finishing |
-| `Builder.hpp` | Typed values, puts, removes and patch construction |
+| `Builder.hpp` | Typed values, puts, inserts, removes and patch construction |
 | `Path.hpp`, `Inspect.hpp` | Path resolution and checked reads |
 | `Tokens.hpp` | Tokenization |
 | `Apply.hpp` | Low-level application with trusted pointers |
@@ -37,7 +37,7 @@ schema alive throughout all operations and borrows.
 | Text and a schema | parse | Owned Request or Error |
 | Verified wire envelope | RequestView::fromBytes | Optional view borrowing aligned bytes |
 | Serialized bytes to retain | Request::fromBytes | Optional owner accepting a moved vector |
-| Schema and typed values | put, remove, PatchBuilder | Owned request or construction error |
+| Schema and typed values | put, insert, remove, PatchBuilder | Owned request or construction error |
 | Source span and text or view | edit | Finished byte vector or Error |
 | Reusable independent builder and view | editInto | Verified DocumentView of the destination or Error |
 | Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
@@ -112,6 +112,16 @@ characters, `wchar_t` and the Unicode character types, retain their
 integral code unit value. This keeps byte-sized integers usable on
 platforms where they alias character types. Use `"a"` for a string and
 `'a'` for a numeric code unit.
+
+### Insert an element
+
+`fbrequest::insert(schema, "scores[1]", 20)` inserts before the current
+second score. Resolve the indexed path once for `insert(*path, 20)`.
+`PatchBuilder(schema, "player").insert("scores[1]", 20)` uses a relative
+path. With a resolved path, pass the full root-relative path, including
+the scope. For a table or a table member of a union, pass `Value::table(bytes)`.
+Use text for complete struct elements. The insertion index is checked when
+applying the request. [Wire tag 4](insertion.md) requires a compatible reader.
 
 ### Replace vectors and tables
 
@@ -499,7 +509,7 @@ auto result = fbrequest::edit(schema, input, text, options);
 
 | Allowance | Preset | When checked |
 | --- | ---: | --- |
-| `maxRequestBytes` | 64 KiB each | Text before copying, wire after serialization and before checked replay |
+| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, wire after serialization and before checked replay |
 | `maxOperations` | 64 | Includes patch containers, during parsing and before checked execution |
 | `maxPatchDepth` | 8 | Nested patches, during parsing and before checked execution |
 | `maxPathDepth` | 32 | Composed wire offsets after serialization and before checked execution |

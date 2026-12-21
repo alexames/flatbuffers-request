@@ -87,4 +87,5 @@ bool writeStructVectorPayload(const reflection::Schema* schema,
 // takes, no longer than a flatbuffer holds, and one element of one what
 // writeStructElementPayload takes with an empty path.
 bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
-                 bool element, flexbuffers::Reference value);
+                 bool element, flexbuffers::Reference value,
+                 bool inserting = false);

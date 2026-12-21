@@ -83,7 +83,8 @@ std::expected<const reflection::Object*, Error> validatePath(
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
   const bool removing = operation == Operation::Delete;
-  if (path.empty() && removing) return invalid();
+  const bool inserting = operation == Operation::Insert;
+  if (path.empty() && (removing || inserting)) return invalid();
   while (!path.empty()) {
     if (removing && scope->is_struct()) return invalid();
     const auto* field = fieldAtOffset(scope, path.front());
@@ -103,6 +104,12 @@ std::expected<const reflection::Object*, Error> validatePath(
 
     const auto* type = field->type();
     auto kind = type->base_type();
+    // Insert must end at an indexed vector, with one extra selector for
+    // union elements. A vector in a stored ancestor remains traversable.
+    if (inserting
+        && (path.empty() || kind == reflection::Array
+            || (kind == reflection::Union && path.size() == 1)))
+      return invalid();
     if (kind == reflection::Vector64) {
       if (!removing || !path.empty()) return invalid();
       return nullptr;

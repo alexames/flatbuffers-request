@@ -1,6 +1,6 @@
 // Copyright 2026 Alexander Ames
 //
-// fbrequest -- apply put/patch/delete requests to FlatBuffers binaries.
+// fbrequest -- apply put/insert/patch/delete requests to FlatBuffers binaries.
 //
 // Reads a flatbuffer from a file or stdin, applies a reflection-driven request
 // against the given schema, and writes the result to stdout, a file, or back

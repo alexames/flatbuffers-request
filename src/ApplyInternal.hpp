@@ -21,6 +21,7 @@
 namespace fbrequest::detail {
 using fbrequest::wire::Delete;
 using fbrequest::wire::FinishRequestBuffer;
+using fbrequest::wire::Insert;
 using fbrequest::wire::Operation;
 using fbrequest::wire::Patch;
 using fbrequest::wire::Put;
@@ -202,6 +203,7 @@ inline void writeEditOffset(FlatBufferBuilder& fbb,
   const auto* type = field->type();
   if (type->base_type() == reflection::Union) {
     const auto* tag = layout::discriminantField(object, field);
+    assert(newTag || source);
     const auto value = newTag ? *newTag : GetFieldI<uint8_t>(*source, *tag);
     writeInlineField(fbb, schema, tag, &value);
   } else if (type->element() == reflection::Union) {
@@ -211,11 +213,38 @@ inline void writeEditOffset(FlatBufferBuilder& fbb,
   addFieldOffset(fbb, field, offsets[index++]);
 }
 
+// Both operations carry the same fields but have distinct generated types.
+struct WireWrite {
+  const Vector<uint32_t>* offsets;
+  const Vector<uint8_t>* payload;
+  std::span<const uint8_t> bytes() const {
+    return {payload->data(), payload->size()};
+  }
+};
+inline WireWrite wireWrite(Operation type, const void* op) {
+  if (type == Operation::Insert) {
+    auto* insert = static_cast<const Insert*>(op);
+    return {insert->offsets(), insert->payload()};
+  }
+  assert(type == Operation::Put);
+  auto* put = static_cast<const Put*>(op);
+  return {put->offsets(), put->payload()};
+}
+
+struct WritePayload {
+  std::span<const uint8_t> bytes;
+  bool inserting = false;
+  // An enclosing vector on the path keeps its own length.
+  bool insertsHere(reflection::BaseType kind,
+                   std::span<const uint32_t> rest) const {
+    return inserting && rest.size() == (kind == reflection::Union ? 2u : 1u);
+  }
+};
+
 uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
                           const reflection::Schema* schema,
                           const reflection::Object* tableDef,
-                          const Table* sourceTable,
-                          std::span<const uint8_t> payload,
+                          const Table* sourceTable, WritePayload payload,
                           const std::span<const uint32_t> path,
                           bool useStringPooling);
 uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
@@ -237,7 +266,7 @@ uoffset_t copyStoredField(FlatBufferBuilder& fbb,
 std::vector<uoffset_t> applyRequestPut_GenerateOffsets(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const Table* sourceTable,
-    std::span<const uint8_t> payload, std::span<const uint32_t> path,
+    WritePayload payload, std::span<const uint32_t> path,
     bool useStringPooling);
 void applyRequestPut_BuildTableField(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
@@ -251,8 +280,8 @@ ApplyOutcome classifyDelete(const reflection::Schema* schema,
                             const Table* table, std::span<const uint32_t> path);
 ApplyOutcome classifyPut(const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
-                         std::span<const uint8_t> payload,
-                         std::span<const uint32_t> path, GrowthBudget budget);
+                         WritePayload payload, std::span<const uint32_t> path,
+                         GrowthBudget budget);
 std::span<const uint32_t> operationPath(const Vector<uint32_t>* offsets);
 std::span<const uint8_t> operationPayload(const Put* put);
 enum class ValidationPhase { Construction, Application };

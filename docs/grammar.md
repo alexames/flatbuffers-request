@@ -47,12 +47,13 @@ builder APIs leave ordering to the caller.
 
 ## Syntax
 
-A request is a single top-level operation. The three operations are `put`,
+A request is a single top-level operation. The operations are `put`, `insert`,
 `patch`, and `delete`. Whitespace between tokens is insignificant.
 
 ```ebnf
 request     = operation ;
-operation   = put | patch | delete ;
+operation   = put | insert | patch | delete ;
+insert      = "insert" path value ;
 
 put         = "put"    path value ;
 delete      = "delete" path ;
@@ -66,7 +67,7 @@ value       = json-scalar | json-string | json-object | json-array ;
 `field-name` and `union-member` are identifiers from the target schema. `index`
 is a non-negative decimal integer that fits 32 bits; a sign, a bracket that does
 not hold a whole index, and an index into something that is not a vector or an
-array are refused. Put and delete require whitespace before the path, and put requires
+array are refused. Put, insert and delete require whitespace before the path. Put and insert require
 whitespace between its path and value, even after a closing bracket.
 Embedded NULs are invalid. Nothing may follow the operation but whitespace.
 
@@ -167,6 +168,20 @@ would be larger than a flatbuffer can hold. The apply counts what the
 caller's builder already holds against that bound too, alone or in a patch,
 and refuses a put past it; a put it applies grows the vector it names.
 
+## insert
+
+`insert scores[1] 20` turns `[10,30]` into `[10,20,30]`. Index zero
+prepends and the current length appends. In a patch, later operations
+use the shifted indices. The parent must exist. An absent vector on a
+present table has length zero. An index past the end gives `InvalidPath`
+at checked application. A missing parent gives `NotStored`.
+
+Use one complete element. Struct maps must include all fields and fixed
+array elements. For a union vector, name a table member as in
+`insert choices[0].Item {id:1}`. You cannot insert into a fixed array,
+a wide vector or a discriminator vector. The final key order must be
+nondecreasing. See [insertion and replay](insertion.md).
+
 ## put
 
 `put <path> <value>` writes `value` at `path`.
@@ -265,7 +280,7 @@ root into the caller's builder only where it is `Applied`:
 | Outcome | Meaning |
 |---------|---------|
 | `Applied` | Every operation made the edit it names. A put of the value a field already holds is applied. |
-| `NotStored` | A delete names something the buffer does not store. Nothing is built. |
+| `NotStored` | An insert has a missing ancestor. A delete names something the buffer does not store. Nothing is built. |
 | `Refused` | An operation cannot make the edit it names, whatever the buffer stores, or would copy, unedited, something no copy can keep as it was: a union payload stored under NONE or under a member its union does not declare, a vector of unions whose discriminants do not pair with its elements, a discriminant stored without its union, or a field the schema does not declare (see [design.md](design.md#copying-what-a-request-does-not-edit)). Nothing is built. The parser refuses each request of the first kind; a hand-built one can still carry one. |
 
 ## Examples

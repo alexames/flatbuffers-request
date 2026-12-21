@@ -215,8 +215,7 @@ constexpr int kDeepestPatch = 3;
 constexpr uint8_t kMostSteps = 6;
 constexpr uint8_t kMostUpdates = 3;
 constexpr uint8_t kDropOneIn = 16;
-// Three in eight puts, two deletes, two patches, and one of no type the
-// Request schema declares.
+// Two puts, two deletes, two patches, one insert and one unknown tag.
 constexpr uint8_t kOperationKinds = 8;
 
 // A path from `objectDef`, most of whose steps follow the schema: a field
@@ -331,13 +330,19 @@ flatbuffers::Offset<void> buildOperation(flatbuffers::FlatBufferBuilder& fbb,
   };
   switch (kind % kOperationKinds) {
     case 0:
-    case 1:
-    case 2: {
+    case 1: {
       *type = fbrequest::wire::Operation::Put;
       const auto path =
           keep(0) ? buildPath(fbb, reader, objectDef, &endDef) : 0;
       const auto payload = keep(1) ? buildPayload(fbb, reader) : 0;
       return fbrequest::wire::CreatePut(fbb, path, payload).Union();
+    }
+    case 2: {
+      // Both fields are required by the wire verifier.
+      *type = fbrequest::wire::Operation::Insert;
+      const auto path = buildPath(fbb, reader, objectDef, &endDef);
+      const auto payload = buildPayload(fbb, reader);
+      return fbrequest::wire::CreateInsert(fbb, path, payload).Union();
     }
     case 3:
     case 4: {
@@ -375,7 +380,8 @@ flatbuffers::Offset<void> buildOperation(flatbuffers::FlatBufferBuilder& fbb,
     default: {
       // NONE, or a type the union does not declare, which the Request
       // verifier takes with any table beside it.
-      *type = static_cast<fbrequest::wire::Operation>((flags % 2 == 0) ? 0 : 4);
+      *type =
+          static_cast<fbrequest::wire::Operation>((flags % 2 == 0) ? 0 : 255);
       return fbrequest::wire::CreateDelete(
                  fbb, buildPath(fbb, reader, objectDef, &endDef))
           .Union();
@@ -431,6 +437,10 @@ void addPath(const flatbuffers::Vector<uint32_t>* offsets, uint64_t& total) {
 void addPaths(fbrequest::wire::Operation type, const void* operation,
               uint64_t& total) {
   switch (type) {
+    case fbrequest::wire::Operation::Insert:
+      addPath(static_cast<const fbrequest::wire::Insert*>(operation)->offsets(),
+              total);
+      return;
     case fbrequest::wire::Operation::Put:
       addPath(static_cast<const fbrequest::wire::Put*>(operation)->offsets(),
               total);

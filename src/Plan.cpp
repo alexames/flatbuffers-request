@@ -249,8 +249,8 @@ ApplyOutcome classifyDelete(const reflection::Schema* schema,
 
 ApplyOutcome classifyPut(const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
-                         std::span<const uint8_t> payload,
-                         std::span<const uint32_t> path, GrowthBudget budget);
+                         WritePayload payload, std::span<const uint32_t> path,
+                         GrowthBudget budget);
 
 // Whether `payload` is a flatbuffer whose root is a table of `tableDef` that
 // the builders copy as it was written (see verifyTableBuffer). `payload` must
@@ -311,13 +311,10 @@ static uint64_t wholeVectorBytes(const reflection::Type* type,
 
 // `rest` is the path past `fieldDef`, a vector field of `tableDef`; `table` is
 // null where the buffer stores no such vector.
-static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
-                                        const reflection::Object* tableDef,
-                                        const reflection::Field* fieldDef,
-                                        const Table* table,
-                                        std::span<const uint8_t> payload,
-                                        std::span<const uint32_t> rest,
-                                        GrowthBudget budget) {
+static ApplyOutcome classifyPutInVector(
+    const reflection::Schema* schema, const reflection::Object* tableDef,
+    const reflection::Field* fieldDef, const Table* table, WritePayload payload,
+    std::span<const uint32_t> rest, GrowthBudget budget) {
   const auto* type = fieldDef->type();
   const auto elementType = type->element();
   const auto* elementDef = (elementType == reflection::Obj)
@@ -334,10 +331,21 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
   const auto stride = structs ? static_cast<size_t>(elementDef->bytesize())
                       : IsScalar(elementType) ? GetTypeSize(elementType)
                                               : sizeof(uoffset_t);
+  const bool inserting = payload.insertsHere(elementType, rest);
+  uint64_t last = rest.empty() ? 0 : rest.front();
   if (!rest.empty()) {
     const auto* existing = getFieldVA(table, fieldDef);
     const auto previous = existing ? existing->size() : 0U;
-    const auto count = uint64_t{rest.front()} + 1;
+    if (inserting) {
+      if (rest.front() > previous) {
+        if (budget.perVector.usage) budget.perVector.usage->pastEnd = true;
+        return ApplyOutcome::Refused;
+      }
+      last = previous;
+    } else if (payload.inserting && rest.front() >= previous) {
+      return ApplyOutcome::NotStored;
+    }
+    const auto count = last + 1;
     // The aggregate allowance also covers empty strings and tables created
     // to fill gaps. Offsets and union tags are already charged separately.
     const bool offsets = !structs && !IsScalar(elementType);
@@ -352,18 +360,20 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
   }
   if (structs) {
     if (rest.empty()) {
-      return appliedIf(flexPayloadFits(payload, [&](auto root) {
+      return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
         return payloadFits(schema, type, false, root)
                and budget.perVector.charge(root.AsVector().size(), stride)
                and structVectorCanHold(elementDef, root.AsVector().size(),
                                        budget.remaining);
       }));
     }
-    if (not structVectorCanGrowTo(elementDef, rest.front(), budget.remaining)) {
+    if (not structVectorCanGrowTo(elementDef, last, budget.remaining)) {
       return ApplyOutcome::Refused;
     }
-    return appliedIf(flexPayloadFits(payload, [&](auto root) {
+    return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
       auto image = std::vector<uint8_t>(elementDef->bytesize());
+      if (inserting)
+        return writeStructVectorPayload(schema, elementDef, image, root);
       return writeStructElementPayload(schema, elementDef, image,
                                        rest.subspan(1), root);
     }));
@@ -373,7 +383,7 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
       // The members' types live in a second vector no payload carries.
       return ApplyOutcome::Refused;
     }
-    return appliedIf(flexPayloadFits(payload, [&](auto root) {
+    return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
       const auto fits =
           (elementDef != nullptr)
               ? tableListFits(schema, elementDef, root, budget.perVector)
@@ -384,14 +394,14 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
   }
   const auto index = rest.front();
   const auto deeper = rest.subspan(1);
-  if (not vectorCanGrowTo(elementType, index, budget.remaining)) {
+  if (not vectorCanGrowTo(elementType, last, budget.remaining)) {
     return ApplyOutcome::Refused;
   }
   // What the path reaches inside the element is built beside the vector, so
   // it shares what the vector leaves of the budget.
-  const auto deeperBudget = budget.after(grownVectorBytes(elementType, index));
-  const auto othersFaithful =
-      otherElementsCopyFaithfully(schema, tableDef, fieldDef, table, index);
+  const auto deeperBudget = budget.after(grownVectorBytes(elementType, last));
+  const auto othersFaithful = otherElementsCopyFaithfully(
+      schema, tableDef, fieldDef, table, inserting ? last : index);
   if (elementDef != nullptr) {
     const auto* vector = getFieldVT(table, fieldDef);
     if (index > (vector ? vector->size() : 0U)
@@ -432,7 +442,7 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
   if (not deeper.empty()) {
     return ApplyOutcome::Refused;
   }
-  return appliedIf(flexPayloadFits(payload, [&](auto root) {
+  return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
     return payloadFits(schema, type, true, root);
   }));
 }
@@ -442,8 +452,7 @@ static ApplyOutcome classifyPutInVector(const reflection::Schema* schema,
 static ApplyOutcome classifyPutField(const reflection::Schema* schema,
                                      const reflection::Object* tableDef,
                                      const reflection::Field* fieldDef,
-                                     const Table* table,
-                                     std::span<const uint8_t> payload,
+                                     const Table* table, WritePayload payload,
                                      std::span<const uint32_t> rest,
                                      GrowthBudget budget) {
   const auto* type = fieldDef->type();
@@ -451,7 +460,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
     case reflection::Obj: {
       const auto* subDef = schema->objects()->Get(type->index());
       if (subDef->is_struct()) {
-        return appliedIf(flexPayloadFits(payload, [&](auto root) {
+        return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
           auto image = std::vector<uint8_t>(subDef->bytesize());
           return writeStructPayload(schema, subDef, image, rest, root);
         }));
@@ -485,7 +494,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
       return ApplyOutcome::Refused;
     default:
       return appliedIf(rest.empty()
-                       and flexPayloadFits(payload, [&](auto root) {
+                       and flexPayloadFits(payload.bytes, [&](auto root) {
                              return payloadFits(schema, type, false, root);
                            }));
   }
@@ -502,16 +511,17 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
 // grow every vector a put classified Applied grows.
 ApplyOutcome classifyPut(const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
-                         std::span<const uint8_t> payload,
-                         std::span<const uint32_t> path, GrowthBudget budget) {
+                         WritePayload payload, std::span<const uint32_t> path,
+                         GrowthBudget budget) {
   if (path.empty()) {
     return appliedIf(
-        tablePayloadFits(schema, tableDef, payload, budget.perVector));
+        tablePayloadFits(schema, tableDef, payload.bytes, budget.perVector));
   }
   const auto* fieldDef = fieldAtOffset(tableDef, path.front());
   if (fieldDef == nullptr or layout::isDiscriminant(fieldDef)) {
     return ApplyOutcome::Refused;
   }
+  if (!table && payload.inserting) return ApplyOutcome::NotStored;
   if (table == nullptr and not canCreateTable(tableDef, fieldDef))
     return ApplyOutcome::Refused;
   return refusedUnlessFaithful(
@@ -558,8 +568,9 @@ void locateError(const reflection::Schema& schema, RequestView request,
   if (!op) return;
   const Vector<uint32_t>* offsets = nullptr;
   switch (type) {
+    case Operation::Insert:
     case Operation::Put:
-      offsets = static_cast<const Put*>(op)->offsets();
+      offsets = wireWrite(type, op).offsets;
       break;
     case Operation::Delete:
       offsets = static_cast<const Delete*>(op)->offsets();
@@ -571,6 +582,8 @@ void locateError(const reflection::Schema& schema, RequestView request,
       return;
   }
   if (!offsets) return;
+  if (type == Operation::Insert && error.code == ErrorCode::NotStored)
+    error.message = "the insertion parent is missing";
   auto path = operationPath(offsets);
   error.path.clear();
   constexpr size_t maxSteps = 256;
@@ -583,16 +596,19 @@ void locateError(const reflection::Schema& schema, RequestView request,
   }
   // An envelope verifies offsets, not the payload. Distinguish malformed
   // FlexBuffers from refusals caused by the source or a fidelity constraint.
-  if (type == Operation::Put && error.code == ErrorCode::Refused && target
+  if ((type == Operation::Put || type == Operation::Insert)
+      && error.code == ErrorCode::Refused && target
       && (!*target || (*target)->is_struct())) {
-    const auto* put = static_cast<const Put*>(op);
-    if (!put->payload()) return;
+    const auto write = wireWrite(type, op);
+    if (!write.payload) return;
     std::vector<PayloadWord> storage;
-    const auto bytes = alignPayload(operationPayload(put), storage);
+    const auto bytes = alignPayload(write.bytes(), storage);
     if (bytes.empty()
         || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size())) {
       error.code = ErrorCode::InvalidValue;
-      error.message = "malformed FlexBuffers put payload";
+      error.message = type == Operation::Insert
+                          ? "malformed FlexBuffers insert payload"
+                          : "malformed FlexBuffers put payload";
     }
   }
 }
@@ -604,10 +620,11 @@ bool wellFormed(const reflection::Schema* schema,
   if (!operation) return false;
   const Vector<uint32_t>* offsets = nullptr;
   switch (type) {
+    case Operation::Insert:
     case Operation::Put: {
-      const auto* put = static_cast<const Put*>(operation);
-      if (!put->payload()) return false;
-      offsets = put->offsets();
+      const auto write = wireWrite(type, operation);
+      if (!write.payload) return false;
+      offsets = write.offsets;
       break;
     }
     case Operation::Delete:
@@ -628,11 +645,14 @@ bool wellFormed(const reflection::Schema* schema,
   }
   // Only a put creates the missing tables on its path. Checked edits must
   // produce a buffer a subsequent edit can verify with the same defaults.
-  if (phase == ValidationPhase::Application && type == Operation::Put
+  if (phase == ValidationPhase::Application
+      && (type == Operation::Put || type == Operation::Insert)
       && tableDepth > flatbuffers::Verifier::Options{}.max_depth) {
     if (error)
       *error = Error{ErrorCode::ResourceLimit,
-                     "put path exceeds verifier table depth"};
+                     type == Operation::Insert
+                         ? "insert path exceeds verifier table depth"
+                         : "put path exceeds verifier table depth"};
     return false;
   }
   if (type != Operation::Patch) return true;
