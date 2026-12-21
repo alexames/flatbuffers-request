@@ -3687,6 +3687,47 @@ TEST(PathResolution, ComparesResolvedIndicesAndChecksParents) {
   EXPECT_FALSE(resolvePath(schema, "items[1].unknown"));
 }
 
+TEST(StringPooling, WholeVectorElementPatchAndCopyAgree) {
+  std::string bfbs;
+  ASSERT_TRUE(flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder source;
+  source.Finish(CreateTestSchema(source));
+  const std::span<const uint8_t> input(source.GetBufferPointer(),
+                                       source.GetSize());
+  constexpr auto request =
+      R"(put string_vector ["a\u0000b","a\u0000b","a\u0000c"])";
+  for (const bool pool : {false, true}) {
+    SCOPED_TRACE(pool);
+    EditOptions options;
+    options.useStringPooling = pool;
+    const auto check = [pool](const ByteBuffer& bytes) {
+      const auto* strings = GetTestSchema(bytes.data())->string_vector();
+      ASSERT_NE(strings, nullptr);
+      ASSERT_EQ(strings->size(), 3U);
+      EXPECT_EQ(strings->Get(0)->string_view(), std::string_view("a\0b", 3));
+      EXPECT_EQ(strings->Get(1)->string_view(), std::string_view("a\0b", 3));
+      EXPECT_EQ(strings->Get(2)->string_view(), std::string_view("a\0c", 3));
+      EXPECT_EQ(strings->Get(0) == strings->Get(1), pool);
+      EXPECT_NE(strings->Get(0), strings->Get(2));
+    };
+    auto direct = edit(schema, input, request, options);
+    ASSERT_TRUE(direct);
+    check(*direct);
+    auto patch =
+        edit(schema, input, std::string("patch {") + request + "}", options);
+    ASSERT_TRUE(patch);
+    check(*patch);
+    auto element =
+        edit(schema, *direct, R"(put string_vector[1] "a\u0000b")", options);
+    ASSERT_TRUE(element);
+    check(*element);
+    auto copy = copyBuffer(schema, *direct, pool);
+    ASSERT_TRUE(copy);
+    check(*copy);
+  }
+}
+
 TEST(PublicCopyTableTest, PoolsStringsOnlyWhenAsked) {
   auto bfbs = std::string{};
   ASSERT_TRUE(flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs));
