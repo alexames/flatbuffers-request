@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <ranges>
 #include <string_view>
 
 namespace fbrequest {
@@ -32,4 +33,7 @@ constexpr std::string_view takeWord(std::string_view& text,
   text.remove_prefix(std::min(text.size(), text.find_first_not_of(' ')));
   return {op, path, text, length - text.size()};
 }
+template <std::ranges::range R>
+  requires(!std::ranges::borrowed_range<R>)
+void tokenize(R&&) = delete;
 }  // namespace fbrequest

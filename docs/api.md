@@ -136,6 +136,34 @@ builder untouched on refusal or absence. Finish only an Applied root.
 A delete of a missing field returns NotStored and cancels its entire patch.
 Callers may treat a lone missing delete as an idempotent success.
 
+### Keep the owners alive
+
+`get` can return a string view into the source. `split` and `tokenize`
+return views into their input text. Keep the owners in scope and avoid
+mutating them while using their views. In this example the caller keeps
+the verified schema storage alive through the last use of `path`.
+
+```cpp
+auto bytes = loadPlayerBytes();  // Returns a ByteBuffer.
+auto path = fbrequest::resolvePath(schema, "name");
+if (path) {
+  auto name = fbrequest::get(*path, bytes);
+  if (name && name->stored)
+    std::cout << std::get<std::string_view>(name->value);
+}
+std::string line = "put health 100";
+auto tokens = fbrequest::tokenize(line);
+auto parts = fbrequest::split(line);
+```
+
+Temporary owning ranges are rejected by these borrowing functions,
+`RequestView::fromBytes` and `readBound`. String literals, named containers,
+and temporary `string_view` and `span` wrappers are accepted. Explicit
+views leave the backing lifetime to the caller. Keep a named `Path`
+while borrowing its `text()` or `offsets()`. Calls that return independent
+results, including `exists` and `Request::fromBytes`, can take temporary
+owners.
+
 ## Diagnostics and budgets
 
 Use Error.code for control flow. Position is a byte offset, path is relative

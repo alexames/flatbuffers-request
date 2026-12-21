@@ -1,5 +1,6 @@
 #pragma once
 #include <expected>
+#include <ranges>
 #include <variant>
 
 #include "fbrequest/Error.hpp"
@@ -28,6 +29,14 @@ struct ReadResult {
 [[nodiscard]] std::expected<ReadResult, Error> get(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     std::string_view name);
+// Reads can borrow strings from the source. Presence checks own their result.
+template <std::ranges::range R>
+  requires(!std::ranges::borrowed_range<R>)
+void get(const Path&, R&&) = delete;
+template <std::ranges::range R>
+  requires(!std::ranges::borrowed_range<R>)
+void get(const reflection::Schema&, R&&, std::string_view) = delete;
+
 [[nodiscard]] std::expected<bool, Error> exists(
     const Path& path, std::span<const uint8_t> source);
 [[nodiscard]] std::expected<bool, Error> exists(

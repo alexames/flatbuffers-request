@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <string_view>
 
 #include "fbrequest/RequestTypes.hpp"
@@ -17,6 +18,9 @@ struct RequestParts {
   std::string_view value;
 };
 [[nodiscard]] std::optional<RequestParts> split(std::string_view text);
+template <std::ranges::range R>
+  requires(!std::ranges::borrowed_range<R>)
+void split(R&&) = delete;
 
 struct Limits {
   std::size_t maxRequestBytes = FLATBUFFERS_MAX_BUFFER_SIZE - 1;
