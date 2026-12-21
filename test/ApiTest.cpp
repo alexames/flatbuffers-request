@@ -285,6 +285,52 @@ TEST(OperationPaths, RequiredFieldErrorsAgreeAcrossConstructionAndReplay) {
   EXPECT_EQ(dest.GetSize(), 0U);
 }
 
+TEST(OperationPaths, DeletingARequiredUnionMemberClearsTheField) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    table T { n:int; }
+    table Other { m:int; }
+    union U { T, Other }
+    table Root { ru:U (required); us:[U] (required); }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(
+      parser.Parse(R"({ru_type:"T",ru:{n:1},us_type:["T"],us:[{n:2}]})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto name : {"ru.T", "ru.Other"}) {
+    SCOPED_TRACE(name);
+    auto typed = fbrequest::remove(schema, name);
+    ASSERT_FALSE(typed);
+    EXPECT_EQ(typed.error().code, ErrorCode::RequiredField);
+    auto patch = PatchBuilder(schema).remove(name).finish();
+    ASSERT_FALSE(patch);
+    EXPECT_EQ(patch.error().code, typed.error().code);
+    const auto direct = std::string("delete ") + name;
+    for (const auto& text : {direct, "patch { " + direct + " }"}) {
+      auto parsed = parse(schema, text);
+      auto edited = edit(schema, input, text);
+      ASSERT_FALSE(parsed);
+      ASSERT_FALSE(edited);
+      EXPECT_EQ(parsed.error().code, typed.error().code);
+      EXPECT_EQ(edited.error().code, typed.error().code);
+      EXPECT_EQ(edited.error().path, name);
+      if (text != direct)
+        EXPECT_EQ(edited.error().operations, (std::vector<size_t>{0}));
+    }
+  }
+  EXPECT_TRUE(fbrequest::remove(schema, "us[0].T"));
+  EXPECT_TRUE(edit(schema, input, "delete us[0].T"));
+  EXPECT_TRUE(edit(schema, input, "delete ru.T.n"));
+  EXPECT_TRUE(edit(schema, input, "patch ru.T {delete n}"));
+}
+
 TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

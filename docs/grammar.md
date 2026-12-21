@@ -242,7 +242,8 @@ These are drawn from the test suite ([test/FlatbufferRequestTest.cpp](../test/Fl
 ## Required fields
 
 Deleting a required field returns `RequiredField` during parsing, typed
-construction, or checked replay. Removing an element from a required
+construction, or checked replay. This includes naming a member of a required
+union, since deleting that member clears the field. Removing an element from a required
 vector is allowed because the vector itself stays stored.
 
 Verification checks that every required field is stored. An edit cannot

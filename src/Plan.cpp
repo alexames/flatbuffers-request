@@ -589,6 +589,12 @@ std::expected<const reflection::Object*, Error> validatePath(
       scope = getUnionTableDefFromEnumIndex(schema, field, path.front());
       if (!scope) return invalid();
       path = path.subspan(1);
+      // Removing the selected member clears a scalar union. For a vector
+      // of unions it only removes one element, leaving the field stored.
+      if (removing && path.empty() && type->base_type() == reflection::Union
+          && field->required())
+        return std::unexpected(
+            Error{ErrorCode::RequiredField, "cannot delete required field"});
     } else if (kind == reflection::Obj) {
       scope = schema->objects()->Get(type->index());
     } else {
