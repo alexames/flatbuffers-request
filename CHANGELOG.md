@@ -21,6 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Typed `put` operations now accept scalar and string spans for whole
+  vectors and `Value::table` for a finished replacement table.
+
 - `tokenize` now separates words on tabs, CR and LF as well as spaces.
   A patch opening brace begins the value even when adjacent to a word.
   Editor integrations can use `valueOffset` to preserve the exact suffix.

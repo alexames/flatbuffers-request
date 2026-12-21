@@ -69,7 +69,7 @@ using Result = std::expected<ByteBuffer, Error>;
 struct Step {
   std::string path;
   std::string literal = {};
-  // Composite values are currently available only via text.
+  // Omit the typed value when this scenario exercises the text path only.
   std::optional<Value> value = {};
 
   std::string text() const {
@@ -130,60 +130,86 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
-TEST(RequestProperties, EmbeddedDocumentsUseByteArraysInTableJson) {
-  flatbuffers::IDLOptions options;
-  options.binary_schema_builtins = true;
-  flatbuffers::Parser parser(options);
-  ASSERT_TRUE(parser.Parse(R"(
-    table Leaf { d:double; }
-    table Box { nested:[ubyte] (nested_flatbuffer:"Leaf"); flex:[ubyte] (flexbuffer); }
-    union Pick { Box }
-    table Root { box:Box; boxes:[Box]; pick:Pick; }
-    root_type Root;
-  )")) << parser.error_;
-  ASSERT_TRUE(parser.Parse("{}"));
-  ByteBuffer input(
-      parser.builder_.GetBufferPointer(),
-      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
-  parser.Serialize();
-  const auto& schema =
-      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+TEST(TypedComposites, OwnsSpansAndReplaysScopedReplacements) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  int numbers[]{-128, 0, 127};
+  std::string first = "one";
+  const std::string_view names[]{first, "two"};
+  const bool flags[]{true, false};
+  const double floats[]{1.25, 2.5};
+  const Value numbersCopy = std::span{numbers};
+  const Value namesCopy = std::span{names};
+  numbers[0] = 256;
+  first.clear();
+  PatchBuilder child(schema, "object");
+  child.put("i8_vector", numbersCopy)
+      .put("string_vector", namesCopy)
+      .put("b_vector", std::span{flags})
+      .put("f32_vector", std::span{floats});
+  auto request = PatchBuilder(schema).append(child).finish();
+  ASSERT_TRUE(request) << request.error().message;
+  auto replay = RequestView::fromBytes(request->bytes());
+  ASSERT_TRUE(replay);
+  auto actual = edit(schema, input, *replay);
+  auto expected = edit(schema, input, R"(patch {patch object {
+    put i8_vector [-128,0,127]; put string_vector ["one","two"];
+    put b_vector [true,false]; put f32_vector [1.25,2.5]}})");
+  ASSERT_TRUE(expected && actual);
+  EXPECT_EQ(*actual, *expected);
+  EXPECT_TRUE(put(schema, "i8_vector", std::span<const int>{}));
+  EXPECT_FALSE(put(schema, "string_vector", std::span<const int>{}));
+  EXPECT_FALSE(put(schema, "object_vector", std::span<const int>{}));
+  EXPECT_FALSE(put(schema, "i8_vector", std::span{numbers}));
+  EXPECT_FALSE(put(schema, "i32", numbersCopy));
+  EXPECT_FALSE(put(schema, "i32_vector[0]", numbersCopy));
+  EXPECT_FALSE(put(schema, "i32_vector", namesCopy));
+  const uint64_t big[]{UINT64_MAX};
+  EXPECT_TRUE(put(schema, "ui64_vector", std::span{big}));
+  EXPECT_FALSE(put(schema, "i64_vector", std::span{big}));
+}
+
+TEST(TypedComposites, ChecksFinishedTablesAndPreservesExplicitDefaults) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  b.ForceDefaults(true);
+  auto start = b.StartTable();
+  b.AddElement<int32_t>(matcher_test::TestSchema::VT_I32, 0, 0);
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+  auto table = Value::table({b.GetBufferPointer(), b.GetSize()});
+  b.Clear();
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  auto path = resolvePath(schema, "object");
+  ASSERT_TRUE(path);
+  auto request = put(*path, table);
+  ASSERT_TRUE(request);
+  auto output = edit(schema, input, request->view());
+  ASSERT_TRUE(output);
+  auto read = get(schema, *output, "object.i32");
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(read->stored);
+  EXPECT_EQ(std::get<int64_t>(read->value), 0);
+  EXPECT_TRUE(put(schema, "object_vector[1]", table));
+  EXPECT_FALSE(put(schema, "i32", table));
+  EXPECT_FALSE(put(schema, "object_vector", table));
+  EXPECT_FALSE(put(schema, "scalars", table));
+  EXPECT_FALSE(put(schema, "object", Value::table(input.first(3))));
   flatbuffers::FlatBufferBuilder leaf;
-  auto start = leaf.StartTable();
-  leaf.AddElement<double>(4, 2.0, 0.0);
-  leaf.Finish(flatbuffers::Offset<flatbuffers::Table>(leaf.EndTable(start)));
-  std::string nested;
-  for (auto byte : leaf.GetBufferSpan()) {
-    if (!nested.empty()) nested += ",";
-    nested += std::to_string(byte);
-  }
-  const std::string box = "{nested:[" + nested + "],flex:[1,4,1]}";
-  for (std::string path : {"box", "boxes", "pick.Box"}) {
-    auto command = [&](std::string value) {
-      return "put " + path + " "
-             + (path == "boxes" ? "[" + value + "]" : value);
-    };
-    SCOPED_TRACE(command(box));
-    const auto request = parse(schema, command(box));
-    ASSERT_TRUE(request) << request.error().message;
-    const auto result = edit(schema, input, request->view());
-    ASSERT_TRUE(result) << result.error().message;
-    flatbuffers::FlatBufferBuilder scratch;
-    const auto description = describe(schema, request->view());
-    ASSERT_TRUE(description);
-    EXPECT_NE(description->value.find("\"nested\":[" + nested + "]"),
-              std::string::npos);
-    EXPECT_NE(description->value.find("\"flex\":[1,4,1]"), std::string::npos);
-    checkRequest(schema, input, {}, result, request, scratch);
-    for (auto bad :
-         {"{nested:{d:2}}", "{nested:[]}", "{nested:[1,2,3,4]}", "{flex:{a:1}}",
-          "{flex:[]}", "{flex:[1,2]}", "{flex:[257,4,1]}"}) {
-      SCOPED_TRACE(bad);
-      auto rejected = parse(schema, command(bad));
-      ASSERT_FALSE(rejected);
-      EXPECT_EQ(rejected.error().code, ErrorCode::InvalidValue);
-    }
-  }
+  leaf.Finish(matcher_test::CreateInteger(leaf, 7));
+  auto member = put(schema, "number.Integer",
+                    Value::table({leaf.GetBufferPointer(), leaf.GetSize()}));
+  ASSERT_TRUE(member);
+  auto byText = edit(schema, input, "put number.Integer {value:7}");
+  auto byValue = edit(schema, input, member->view());
+  ASSERT_TRUE(byText && byValue);
+  EXPECT_EQ(*byText, *byValue);
 }
 
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
@@ -690,6 +716,62 @@ TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {
           check(expected, step.value ? put(schema, step.path, *step.value)
                                      : fbrequest::remove(schema, step.path));
       }
+    }
+  }
+}
+
+TEST(RequestProperties, EmbeddedDocumentsUseByteArraysInTableJson) {
+  flatbuffers::IDLOptions options;
+  options.binary_schema_builtins = true;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    table Leaf { d:double; }
+    table Box { nested:[ubyte] (nested_flatbuffer:"Leaf"); flex:[ubyte] (flexbuffer); }
+    union Pick { Box }
+    table Root { box:Box; boxes:[Box]; pick:Pick; }
+    root_type Root;
+  )")) << parser.error_;
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder leaf;
+  auto start = leaf.StartTable();
+  leaf.AddElement<double>(4, 2.0, 0.0);
+  leaf.Finish(flatbuffers::Offset<flatbuffers::Table>(leaf.EndTable(start)));
+  std::string nested;
+  for (auto byte : leaf.GetBufferSpan()) {
+    if (!nested.empty()) nested += ",";
+    nested += std::to_string(byte);
+  }
+  const std::string box = "{nested:[" + nested + "],flex:[1,4,1]}";
+  for (std::string path : {"box", "boxes", "pick.Box"}) {
+    auto command = [&](std::string value) {
+      return "put " + path + " "
+             + (path == "boxes" ? "[" + value + "]" : value);
+    };
+    SCOPED_TRACE(command(box));
+    const auto request = parse(schema, command(box));
+    ASSERT_TRUE(request) << request.error().message;
+    const auto result = edit(schema, input, request->view());
+    ASSERT_TRUE(result) << result.error().message;
+    flatbuffers::FlatBufferBuilder scratch;
+    const auto description = describe(schema, request->view());
+    ASSERT_TRUE(description);
+    EXPECT_NE(description->value.find("\"nested\":[" + nested + "]"),
+              std::string::npos);
+    EXPECT_NE(description->value.find("\"flex\":[1,4,1]"), std::string::npos);
+    checkRequest(schema, input, {}, result, request, scratch);
+    for (auto bad :
+         {"{nested:{d:2}}", "{nested:[]}", "{nested:[1,2,3,4]}", "{flex:{a:1}}",
+          "{flex:[]}", "{flex:[1,2]}", "{flex:[257,4,1]}"}) {
+      SCOPED_TRACE(bad);
+      auto rejected = parse(schema, command(bad));
+      ASSERT_FALSE(rejected);
+      EXPECT_EQ(rejected.error().code, ErrorCode::InvalidValue);
     }
   }
 }
