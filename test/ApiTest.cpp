@@ -553,16 +553,21 @@ TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (bool nested : {false, true}) {
-    for (auto type : {Operation::Delete, Operation::Put, Operation::Patch}) {
+  constexpr auto unknown = static_cast<Operation>(255);
+  for (size_t depth : {0u, 1u, 2u}) {
+    for (auto type :
+         {Operation::Delete, Operation::Put, Operation::Patch, unknown}) {
+      if (!depth && type == unknown) continue;
+      SCOPED_TRACE(depth);
+      SCOPED_TRACE(static_cast<int>(type));
       flatbuffers::FlatBufferBuilder b;
       const auto path = b.CreateVector(std::vector<uint32_t>{});
       auto data = type == Operation::Delete ? wire::CreateDelete(b).Union()
                   : type == Operation::Put  ? wire::CreatePut(b, path).Union()
                                            : wire::CreatePatch(b, path).Union();
       auto outer = type;
-      if (nested) {
-        data = wire::CreatePatch(b, path, b.CreateVector(std::vector{type}),
+      for (size_t i = 0; i < depth; ++i) {
+        data = wire::CreatePatch(b, path, b.CreateVector(std::vector{outer}),
                                  b.CreateVector(std::vector{data}))
                    .Union();
         outer = Operation::Patch;
@@ -576,8 +581,7 @@ TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
       ASSERT_FALSE(result);
       EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
       EXPECT_EQ(scratch.GetSize(), 0U);
-      std::vector<size_t> indices;
-      if (nested) indices.push_back(0);
+      std::vector<size_t> indices(depth, 0);
       EXPECT_EQ(result.error().operations, indices);
       auto description = describe(schema, *request);
       ASSERT_FALSE(description);

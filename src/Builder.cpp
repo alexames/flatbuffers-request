@@ -7,7 +7,6 @@
 
 #include "ApplyInternal.hpp"
 #include "PayloadValue.hpp"
-#include "RequestApply.hpp"
 
 namespace fbrequest {
 struct detail::ValueEncoder {
