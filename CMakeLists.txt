@@ -124,6 +124,8 @@ if(FBREQUEST_BUILD_BENCHMARKS)
       SOURCE_DIR "tools"
       SOURCES
           "PatchBenchmark.cpp"
+          "BenchmarkMemory.cpp"
+          "BenchmarkMemory.hpp"
       DEPENDENCIES
           PRIVATE
               FlatbuffersRequest
