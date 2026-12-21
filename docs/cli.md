@@ -105,6 +105,33 @@ may be replayable but fail to format. Keep the envelope for exact replay.
 Binding and formatting cannot check document-dependent constraints such
 as the current vector length.
 
+## Byte limits
+
+Use `--external-limits` for the library's small external preset and
+4 MiB caps on each file and document. For example,
+`fbrequest -s game.bfbs --external-limits --max-document-bytes 524288 --replay game/3 update.fbrq player.bin`
+accepts at most 512 KiB of document data. Overrides apply after the
+preset, regardless of option order. Each accepts one unsigned decimal
+byte count from 0 through 2147483646.
+
+| Flag | Scope |
+| --- | --- |
+| `--max-file-bytes N` | Each input file, including the schema and any complete replay envelope |
+| `--max-document-bytes N` | The document from a file or stdin |
+| `--max-request-bytes N` | Request text and serialized operation, excluding envelope metadata |
+| `--max-output-bytes N` | Binary output, including envelopes and an unchanged document under `--ignore-missing` |
+
+All applicable caps must pass. Reads stop at the first excess byte.
+The preset also limits requests to 64 KiB, 64 operations, 32 path
+steps and 8 patch levels. Edits use the same preset with a 1 MiB
+per-vector budget and a 4 MiB output budget. These limits apply to
+bound replay too. Description checks request limits before formatting.
+Text output and overall process memory have no byte cap here.
+Without flags the usual library defaults apply.
+
+Invalid or inapplicable overrides exit with status 2. Limit failures
+exit with status 1 before opening an output file or replacing the input.
+
 ## Missing deletes
 
 A missing field, ancestor or vector element normally makes a delete fail
