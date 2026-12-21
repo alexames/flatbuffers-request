@@ -4,9 +4,16 @@
 #include <string_view>
 #include <vector>
 
+#include "fbrequest/Error.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest::detail {
+inline std::optional<Error> rootError(const reflection::Schema& schema) {
+  if (!schema.root_table() || schema.root_table()->is_struct())
+    return Error{ErrorCode::InvalidSchema, "schema needs a root table"};
+  return std::nullopt;
+}
+
 // A path relative to a schema object. For a whole object vector, object
 // denotes its element type for payload parsing, not a traversable child.
 struct SchemaPath {

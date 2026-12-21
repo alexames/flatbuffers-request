@@ -377,9 +377,8 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   if (requestString.size() > limits.maxRequestBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "request text exceeds byte limit"});
-  if (!schema.root_table() || schema.root_table()->is_struct())
-    return std::unexpected(
-        Error{ErrorCode::InvalidSchema, "schema needs a root table"});
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
   if (const auto n = requestString.find('\0'); n != std::string_view::npos)
     return std::unexpected(Error{ErrorCode::InvalidRequest, "embedded NUL", n});
   // The flatbuffers JSON parser takes a C string and reads to its

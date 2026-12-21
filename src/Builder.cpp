@@ -7,6 +7,7 @@
 
 #include "ApplyInternal.hpp"
 #include "PayloadValue.hpp"
+#include "SchemaPath.hpp"
 
 namespace fbrequest {
 struct detail::ValueEncoder {
@@ -112,6 +113,8 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
                                         std::string_view name,
                                         const Value* value,
                                         bool inserting = false) {
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
   auto path = resolvePath(schema, name);
   if (!path)
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
@@ -204,8 +207,8 @@ std::expected<Request, Error> remove(const Path& path) {
 PatchBuilder::PatchBuilder(const reflection::Schema& schema,
                            std::string_view scope)
     : schema_(&schema), scope_(scope) {
-  if (!schema.root_table() || schema.root_table()->is_struct()) {
-    error_.emplace(ErrorCode::InvalidSchema, "schema needs a root table");
+  if (auto error = detail::rootError(schema)) {
+    error_ = std::move(error);
     return;
   }
   if (scope.empty()) return;

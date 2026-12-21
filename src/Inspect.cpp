@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "ReflectionLayout.hpp"
+#include "SchemaPath.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 
 namespace fbrequest {
@@ -129,6 +130,8 @@ ReadResult walk(const Path& path, const uint8_t* address) {
 
 std::expected<Path, Error> readPath(const reflection::Schema& schema,
                                     std::string_view name) {
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
   if (auto path = resolvePath(schema, name)) return std::move(*path);
   Error error{ErrorCode::InvalidPath, "unknown path"};
   error.path = name;
@@ -142,9 +145,8 @@ std::expected<bool, Error> presence(std::expected<ReadResult, Error> result) {
 
 std::expected<DocumentView, Error> DocumentView::fromBytes(
     const reflection::Schema& schema, std::span<const uint8_t> source) {
-  if (!schema.root_table() || schema.root_table()->is_struct())
-    return std::unexpected(
-        Error{ErrorCode::InvalidSchema, "schema needs a root table"});
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
   if (!verifyBuffer(schema, source))
     return std::unexpected(Error{ErrorCode::InvalidSource, "invalid source"});
   return DocumentView(schema, source);
