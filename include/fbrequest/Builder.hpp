@@ -52,10 +52,15 @@ class Value {
   [[nodiscard]] static Value table(std::span<const uint8_t> bytes) {
     return Value(ByteBuffer(bytes.begin(), bytes.end()));
   }
+  // Copy a complete vector of finished table buffers in the supplied order.
+  [[nodiscard]] static Value tables(std::span<const ByteBuffer> buffers) {
+    return Value(std::vector<ByteBuffer>(buffers.begin(), buffers.end()));
+  }
 
  private:
   friend struct detail::ValueEncoder;
   explicit Value(ByteBuffer table) : data_(std::move(table)) {}
+  explicit Value(std::vector<ByteBuffer> tables) : data_(std::move(tables)) {}
 
   template <class T, size_t N>
   static auto copyElements(std::span<T, N> values) {
@@ -81,7 +86,7 @@ class Value {
 
   std::variant<bool, int64_t, uint64_t, double, std::string, std::vector<bool>,
                std::vector<int64_t>, std::vector<uint64_t>, std::vector<double>,
-               std::vector<std::string>, ByteBuffer>
+               std::vector<std::string>, ByteBuffer, std::vector<ByteBuffer>>
       data_;
 };
 
