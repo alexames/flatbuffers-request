@@ -1,4 +1,6 @@
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <random>
 #include <string>
@@ -124,6 +126,39 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
           *expected, std::span{scratch.GetBufferPointer(), scratch.GetSize()}));
     } else {
       EXPECT_EQ(into.error().code, expected.error().code);
+    }
+  }
+}
+
+TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder fbb;
+  matcher_test::FinishTestSchemaBuffer(fbb,
+                                       matcher_test::CreateTestSchema(fbb));
+  const std::span<const uint8_t> input(fbb.GetBufferPointer(), fbb.GetSize());
+  for (const double sign : {1.0, -1.0}) {
+    auto typed =
+        PatchBuilder(schema)
+            .put("f32", std::copysign(std::numeric_limits<float>::quiet_NaN(),
+                                      static_cast<float>(sign)))
+            .put("f64",
+                 std::copysign(std::numeric_limits<double>::quiet_NaN(), sign))
+            .finish();
+    ASSERT_TRUE(typed);
+    auto description = describe(schema, typed->view());
+    ASSERT_TRUE(description);
+    auto replay = parse(schema, description->format());
+    ASSERT_TRUE(replay);
+    for (auto request : {typed->view(), replay->view()}) {
+      auto result = edit(schema, input, request);
+      ASSERT_TRUE(result);
+      const auto* root = matcher_test::GetTestSchema(result->data());
+      EXPECT_TRUE(std::isnan(root->f32()));
+      EXPECT_TRUE(std::isnan(root->f64()));
+      EXPECT_EQ(std::signbit(root->f32()), sign < 0);
+      EXPECT_EQ(std::signbit(root->f64()), sign < 0);
     }
   }
 }
