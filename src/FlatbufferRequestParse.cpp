@@ -521,6 +521,42 @@ std::optional<Operation> parseFlatbufferOperationEnum(
 
 }  // namespace
 
+std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
+  constexpr auto space = " \t\r\n";
+  if (text.find('\0') != std::string_view::npos) return std::nullopt;
+  auto operation = parseFlatbufferOperationEnum(&text);
+  if (!operation) return std::nullopt;
+  text.remove_prefix(std::min(text.find_first_not_of(space), text.size()));
+  const auto path = text.substr(0, text.find_first_of(" \t\r\n{"));
+  text.remove_prefix(path.size());
+  if (*operation == Operation::Put && text.starts_with("{"))
+    return std::nullopt;
+  text.remove_prefix(std::min(text.find_first_not_of(space), text.size()));
+  text = text.substr(0, text.find_last_not_of(space) + 1);
+  if (*operation == Operation::Patch) {
+    if (!text.starts_with("{") || !text.ends_with("}")) return std::nullopt;
+  } else if (path.empty() || (*operation == Operation::Put) == text.empty())
+    return std::nullopt;
+  // A path consists of identifiers with optional decimal subscripts.
+  auto rest = path;
+  while (!rest.empty()) {
+    const auto name = rest.substr(0, rest.find_first_of(".["));
+    if (name.empty()
+        || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR"
+                                  "STUVWXYZ_0123456789")
+               != std::string_view::npos
+        || (name.front() >= '0' && name.front() <= '9'))
+      return std::nullopt;
+    rest.remove_prefix(name.size());
+    if (advanceOver(rest, "[")
+        && (!advanceOverIndex(rest) || !advanceOver(rest, "]")))
+      return std::nullopt;
+    if (!rest.empty() && (!advanceOver(rest, ".") || rest.empty()))
+      return std::nullopt;
+  }
+  return RequestParts{*operation, path, text};
+}
+
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
     const reflection::Schema* schema, std::string_view requestString) {

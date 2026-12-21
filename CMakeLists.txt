@@ -48,15 +48,19 @@ cpp_library(
         PUBLIC
             fbrequest/Path.hpp
             fbrequest/FlatbufferRequest.hpp
+            fbrequest/Request.hpp
         PRIVATE
             ElementIndex.hpp
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
             PayloadValue.cpp
             PayloadValue.hpp
+            Request.cpp
             RequestApply.hpp
             StringScan.cpp
             StringScan.hpp
+            ReflectionLayout.hpp
+            Verification.cpp
             TableCopy.cpp
             TableCopy.hpp
     DEPENDENCIES

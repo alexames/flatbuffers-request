@@ -45,6 +45,39 @@ TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
       parseFlatbufferRequest(schema, std::string_view("put x 1\0x", 9)));
 }
 
+TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto field : {4, 6}) {
+    flatbuffers::FlatBufferBuilder source;
+    auto start = source.StartTable();
+    source.AddElement<int32_t>(static_cast<flatbuffers::voffset_t>(field), 3,
+                               0);
+    source.Finish(
+        flatbuffers::Offset<flatbuffers::Table>(source.EndTable(start)));
+    std::span<const uint8_t> input(source.GetBufferPointer(), source.GetSize());
+    flatbuffers::FlatBufferBuilder target;
+    auto root = tryCopyTable(target, schema, input);
+    auto bytes = copyBuffer(schema, input);
+    if (field == 6) {
+      EXPECT_TRUE(root.IsNull());
+      EXPECT_FALSE(bytes);
+      EXPECT_EQ(target.GetSize(), 0U);
+    } else {
+      ASSERT_FALSE(root.IsNull());
+      finishBuffer(target, schema, root);
+      ASSERT_TRUE(bytes);
+      EXPECT_TRUE(verifyBuffer(&schema, *bytes));
+      EXPECT_EQ(flatbuffers::GetAnyRoot(bytes->data())->GetField<int32_t>(4, 0),
+                3);
+    }
+  }
+  EXPECT_FALSE(copyBuffer(schema, {}));
+}
+
 TEST(FileIdentifiers, FinishAndCopyUseTheSchemaIdentifier) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
@@ -82,6 +115,28 @@ std::ostream& operator<<(std::ostream& out, const TestArgs& args) {
   out << "TestArgs(R\"(" << args.initial << "\"), R\"(" << args.request
       << "\"), R\"(" << args.final << "\"))";
   return out;
+}
+
+TEST(RequestStorage, OwnsOrBorrowsVerifiedWireBytes) {
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto path = fbb.CreateVector(std::vector<uint32_t>{4});
+  serialized::FinishRequestBuffer(
+      fbb,
+      serialized::CreateRequest(fbb, Operation::Delete,
+                                serialized::CreateDelete(fbb, path).Union()));
+  auto bytes = ByteBuffer(fbb.GetBufferPointer(),
+                          fbb.GetBufferPointer() + fbb.GetSize());
+  auto borrowed = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(borrowed);
+  EXPECT_EQ(borrowed->bytes().data(), bytes.data());
+  auto owned = fbrequest::Request::fromBytes(bytes);
+  ASSERT_TRUE(owned);
+  EXPECT_NE(owned->bytes().data(), bytes.data());
+  EXPECT_EQ(owned->operation(), Operation::Delete);
+  EXPECT_EQ(owned->serialized().operation_as_Delete()->offsets()->Get(0), 4U);
+  bytes.resize(3);
+  EXPECT_FALSE(RequestView::fromBytes(bytes));
+  EXPECT_FALSE(fbrequest::Request::fromBytes(bytes));
 }
 
 // Whether `request`, a serialized Request, passes the generated Request
@@ -1816,6 +1871,21 @@ TEST_F(PathResolutionTest, RefusesTextAfterTheRequest) {
   EXPECT_FALSE(parses("patch { put i8 1 } delete i16"));
   EXPECT_TRUE(parses("delete i8 "));
   EXPECT_TRUE(parses("put i8 5\n"));
+}
+
+TEST(RequestInspection, SplitsBorrowedTextAtTokenBoundaries) {
+  constexpr std::string_view text = "put players[2].name  \"new name\" \n";
+  const auto parts = fbrequest::split(text);
+  ASSERT_TRUE(parts);
+  EXPECT_EQ(parts->operation, serialized::Operation::Put);
+  EXPECT_EQ(parts->path, "players[2].name");
+  EXPECT_EQ(parts->value, "\"new name\"");
+  EXPECT_EQ(parts->path.data(), text.data() + 4);
+  EXPECT_TRUE(fbrequest::split("patch {put x 1}"));
+  EXPECT_TRUE(fbrequest::split("delete x"));
+  for (auto bad : {"deletex", "delete x y", "put a[2]5", "put x", "put .x 2",
+                   "put x[2]. 5", "patch x"})
+    EXPECT_FALSE(fbrequest::split(bad)) << bad;
 }
 
 // A union may hold a struct in a schema generated for C++ alone. The apply

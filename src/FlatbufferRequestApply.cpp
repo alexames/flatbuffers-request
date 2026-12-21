@@ -34,7 +34,6 @@ using serialized::FinishRequestBuffer;
 using serialized::Operation;
 using serialized::Patch;
 using serialized::Put;
-using serialized::Request;
 
 static uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
                                  const reflection::Schema* schema,
@@ -2280,8 +2279,8 @@ static uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
 
 fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Request* request, bool useStringPooling,
-    uint64_t largestGrownVectorBytes) {
+    const Table* sourceTable, const serialized::Request* request,
+    bool useStringPooling, uint64_t largestGrownVectorBytes) {
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
@@ -2333,7 +2332,8 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
 
 fbrequest::ApplyResult fbrequest::tryApplyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Request* request, bool useStringPooling) {
+    const Table* sourceTable, const serialized::Request* request,
+    bool useStringPooling) {
   return tryApplyRequestGrowingWithin(fbb, schema, sourceTable, request,
                                       useStringPooling,
                                       kLargestGrownVectorBytes);
@@ -2347,7 +2347,28 @@ bool fbrequest::verifyBuffer(const reflection::Schema* schema,
 
 flatbuffers::Offset<const flatbuffers::Table*> fbrequest::applyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* sourceTable, const Request* request, bool useStringPooling) {
+    const Table* sourceTable, const serialized::Request* request,
+    bool useStringPooling) {
   return tryApplyRequest(fbb, schema, sourceTable, request, useStringPooling)
       .root;
+}
+flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
+    FlatBufferBuilder& builder, const reflection::Schema& schema,
+    std::span<const uint8_t> source, bool useStringPooling) {
+  if (!verifyBuffer(&schema, source)) return 0;
+  const auto* table = flatbuffers::GetAnyRoot(source.data());
+  if (!copiesFaithfully(&schema, schema.root_table(), table)) return 0;
+  return copyTableDeep(builder, &schema, schema.root_table(), table,
+                       useStringPooling);
+}
+
+std::optional<fbrequest::ByteBuffer> fbrequest::copyBuffer(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    bool useStringPooling) {
+  FlatBufferBuilder builder;
+  const auto root = tryCopyTable(builder, schema, source, useStringPooling);
+  if (root.IsNull()) return std::nullopt;
+  finishBuffer(builder, schema, root);
+  const auto* bytes = builder.GetBufferPointer();
+  return ByteBuffer(bytes, bytes + builder.GetSize());
 }

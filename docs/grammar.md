@@ -41,6 +41,13 @@ library itself. A value
 of the wrong kind is refused rather than coerced, so an enum takes its
 ORDINAL and not its name: a name would read as 0.
 
+## Inspecting text
+
+The schema-free split function borrows the operation, path and value from a
+single request. A patch includes its braces in the value. Keep the original
+text alive. Splitting checks token boundaries and path spelling only. Parse
+against the schema to validate field types and values.
+
 ## Values
 
 A value is checked against the scalar, string, struct, vector or array it is
