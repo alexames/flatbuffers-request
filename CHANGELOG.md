@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `resolvePathChecked` reports the first failing segment and its byte
+  offset. Checked string reads and writes now shorten invalid paths to
+  that prefix. The optional `resolvePath` probe remains available.
+
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 

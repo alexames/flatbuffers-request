@@ -143,21 +143,9 @@ bool appendValue(const fbrequest::ReadResult& result, reflection::BaseType type,
 
 int inspect(const reflection::Schema& schema, const Bytes& input,
             std::string_view path, bool presenceOnly) {
-  auto resolved = fbrequest::resolvePath(schema, path);
+  auto resolved = fbrequest::resolvePathChecked(schema, path);
   if (!resolved) {
-    // Only probe prefixes on errors. Bound extra work for very long paths.
-    auto end = path.find('.');
-    for (size_t probes = 0; end != std::string_view::npos; ++probes) {
-      if (probes == 64) {
-        end = std::string_view::npos;
-        break;
-      }
-      if (!fbrequest::resolvePath(schema, path.substr(0, end))) break;
-      end = path.find('.', end + 1);
-    }
-    fbrequest::Error error{fbrequest::ErrorCode::InvalidPath, "unknown path"};
-    error.path = path.substr(0, end);
-    std::cerr << "fbrequest: " << fbrequest::toString(error) << '\n';
+    std::cerr << "fbrequest: " << fbrequest::toString(resolved.error()) << '\n';
     return kRuntimeError;
   }
   auto result = fbrequest::get(*resolved, input);

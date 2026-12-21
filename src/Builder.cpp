@@ -115,11 +115,8 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
                                         std::string_view name,
                                         const Value* value,
                                         bool inserting = false) {
-  if (auto error = detail::rootError(schema))
-    return std::unexpected(std::move(*error));
-  auto path = resolvePath(schema, name);
-  if (!path)
-    return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
+  auto path = resolvePathChecked(schema, name);
+  if (!path) return std::unexpected(std::move(path.error()));
   return makeUpdate(*path, value, {}, inserting);
 }
 std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
@@ -136,7 +133,7 @@ std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
 std::expected<Request, Error> single(std::expected<Update, Error> update,
                                      std::string_view name) {
   if (!update) {
-    update.error().path = name;
+    if (!update.error().position) update.error().path = name;
     return std::unexpected(std::move(update.error()));
   }
   flatbuffers::FlatBufferBuilder b;
@@ -228,10 +225,13 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
     return;
   }
   if (scope.empty()) return;
-  auto path = resolvePath(schema, scope);
-  if (!path
-      || !detail::validatePath(&schema, schema.root_table(), Operation::Patch,
-                               path->offsets())) {
+  auto path = resolvePathChecked(schema, scope);
+  if (!path) {
+    error_ = std::move(path.error());
+    return;
+  }
+  if (!detail::validatePath(&schema, schema.root_table(), Operation::Patch,
+                            path->offsets())) {
     error_.emplace(ErrorCode::InvalidPath, "invalid patch scope");
     error_->path = scope;
     return;
@@ -244,10 +244,12 @@ PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value,
   auto full = scope_;
   if (!full.empty()) full += '.';
   full.append(path);
-  auto resolved = resolvePath(*schema_, full);
+  auto resolved = resolvePathChecked(*schema_, full);
   if (!resolved) {
-    Error error{ErrorCode::InvalidPath, "invalid edit path"};
-    error.path = path;
+    auto error = std::move(resolved.error());
+    const auto prefix = full.size() - path.size();
+    error.path.erase(0, prefix);
+    if (error.position) *error.position -= std::min(prefix, *error.position);
     return fail(std::move(error));
   }
   return add(*resolved, value, path, inserting);

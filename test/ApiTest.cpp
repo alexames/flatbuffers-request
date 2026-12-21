@@ -122,8 +122,61 @@ TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
   auto invalid = exists(schema, {}, "missing.n");
   ASSERT_FALSE(invalid);
-  EXPECT_EQ(invalid.error().path, "missing.n");
+  EXPECT_EQ(invalid.error().path, "missing");
+  EXPECT_EQ(invalid.error().position, 0u);
   EXPECT_EQ(invalid.error().code, ErrorCode::InvalidPath);
+}
+
+TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Item { n:int; } union Pick { Item } table Root { "
+                   "child:Root; list:[Item]; pick:Pick; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer source(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto check = [&](std::string name, size_t start, std::string prefix) {
+    SCOPED_TRACE(name);
+    EXPECT_FALSE(resolvePath(schema, name));
+    auto path = resolvePathChecked(schema, name);
+    ASSERT_FALSE(path);
+    EXPECT_EQ(path.error().path, prefix);
+    EXPECT_EQ(path.error().position, start);
+    auto read = get(schema, source, name);
+    ASSERT_FALSE(read);
+    EXPECT_EQ(read.error().path, prefix);
+    EXPECT_EQ(read.error().position, start);
+    auto write = put(schema, name, 3);
+    ASSERT_FALSE(write);
+    EXPECT_EQ(write.error().path, prefix);
+    EXPECT_EQ(write.error().position, start);
+    auto scoped = PatchBuilder(schema, "child").put(name, 3).finish();
+    ASSERT_FALSE(scoped);
+    EXPECT_EQ(scoped.error().path, prefix);
+    EXPECT_EQ(scoped.error().position, start);
+    const std::string before = "patch child {delete list; put ";
+    auto parsed = parse(schema, before + name + " 3}");
+    ASSERT_FALSE(parsed);
+    EXPECT_EQ(parsed.error().operations, std::vector<size_t>{1});
+    EXPECT_EQ(parsed.error().path, prefix);
+    EXPECT_EQ(parsed.error().position, before.size() + start);
+  };
+  check("list[-1].n", 4, "list[-1]");
+  check("list[4294967296].n", 4, "list[4294967296]");
+  check("list[1.n", 4, "list[1");
+  check("list[1].unknown.n", 8, "list[1].unknown");
+  check("pick.Other.n", 5, "pick.Other");
+  check("child..list", 6, "child.");
+  std::string deep;
+  for (int i = 0; i < 80; ++i) deep += "child.";
+  check(deep + "unknown.tail", deep.size(), deep + "unknown");
+  auto missing = get(schema, source, "pick.Item.n");
+  ASSERT_TRUE(missing);
+  EXPECT_FALSE(missing->stored);
 }
 
 TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {

@@ -54,8 +54,14 @@ std::optional<fbrequest::detail::SchemaPath> parseEditPath(
     std::string_view& text, Operation operation, ParseContext& context) {
   skipWhitespace(text);
   const auto* scope = start ? start : schema.root_table();
+  const auto pathText = text;
   auto path = fbrequest::detail::resolveSteps(schema, *scope, text);
-  if (!path) return std::nullopt;
+  if (!path) {
+    context.error.path = std::move(path.error().path);
+    context.at(pathText.substr(path.error().position.value_or(0)),
+               fbrequest::ErrorCode::InvalidPath, "invalid path segment");
+    return std::nullopt;
+  }
   auto target =
       fbrequest::detail::validatePath(&schema, scope, operation, path->offsets);
   if (!target) {
@@ -63,7 +69,7 @@ std::optional<fbrequest::detail::SchemaPath> parseEditPath(
     context.error.message = target.error().message;
     return std::nullopt;
   }
-  return path;
+  return std::move(*path);
 }
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseVector(
