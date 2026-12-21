@@ -815,4 +815,60 @@ TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {
     }
   }
 }
+
+TEST(RequestProperties, EmbeddedDocumentsUseByteArraysInTableJson) {
+  flatbuffers::IDLOptions options;
+  options.binary_schema_builtins = true;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    table Leaf { d:double; }
+    table Box { nested:[ubyte] (nested_flatbuffer:"Leaf"); flex:[ubyte] (flexbuffer); }
+    union Pick { Box }
+    table Root { box:Box; boxes:[Box]; pick:Pick; }
+    root_type Root;
+  )")) << parser.error_;
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder leaf;
+  auto start = leaf.StartTable();
+  leaf.AddElement<double>(4, 2.0, 0.0);
+  leaf.Finish(flatbuffers::Offset<flatbuffers::Table>(leaf.EndTable(start)));
+  std::string nested;
+  for (auto byte : leaf.GetBufferSpan()) {
+    if (!nested.empty()) nested += ",";
+    nested += std::to_string(byte);
+  }
+  const std::string box = "{nested:[" + nested + "],flex:[1,4,1]}";
+  for (std::string path : {"box", "boxes", "pick.Box"}) {
+    auto command = [&](std::string value) {
+      return "put " + path + " "
+             + (path == "boxes" ? "[" + value + "]" : value);
+    };
+    SCOPED_TRACE(command(box));
+    const auto request = parse(schema, command(box));
+    ASSERT_TRUE(request) << request.error().message;
+    const auto result = edit(schema, input, request->view());
+    ASSERT_TRUE(result) << result.error().message;
+    flatbuffers::FlatBufferBuilder scratch;
+    const auto description = describe(schema, request->view());
+    ASSERT_TRUE(description);
+    EXPECT_NE(description->value.find("\"nested\":[" + nested + "]"),
+              std::string::npos);
+    EXPECT_NE(description->value.find("\"flex\":[1,4,1]"), std::string::npos);
+    checkRequest(schema, input, {}, result, request, scratch);
+    for (auto bad :
+         {"{nested:{d:2}}", "{nested:[]}", "{nested:[1,2,3,4]}", "{flex:{a:1}}",
+          "{flex:[]}", "{flex:[1,2]}", "{flex:[257,4,1]}"}) {
+      SCOPED_TRACE(bad);
+      auto rejected = parse(schema, command(bad));
+      ASSERT_FALSE(rejected);
+      EXPECT_EQ(rejected.error().code, ErrorCode::InvalidValue);
+    }
+  }
+}
 }  // namespace
