@@ -79,7 +79,7 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
 bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
                           std::span<const uint8_t> bytes,
-                          VectorLimit limit = {});
+                          VectorLimit limit = {}, bool* exhausted = nullptr);
 
 // Whether `bytes` is a flatbuffer whose root is a table of `objectDef` that a
 // copy reads as it was written: it verifies, each field read as its type

@@ -586,9 +586,8 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   if (!result)
     return std::unexpected(
         Error{ErrorCode::InvalidRequest, "invalid request envelope"});
-  if (!withinLimits(result->view(), limits))
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "request exceeds operation or path limits"});
+  if (auto check = checkRequestLimits(result->view(), limits); !check)
+    return std::unexpected(std::move(check.error()));
   return std::move(*result);
 }
 

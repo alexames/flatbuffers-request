@@ -559,7 +559,7 @@ std::span<const uint8_t> operationPayload(const Put* put) {
 // decided separately against the running source during classification.
 std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path) {
+    Operation operation, std::span<const uint32_t> path, size_t* tableDepth) {
   const auto invalid = [] {
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
@@ -626,13 +626,15 @@ std::expected<const reflection::Object*, Error> validatePath(
       if (!path.empty() || operation == Operation::Patch) return invalid();
       return nullptr;
     }
+    if (tableDepth && !scope->is_struct()) ++*tableDepth;
   }
   return scope;
 }
 
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
-                const void* operation, std::optional<Error>* error) {
+                const void* operation, std::optional<Error>* error,
+                size_t tableDepth) {
   if (!operation) return false;
   const Vector<uint32_t>* offsets = nullptr;
   switch (type) {
@@ -652,10 +654,18 @@ bool wellFormed(const reflection::Schema* schema,
       return false;
   }
   if (!offsets) return false;
-  const auto target =
-      validatePath(schema, objectDef, type, operationPath(offsets));
+  const auto target = validatePath(schema, objectDef, type,
+                                   operationPath(offsets), &tableDepth);
   if (!target) {
     if (error) *error = target.error();
+    return false;
+  }
+  // Only a put creates the missing tables on its path. Checked edits must
+  // produce a buffer a subsequent edit can verify with the same defaults.
+  if (error && type == Operation::Put
+      && tableDepth > flatbuffers::Verifier::Options{}.max_depth) {
+    *error = Error{ErrorCode::ResourceLimit,
+                   "put path exceeds verifier table depth"};
     return false;
   }
   if (type != Operation::Patch) return true;
@@ -664,7 +674,8 @@ bool wellFormed(const reflection::Schema* schema,
   const auto* updates = patch->updates();
   if (!types || !updates || types->size() != updates->size()) return false;
   for (uoffset_t i = 0; i < updates->size(); ++i) {
-    if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), error)) {
+    if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), error,
+                    tableDepth)) {
       if (error && *error)
         (*error)->operations.insert((*error)->operations.begin(), i);
       return false;

@@ -31,7 +31,7 @@ std::expected<ByteBuffer, Error> bindSchema(RequestView request,
   constexpr size_t max = FLATBUFFERS_MAX_BUFFER_SIZE - 128;
   if (schemaId.empty())
     return std::unexpected(
-        Error{ErrorCode::InvalidSchema, "schema identity is empty"});
+        Error{ErrorCode::InvalidArgument, "schema identity is empty"});
   if (schemaId.size() > max || request.bytes().size() > max - schemaId.size())
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "envelope too large"});
@@ -56,8 +56,10 @@ std::expected<RequestView, Error> readBound(std::span<const uint8_t> bytes,
         Error{ErrorCode::InvalidRequest, "invalid replay envelope"});
   const auto* root =
       flatbuffers::GetRoot<fbrequest::wire::BoundRequest>(bytes.data());
-  if (expectedSchemaId.empty()
-      || root->schema_id()->string_view() != expectedSchemaId)
+  if (expectedSchemaId.empty())
+    return std::unexpected(
+        Error{ErrorCode::InvalidArgument, "schema identity is empty"});
+  if (root->schema_id()->string_view() != expectedSchemaId)
     return std::unexpected(
         Error{ErrorCode::SchemaMismatch, "request schema identity differs"});
   const auto* data = root->request();
