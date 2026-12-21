@@ -72,6 +72,30 @@ aligned byte span. To reuse a request, call fbrequest::parse once and pass
 its view to edit. For double buffering, editInto accepts an independent
 scratch builder. Swap buffers only on success.
 
+### Untrusted documents and requests
+
+The default `Limits{}` only applies FlatBuffers' 2 GiB size ceilings. A
+small document can reference one subtree many times, so even `put x 1`
+can expand it into a far larger copy. For documents or requests you do
+not control, pass `Limits::external()`, or set `maxOutputBytes` or
+`maxBuilderBytes` yourself, on every `parse`, `edit`, `editInto` and
+`copyBuffer` call:
+
+~~~cpp
+const auto limits = fbrequest::Limits::external();
+auto request = fbrequest::parse(schema, text, limits);
+if (!request) {
+  report(request.error().message);
+  return;
+}
+auto result =
+    fbrequest::edit(schema, inputBytes, request->view(), {.limits = limits});
+~~~
+
+An edit that would exceed a cap fails with `ResourceLimit` instead of
+growing without bound. The CLI equivalent is `--external-limits`. See
+[diagnostics and budgets](docs/api.md#diagnostics-and-budgets) for each cap.
+
 ### Programmatic requests
 
 Call `fbrequest::put`, `fbrequest::insert` or `fbrequest::remove` with a
@@ -146,15 +170,16 @@ fbrequest -s player.bfbs 'put stats.health 100' < player.bin > player2.bin
 fbrequest -s player.bfbs -i 'delete title' player.bin        # edit in place
 ```
 
-It takes the binary reflection schema (`.bfbs`) as `--schema`. See
+It takes the binary reflection schema (`.bfbs`) as `--schema`. Add
+`--external-limits` for untrusted input. See
 [docs/cli.md](docs/cli.md) for the full reference. Install it via vcpkg with the
 `tools` feature, or build from source with `-DFBREQUEST_BUILD_TOOLS=ON`.
 
 ## Building from source
 
-Requires a little-endian target, a C++23 compiler, CMake ≥ 3.21, Python 3
-for Targets 0.15 input checks, and vcpkg (for the `flatbuffers` and
-`targets` dependencies). The library reads request paths as native
+Requires a little-endian target, a C++23 compiler with exceptions enabled,
+CMake ≥ 3.21, Python 3 for Targets 0.15 input checks, and vcpkg (for the
+`flatbuffers` and `targets` dependencies). The library reads request paths as native
 32-bit offsets and writes scalar images in native byte order. Builds for
 other byte orders fail at compile time.
 

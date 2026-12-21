@@ -375,6 +375,13 @@ allowance. Repeated references consume space each time they are copied.
 Pooled strings can reuse a body, though the builder may temporarily write
 another copy while looking for a match. A refusal gives `ResourceLimit`.
 
+The allocator refuses by throwing an internal exception through
+FlatBuffers' builder code. The checked entry points catch it and return
+`ResourceLimit`, so no exception reaches callers. The library must
+therefore be built with C++ exceptions enabled. `BuilderBudget.hpp`
+fails to compile otherwise, rather than turning a refusal into
+`std::terminate`.
+
 By default, lowering `maxOutputBytes` activates a capacity limit of eight
 times the output cap with a 4 KiB floor. This leaves room for simultaneous
 patch buffers, geometric growth and the initial 1 KiB builder blocks.
