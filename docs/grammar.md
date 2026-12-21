@@ -81,8 +81,13 @@ ORDINAL and not its name: a name would read as 0.
 ## Editing incomplete text
 
 The standalone fbrequest/Tokens.hpp header provides constexpr tokenize.
-It separates the first two space-delimited words and preserves the exact
-value suffix and its starting byte index. Tabs remain part of a word.
+In 0.7, spaces, tabs, carriage returns and line feeds separate words.
+Earlier versions treated only spaces as separators. A patch opening brace
+starts the value even without a preceding space. For `patch{}` the path
+is empty. For `patch child{...}` it is `child`. All slices borrow the input.
+The value includes every byte from its first non-whitespace byte through
+the end, including trailing whitespace. Its byte offset equals the input
+length when there is no value.
 This intentionally accepts incomplete input so editors can rewrite values
 without disturbing surrounding formatting. Never use it for validation.
 

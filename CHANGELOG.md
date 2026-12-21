@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `tokenize` now separates words on tabs, CR and LF as well as spaces.
+  A patch opening brace begins the value even when adjacent to a word.
+  Editor integrations can use `valueOffset` to preserve the exact suffix.
+
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
   fidelity diagnostics.

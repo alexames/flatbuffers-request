@@ -526,7 +526,28 @@ TEST(RequestTokensTest, KeepsExactSuffixAndPartialInput) {
   static_assert(tokens.path == "items[2].name");
   static_assert(tokens.value == text.substr(tokens.valueOffset));
   EXPECT_EQ(tokens.value, "\"a b\"  ");
-  EXPECT_EQ(fbrequest::tokenize("put\tx 3").operation, "put\tx");
+  constexpr auto tab = fbrequest::tokenize("put\tx\r\n3 \t");
+  static_assert(tab.operation == "put" && tab.path == "x");
+  static_assert(tab.valueOffset == 7 && tab.value == "3 \t");
+  for (std::string_view input :
+       {"patch{}", "patch \t{\r\nput x 1}  ",
+        "patch child{patch grandchild {}}", "patch\tchild\r\n{put x 1"}) {
+    const auto result = fbrequest::tokenize(input);
+    EXPECT_EQ(result.operation, "patch");
+    EXPECT_EQ(result.path, input.contains("child") ? "child" : "");
+    EXPECT_EQ(result.valueOffset, input.find('{'));
+    EXPECT_EQ(result.value.data(), input.data() + result.valueOffset);
+    EXPECT_EQ(result.value, input.substr(result.valueOffset));
+    if (input.ends_with("1")) {
+      EXPECT_FALSE(fbrequest::split(input));
+    } else {
+      auto parts = fbrequest::split(input);
+      ASSERT_TRUE(parts);
+      EXPECT_EQ(result.path, parts->path);
+    }
+  }
+  EXPECT_EQ(fbrequest::tokenize("put\titems[").path, "items[");
+  EXPECT_EQ(fbrequest::tokenize("put\tx\r\n").valueOffset, 7U);
   EXPECT_TRUE(fbrequest::tokenize("put x").value.empty());
   EXPECT_EQ(fbrequest::tokenize("delete x ").valueOffset, 9U);
   EXPECT_FALSE(fbrequest::split("put x"));

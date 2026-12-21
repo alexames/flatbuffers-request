@@ -495,7 +495,8 @@ std::optional<Offset<void>> parseFlatbufferOperation(
 
 std::optional<Operation> parseFlatbufferOperationEnum(
     std::string_view* requestString) {
-  const auto end = requestString->find_first_of(" \t\r\n{");
+  const auto end =
+      requestString->find_first_of(fbrequest::detail::requestBoundaries);
   if (end == std::string_view::npos) return std::nullopt;
   const auto keyword = requestString->substr(0, end);
   if (keyword == "patch") {
@@ -511,15 +512,14 @@ std::optional<Operation> parseFlatbufferOperationEnum(
 }  // namespace
 
 std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
-  constexpr auto space = " \t\r\n";
   if (text.find('\0') != std::string_view::npos) return std::nullopt;
   auto operation = parseFlatbufferOperationEnum(&text);
   if (!operation) return std::nullopt;
-  const auto path = detail::takeWord(text, space, " \t\r\n{");
+  const auto path = detail::takeWord(text);
   if (*operation == Operation::Put && text.starts_with("{"))
     return std::nullopt;
   skipWhitespace(text);
-  text = text.substr(0, text.find_last_not_of(space) + 1);
+  text = text.substr(0, text.find_last_not_of(detail::requestWhitespace) + 1);
   if (*operation == Operation::Patch) {
     if (!text.starts_with("{") || !text.ends_with("}")) return std::nullopt;
   } else if (path.empty() || (*operation == Operation::Put) == text.empty())
