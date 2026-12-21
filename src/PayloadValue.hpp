@@ -19,11 +19,12 @@
 // signed 64-bit integer, or as an unsigned one where only that holds it, and
 // decimal floating-point values at their destination width.
 // Answers false, with `text` and `builder` unspecified, for text that
-// does not start with such a value: `null`, a hex integer past 64 bits, a
-// finite numeral too large for a double, a numeral running on into a name or
-// a second point (`5abc`, `5..`), a string holding a control character or
-// text that is not UTF-8, a duplicated map key, or nesting past the
-// FlatBuffers parser's depth.
+// does not start with such a value: `null`, a hex integer past 64 bits or
+// for a floating destination, a finite numeral that overflows its float or
+// double destination (a double where none is known), a numeral running on
+// into a name or a second point (`5abc`, `5..`), a string holding a control
+// character or text that is not UTF-8, a duplicated map key, or nesting
+// past the FlatBuffers parser's depth.
 bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
                     const reflection::Schema& schema,
                     const reflection::Type& type, bool element);
