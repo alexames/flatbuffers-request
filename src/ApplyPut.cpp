@@ -144,13 +144,12 @@ static uoffset_t copyPayload(FlatBufferBuilder& fbb,
         return fbb.EndVector(vector.size());
       }
       if (fieldDef->type()->element() == reflection::String) {
-        auto strings = std::vector<std::string_view>{};
-        strings.resize(vector.size());
-        for (auto i = 0; i < vector.size(); i++) {
-          auto str = vector[i].AsString();
-          strings[i] = std::string_view(str.c_str(), str.length());
+        std::vector<Offset<String>> strings(vector.size());
+        for (size_t i = 0; i < vector.size(); ++i) {
+          strings[i] =
+              createString(fbb, vector[i].AsString(), useStringPooling);
         }
-        return fbb.CreateVectorOfStrings(strings.begin(), strings.end()).o;
+        return fbb.CreateVector(strings).o;
       }
       if (fieldDef->type()->element() == reflection::Obj
           and schema->objects()->Get(fieldDef->type()->index())->is_struct()) {
