@@ -5,7 +5,6 @@
 
 #include "PayloadValue.hpp"
 #include "RequestApply.hpp"
-#include "fbrequest/Path.hpp"
 
 namespace fbrequest {
 ByteBuffer Value::encode() const {
@@ -31,23 +30,22 @@ ByteBuffer Value::encode() const {
 
 namespace {
 using Update = fbrequest::wire::OperationUnion;
-std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
-                                        std::string_view name,
-                                        const Value* value, size_t skip = 0) {
-  auto path = resolvePath(schema, name);
-  if (!path || skip >= path->offsets().size())
+std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
+                                        size_t skip = 0) {
+  const auto& schema = path.schema();
+  if (skip >= path.offsets().size())
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   const auto target = detail::validatePath(
       &schema, schema.root_table(), value ? Operation::Put : Operation::Delete,
-      path->offsets());
+      path.offsets());
   if (!target) return std::unexpected(target.error());
-  const auto offsets = path->offsets().subspan(skip);
+  const auto offsets = path.offsets().subspan(skip);
   Update update;
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
     p.payload = value->encode();
-    if (!payloadFits(&schema, path->field().type(), path->isElement(),
+    if (!payloadFits(&schema, path.field().type(), path.isElement(),
                      flexbuffers::GetRoot(p.payload)))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
@@ -58,6 +56,14 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
     update.Set(std::move(d));
   }
   return update;
+}
+std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
+                                        std::string_view name,
+                                        const Value* value, size_t skip = 0) {
+  auto path = resolvePath(schema, name);
+  if (!path)
+    return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
+  return makeUpdate(*path, value, skip);
 }
 std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
                                             Operation type,
@@ -70,10 +76,8 @@ std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
     return std::unexpected(Error{ErrorCode::InvalidRequest, "invalid request"});
   return std::move(*req);
 }
-std::expected<Request, Error> single(const reflection::Schema& schema,
-                                     std::string_view name,
-                                     const Value* value) {
-  auto update = makeUpdate(schema, name, value);
+std::expected<Request, Error> single(std::expected<Update, Error> update,
+                                     std::string_view name) {
   if (!update) {
     update.error().path = name;
     return std::unexpected(std::move(update.error()));
@@ -84,11 +88,17 @@ std::expected<Request, Error> single(const reflection::Schema& schema,
 }  // namespace
 std::expected<Request, Error> put(const reflection::Schema& schema,
                                   std::string_view path, const Value& value) {
-  return single(schema, path, &value);
+  return single(makeUpdate(schema, path, &value), path);
 }
 std::expected<Request, Error> remove(const reflection::Schema& schema,
                                      std::string_view path) {
-  return single(schema, path, nullptr);
+  return single(makeUpdate(schema, path, nullptr), path);
+}
+std::expected<Request, Error> put(const Path& path, const Value& value) {
+  return single(makeUpdate(path, &value), path.text());
+}
+std::expected<Request, Error> remove(const Path& path) {
+  return single(makeUpdate(path, nullptr), path.text());
 }
 
 PatchBuilder::PatchBuilder(const reflection::Schema& schema,
