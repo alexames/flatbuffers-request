@@ -24,6 +24,26 @@
 
 using namespace ::matcher_test;
 using namespace fbrequest;
+TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; xs:[int]; }"));
+  parser.Serialize();
+  const auto* schema =
+      reflection::GetSchema(parser.builder_.GetBufferPointer());
+  ASSERT_EQ(schema->root_table(), nullptr);
+  EXPECT_FALSE(parseFlatbufferRequest(schema, "patch {}"));
+  EXPECT_FALSE(verifyBuffer(schema, {}));
+  flatbuffers::Parser rooted;
+  ASSERT_TRUE(rooted.Parse("table Root { x:int; xs:[int]; } root_type Root;"));
+  rooted.Serialize();
+  schema = reflection::GetSchema(rooted.builder_.GetBufferPointer());
+  for (auto text : {"putx 5", "deletex", "put xs[0]5", "patch {putx 1}"})
+    EXPECT_FALSE(parseFlatbufferRequest(schema, text)) << text;
+  EXPECT_TRUE(parseFlatbufferRequest(schema, "put xs[0] 5"));
+  EXPECT_TRUE(parseFlatbufferRequest(schema, "patch {delete x; put x 1}"));
+  EXPECT_FALSE(
+      parseFlatbufferRequest(schema, std::string_view("put x 1\0x", 9)));
+}
 
 struct TestArgs {
   TestArgs(std::string _initial, std::string _request, std::string _final,

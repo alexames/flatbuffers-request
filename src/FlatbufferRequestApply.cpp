@@ -54,6 +54,9 @@ static uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
 flatbuffers::Offset<const flatbuffers::Table*> fbrequest::copyTable(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const uint8_t* ptr, bool useStringPooling) {
+  if (!schema || !schema->root_table() || schema->root_table()->is_struct()
+      || !ptr)
+    return 0;
   const auto table = Offset<const Table*>(
       copyTableDeep(fbb, schema, schema->root_table(),
                     flatbuffers::GetAnyRoot(ptr), useStringPooling));
@@ -2250,6 +2253,9 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const Request* request, bool useStringPooling,
     uint64_t largestGrownVectorBytes) {
+  if (!schema || !schema->root_table() || schema->root_table()->is_struct()
+      || !sourceTable || !request)
+    return {};
   const auto* rootTableDef = schema->root_table();
   if (not wellFormed(schema, rootTableDef, request->operation_type(),
                      request->operation())) {
@@ -2306,7 +2312,8 @@ fbrequest::ApplyResult fbrequest::tryApplyRequest(
 
 bool fbrequest::verifyBuffer(const reflection::Schema* schema,
                              std::span<const uint8_t> buffer) {
-  return verifyTableStructure(schema, schema->root_table(), buffer);
+  return schema && schema->root_table()
+         && verifyTableStructure(schema, schema->root_table(), buffer);
 }
 
 flatbuffers::Offset<const flatbuffers::Table*> fbrequest::applyRequest(
