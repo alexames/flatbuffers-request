@@ -175,10 +175,16 @@ PatchBuilder& PatchBuilder::appendRoot(Update update) {
                : update.AsPut() ? update.AsPut()->offsets
                                 : update.AsDelete()->offsets;
   if (path.size() < prefix_.size()
-      || !std::equal(prefix_.begin(), prefix_.end(), path.begin())
-      || (update.AsDelete() && path.size() == prefix_.size())) {
+      || !std::equal(prefix_.begin(), prefix_.end(), path.begin())) {
     return fail({ErrorCode::InvalidPath,
                  "operation must target the patch scope or a descendant"});
+  }
+  // Only patch has a spelling for an empty relative path.
+  if (!update.AsPatch() && path.size() == prefix_.size()) {
+    Error error{ErrorCode::InvalidPath,
+                "put and delete must target a descendant of the patch scope"};
+    error.path = scope_;
+    return fail(std::move(error));
   }
   path.erase(path.begin(), path.begin() + prefix_.size());
   updates_.push_back(std::move(update));

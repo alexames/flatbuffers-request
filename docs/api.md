@@ -163,8 +163,11 @@ if (replacement && numbers) {
 Typed `put` and `remove` paths are relative to the builder. Appended
 requests and builders already have root-relative paths. Their outer
 path must start with the destination scope. That prefix is removed once.
-A delete must target a descendant. To delete the scope itself, use its
-parent. Append a root patch to a root builder.
+A put or delete must target a descendant. Replace or delete the scope
+itself from its parent. Only a patch can target the same scope, written
+as `patch { ... }`. Append a root patch to a root builder. Older wire
+requests containing a put with an empty relative path still replay,
+though that operation has no text spelling.
 
 Two builders must reference the same live schema instance. Wire requests
 carry no schema identity. Use `readBound` first when loading versioned
