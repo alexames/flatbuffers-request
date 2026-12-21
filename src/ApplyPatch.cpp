@@ -152,8 +152,9 @@ static ApplyOutcome applyOperationList(
     const Vector<fbrequest::wire::Operation>* updateTypes,
     const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
     GrowthBudget budget, flatbuffers::DetachedBuffer& result,
-    std::vector<size_t>* failed, FinalWrite* final = nullptr) {
-  const auto* rootDef = schema->root_table();
+    std::vector<size_t>* failed, FinalWrite* final = nullptr,
+    const reflection::Object* localRoot = nullptr) {
+  const auto* rootDef = localRoot ? localRoot : schema->root_table();
 
   // An empty update list names no edit. It answers a standalone copy of the
   // source so every caller -- a nested empty patch included -- has a buffer
@@ -248,7 +249,7 @@ static ApplyOutcome applyOperationList(
             Offset<Table>(applyRequestPut(builder, schema, rootDef, source,
                                           payload, path, useStringPooling)));
         advance(releaseScratch(builder));
-        if (i == 0)
+        if (i == 0 && !localRoot)
           reuse = planStoredScalars(schema, sourceTable, source, prefix,
                                     updateTypes, updates, slots);
         break;
@@ -342,6 +343,84 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
   return fbrequest::ApplyResult{fbb.EndTable(start), ApplyOutcome::Applied};
 }
 
+// A scoped patch over one existing child can keep its intermediates local
+// when no operation changes the path to a later target or charges vector
+// growth. Restrict siblings to inline scalars and ordinary scalar vectors,
+// excluding foreign table references, union pairs and wide offsets.
+static std::optional<ApplyResult> editChild(FlatBufferBuilder& builder,
+                                            const reflection::Schema* schema,
+                                            const Table* source,
+                                            const Patch* patch, bool pooling,
+                                            GrowthBudget budget,
+                                            std::vector<size_t>* failed) {
+  if (patch->offsets()->size() != 1 || patch->updates()->size() < 2)
+    return std::nullopt;
+  const auto* root = schema->root_table();
+  const auto* field = fieldAtOffset(root, patch->offsets()->Get(0));
+  if (!field || field->offset64()
+      || field->type()->base_type() != reflection::Obj)
+    return std::nullopt;
+  const auto* def = layout::objectOf(schema, field->type());
+  if (def->is_struct()) return std::nullopt;
+  const auto* child = source->GetPointer<const Table*>(field->offset());
+  if (!child) return std::nullopt;
+  bool hasSibling = false;
+  for (const auto* other : *root->fields()) {
+    if (other == field || !source->CheckField(other->offset())) continue;
+    if (other->offset64() || layout::isDiscriminant(other)) return std::nullopt;
+    const auto* t = other->type();
+    if (IsScalar(t->base_type())) continue;
+    if (t->base_type() != reflection::Vector || !IsScalar(t->element()))
+      return std::nullopt;
+    hasSibling = true;
+  }
+  if (!hasSibling) return std::nullopt;
+
+  bool stringEdit = false;
+  for (uoffset_t i = 0; i < patch->updates()->size(); ++i) {
+    auto type = patch->updates_type()->Get(i);
+    if (type != Operation::Put && type != Operation::Delete)
+      return std::nullopt;
+    auto path =
+        operationPath(decodeOperation(type, patch->updates()->Get(i)).offsets);
+    if (path.empty()) return std::nullopt;
+    const auto* current = child;
+    const auto* object = def;
+    while (!path.empty()) {
+      const auto* target = fieldAtOffset(object, path.front());
+      if (!target || target->offset64()) return std::nullopt;
+      const auto kind = target->type()->base_type();
+      path = path.subspan(1);
+      if (path.empty()) {
+        if (kind == reflection::String)
+          stringEdit = true;
+        else if (!IsScalar(kind))
+          return std::nullopt;
+        break;
+      }
+      if (kind != reflection::Obj) return std::nullopt;
+      object = layout::objectOf(schema, target->type());
+      if (object->is_struct()) return std::nullopt;
+      current = current->GetPointer<const Table*>(target->offset());
+      if (!current) return std::nullopt;
+    }
+  }
+  if (!stringEdit || !copiesFaithfully(schema, root, source, field))
+    return std::nullopt;
+  // All checks and intermediate writes still run in order. Reattach the
+  // finished child only on success, without charging its existing vectors
+  // as a new replacement payload.
+  flatbuffers::DetachedBuffer result;
+  auto outcome = applyOperationList(schema, child, {}, patch->updates_type(),
+                                    patch->updates(), pooling, budget, result,
+                                    failed, nullptr, def);
+  if (outcome != ApplyOutcome::Applied) return ApplyResult{0, outcome};
+  return ApplyResult{applyRequestPut(builder, schema, root, source,
+                                     {{result.data(), result.size()}},
+                                     operationPath(patch->offsets()), pooling),
+                     ApplyOutcome::Applied};
+}
+
 fbrequest::ApplyResult applyRequestPatch(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const Patch* patch, bool useStringPooling,
@@ -360,6 +439,9 @@ fbrequest::ApplyResult applyRequestPatch(
   if (auto batch = batchScalars(fbb, schema, sourceTable, patch,
                                 useStringPooling, budget, failed))
     return *batch;
+  if (auto grouped = editChild(fbb, schema, sourceTable, patch,
+                               useStringPooling, budget, failed))
+    return *grouped;
   auto result = flatbuffers::DetachedBuffer{};
   FinalWrite final{fbb};
   const auto outcome = applyOperationList(
