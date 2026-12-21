@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "PayloadValue.hpp"
+#include "RequestApply.hpp"
 #include "fbrequest/Path.hpp"
 
 namespace fbrequest {
@@ -36,6 +37,10 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
   auto path = resolvePath(schema, name);
   if (!path || skip >= path->offsets().size())
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
+  const auto target = detail::validatePath(
+      &schema, schema.root_table(), value ? Operation::Put : Operation::Delete,
+      path->offsets());
+  if (!target) return std::unexpected(target.error());
   const auto offsets = path->offsets().subspan(skip);
   Update update;
   if (value) {
@@ -48,12 +53,6 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
           Error{ErrorCode::InvalidValue, "value does not match the field"});
     update.Set(std::move(p));
   } else {
-    if (path->insideStruct())
-      return std::unexpected(
-          Error{ErrorCode::InvalidPath, "cannot remove struct members"});
-    if (path->field().required() && !path->isElement())
-      return std::unexpected(
-          Error{ErrorCode::RequiredField, "cannot delete required field"});
     fbrequest::wire::DeleteT d;
     d.offsets.assign(offsets.begin(), offsets.end());
     update.Set(std::move(d));
@@ -101,9 +100,11 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
   }
   if (scope.empty()) return;
   auto path = resolvePath(schema, scope);
-  if (!path || !path->object() || path->type() == reflection::Vector
-      || path->type() == reflection::Array) {
+  if (!path
+      || !detail::validatePath(&schema, schema.root_table(), Operation::Patch,
+                               path->offsets())) {
     error_.emplace(ErrorCode::InvalidPath, "invalid patch scope");
+    error_->path = scope;
     return;
   }
   prefix_.assign(path->offsets().begin(), path->offsets().end());
@@ -116,7 +117,7 @@ PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value) {
   auto op = makeUpdate(*schema_, full, value, prefix_.size());
   if (!op) {
     error_ = std::move(op.error());
-    error_->path = full;
+    error_->path = path;
     error_->operations.push_back(updates_.size());
   } else
     updates_.push_back(std::move(*op));

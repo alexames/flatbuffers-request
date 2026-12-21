@@ -10,6 +10,14 @@
 
 namespace fbrequest {
 
+namespace detail {
+// Validate offsets relative to a patch scope. A successful result names
+// the target object, or nullptr for a non-object endpoint.
+std::expected<const reflection::Object*, Error> validatePath(
+    const reflection::Schema* schema, const reflection::Object* scope,
+    Operation operation, std::span<const uint32_t> path);
+}  // namespace detail
+
 bool withinLimits(RequestView request, const Limits& limits);
 
 // `tryApplyRequest`, with the most bytes the vectors a request grows may take,
@@ -32,6 +40,6 @@ bool withinLimits(RequestView request, const Limits& limits);
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling,
-    uint64_t largestGrownVectorBytes);
+    uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr);
 
 }  // namespace fbrequest

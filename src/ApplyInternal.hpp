@@ -260,7 +260,7 @@ std::span<const uint32_t> operationPath(const Vector<uint32_t>* offsets);
 std::span<const uint8_t> operationPayload(const Put* put);
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
-                const void* operation);
+                const void* operation, std::optional<Error>* error);
 fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
                                          const reflection::Schema* schema,
                                          const Table* sourceTable,

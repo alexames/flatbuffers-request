@@ -241,6 +241,10 @@ These are drawn from the test suite ([test/FlatbufferRequestTest.cpp](../test/Fl
 
 ## Required fields
 
+Deleting a required field returns `RequiredField` during parsing, typed
+construction, or checked replay. Removing an element from a required
+vector is allowed because the vector itself stays stored.
+
 Verification checks that every required field is stored. An edit cannot
 delete one, synthesize a table missing a required sibling, or pad a vector
 with incomplete tables. Supply a complete table when adding such an element.
