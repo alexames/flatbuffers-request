@@ -66,6 +66,7 @@ cpp_library(
         PUBLIC
             fbrequest/Apply.hpp
             fbrequest/Buffer.hpp
+            fbrequest/Describe.hpp
             fbrequest/Edit.hpp
             fbrequest/Legacy.hpp
             fbrequest/Parse.hpp
@@ -80,6 +81,7 @@ cpp_library(
             fbrequest/Tokens.hpp
         PRIVATE
             Builder.cpp
+            Describe.cpp
             Edit.cpp
             ElementIndex.hpp
             ApplyInternal.hpp

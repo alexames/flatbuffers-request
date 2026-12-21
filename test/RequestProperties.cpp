@@ -101,6 +101,14 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
     EXPECT_EQ(request.error().code, expected.error().code);
     return;
   }
+  const auto description = describe(schema, request->view());
+  ASSERT_TRUE(description) << description.error().message;
+  const auto text = description->format();
+  SCOPED_TRACE(text);
+  auto reparsed = parse(schema, text);
+  ASSERT_TRUE(reparsed);
+  expectSame(expected, edit(schema, input, reparsed->view(), options));
+  EXPECT_EQ(describe(schema, reparsed->view()).value().format(), text);
   auto raw = RequestView::fromBytes(request->bytes());
   ASSERT_TRUE(raw);
   auto envelope = bindSchema(request->view(), "corpus");
@@ -118,6 +126,113 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
       EXPECT_EQ(into.error().code, expected.error().code);
     }
   }
+}
+
+TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Child { value:ulong; text:string; d:double; f:float; nums:[double]; }
+    struct Point { x:int; y:double; }
+    union Pick { Child }
+    table Nested { child:Child; pick:Pick; points:[Point]; }
+    table Root { nested:Nested; child:Child; pick:Pick; list:[Child]; pt:Point; flags:[bool]; d:double; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse(R"({child:{value:1},list:[{value:3}]})"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (
+      auto text :
+      {R"(patch {patch child {put value 18446744073709551615; put text "a\x00\xFF\n\"\\"}; delete list[00]})",
+       R"(put pt {x:3,y:1.2345678901234567})",
+       R"(put pick.Child {value:3,text:"hello"})",
+       R"(put flags [true,false,1])", R"(put list [{value:1},{text:"two"}])",
+       R"(put child {text:"hello"})", "put child {d:1.2345678901234567}",
+       R"(put nested {pick_type:"Child",pick:{d:1.2345678901234567},child:{f:0.21},points:[{x:2,y:5e-324}]})",
+       "put child {d:5e-324}", "put list [{d:0.30000000000000004}]",
+       "put child {d:1e300,f:3.4028235e38}",
+       "put child {nums:[1.2345678901234567,5e-324,1e300]}", "put d -0.0",
+       "put d -inf", "put d nan", "patch {}"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    auto description = describe(schema, request->view());
+    ASSERT_TRUE(description) << description.error().message;
+    auto formatted = description->format();
+    SCOPED_TRACE(formatted);
+    EXPECT_LT(formatted.size(), 200u);
+    if (formatted.starts_with("patch {patch")) {
+      ASSERT_EQ(description->children.size(), 2u);
+      EXPECT_EQ(description->children[0].path, "child");
+      ASSERT_EQ(description->children[0].children.size(), 2u);
+      EXPECT_EQ(description->children[0].children[0].value,
+                "18446744073709551615");
+      EXPECT_EQ(description->children[1].operation, Operation::Delete);
+      EXPECT_EQ(description->children[1].path, "list[0]");
+    }
+    auto replay = parse(schema, formatted);
+    ASSERT_TRUE(replay);
+    auto before = edit(schema, input, request->view());
+    ASSERT_TRUE(before) << before.error().message;
+    expectSame(before, edit(schema, input, replay->view()));
+    EXPECT_EQ(describe(schema, replay->view()).value().format(), formatted);
+  }
+}
+
+TEST(RequestProperties, RejectsInvalidAndUnspellableWireValues) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { n:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto offsets : {std::vector<uint32_t>{}, std::vector<uint32_t>{4},
+                       std::vector<uint32_t>{999}}) {
+    flatbuffers::FlatBufferBuilder b;
+    std::vector<uint8_t> bytes{1};
+    auto put = wire::CreatePutDirect(b, &offsets, &bytes);
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, put.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto result = describe(schema, *request);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, offsets == std::vector<uint32_t>{4}
+                                       ? ErrorCode::InvalidValue
+                                       : ErrorCode::InvalidPath);
+  }
+}
+
+TEST(RequestProperties, RefusesToLoseExplicitDefaultsInTableJson) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table Child { n:int; } table Root { child:Child; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder table;
+  table.ForceDefaults(true);
+  auto start = table.StartTable();
+  table.AddElement<int32_t>(4, 0, 0);
+  table.Finish(flatbuffers::Offset<flatbuffers::Table>(table.EndTable(start)));
+  flatbuffers::FlatBufferBuilder b;
+  auto offsets = b.CreateVector(std::vector<uint32_t>{4});
+  auto put = wire::CreatePut(
+      b, offsets, b.CreateVector(table.GetBufferPointer(), table.GetSize()));
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Put, put.Union()));
+  auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(request);
+  auto patch = PatchBuilder(schema).append(*request).finish();
+  ASSERT_TRUE(patch);
+  auto result = describe(schema, patch->view());
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+  EXPECT_EQ(result.error().path, "child");
 }
 
 TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {

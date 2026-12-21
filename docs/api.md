@@ -16,6 +16,7 @@ without importing the compatibility namespace.
 | `RequestTypes.hpp` | Owned requests, borrowed views, replay envelopes and wire types |
 | `SchemaBuffer.hpp` | Owning binary reflection schema loader |
 | `Error.hpp` | Error codes and diagnostics |
+| `Describe.hpp` | Schema-aware request inspection and formatting |
 | `Parse.hpp` | Parsing, splitting and limits |
 | `Edit.hpp` | Checked edits and edit options |
 | `Buffer.hpp` | Buffer verification, faithful copying and finishing |
@@ -109,6 +110,37 @@ characters, `wchar_t` and the Unicode character types, retain their
 integral code unit value. This keeps byte-sized integers usable on
 platforms where they alias character types. Use `"a"` for a string and
 `'a'` for a numeric code unit.
+
+## Inspect and format a request
+
+`describe(schema, request.view())` returns an owned `RequestDescription`
+tree. Each node has an operation and a path relative to its enclosing
+patch. Puts have a formatted value. Patch children retain execution order.
+
+```cpp
+auto description = fbrequest::describe(schema, request.view());
+if (description) {
+  for (const auto& child : description->children)
+    std::cout << child.path << '\n';
+  auto text = description->format();
+  auto replay = fbrequest::parse(schema, text);
+}
+```
+
+For example, `patch {put items[01].id 0xF; delete title}` becomes
+`patch {put items[1].id 15; delete title}`. Fields and union alternatives
+use schema names. Indices and integers use decimal spelling. FlexBuffer
+strings escape quotes and backslashes and use `\xHH` for bytes outside
+printable ASCII. Floating-point values use round-trip precision, including
+signed zero. NaNs retain their sign but have no textual payload bits.
+
+Tables use compact FlatBuffers JSON. The formatter reparses the JSON and
+compares normalized tables, including field presence. A lossy conversion
+(such as dropping a stored default) or invalid payload returns `InvalidValue`.
+A wire put with no path has no text spelling and returns `InvalidPath`.
+Inspection uses the default request limits. It cannot predict whether an
+operation will succeed on a particular document. Keep the original request
+bytes for exact replay.
 
 ## Compose a patch
 
