@@ -10,6 +10,7 @@
 
 #include "ElementIndex.hpp"
 #include "PayloadValue.hpp"
+#include "ReflectionLayout.hpp"
 #include "RequestApply.hpp"
 #include "TableCopy.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -31,7 +32,6 @@ using flatbuffers::Offset;
 using flatbuffers::Parser;
 using flatbuffers::String;
 using flatbuffers::Table;
-using flatbuffers::UnionTypeFieldSuffix;
 using flatbuffers::uoffset_t;
 using flatbuffers::Vector;
 using flatbuffers::VectorOfAny;
@@ -115,22 +115,11 @@ inline const VectorOfAny* getFieldVA(const Table* table,
   return getFieldVector<VectorOfAny>(table, fieldDef);
 }
 
-// TODO: The type vector should be retrievable with
-//     auto type_vec =
-//         table.GetPointer<Vector<uint8_t> *>(
-//             vec_field.offset() - sizeof(voffset_t));
-// Clean up uses of this function.
-inline const reflection::Field* getUnionTypeField(
-    const reflection::Object* tableDef, const reflection::Field* fieldDef) {
-  return tableDef->fields()->LookupByKey(
-      (fieldDef->name()->str() + UnionTypeFieldSuffix()).c_str());
-}
-
 // The discriminant of `fieldDef`'s union as `sourceTable` stores it.
 inline uint8_t storedUnionMember(const reflection::Object* tableDef,
                                  const reflection::Field* fieldDef,
                                  const Table* sourceTable) {
-  const auto* typeFieldDef = getUnionTypeField(tableDef, fieldDef);
+  const auto* typeFieldDef = layout::discriminantField(tableDef, fieldDef);
   return (sourceTable != nullptr and typeFieldDef != nullptr)
              ? GetFieldI<uint8_t>(*sourceTable, *typeFieldDef)
              : uint8_t{0};
@@ -204,12 +193,24 @@ inline uoffset_t createString(flatbuffers::FlatBufferBuilder& fbb,
                       useStringPooling);
 }
 
-inline void copyInline(FlatBufferBuilder& fbb,
-                       const reflection::Field* fieldDef, const Table* table,
-                       size_t align, size_t size) {
-  fbb.Align(align);
-  fbb.PushBytes(table->GetStruct<const uint8_t*>(fieldDef->offset()), size);
-  fbb.TrackField(fieldDef->offset(), fbb.GetSize());
+// The edit passes generate offsets in field order. Union vector tags
+// precede their values. A scalar tag is written inline with its value.
+inline void writeEditOffset(FlatBufferBuilder& fbb,
+                            const reflection::Schema* schema,
+                            const reflection::Object* object,
+                            const reflection::Field* field, const Table* source,
+                            std::span<const uoffset_t> offsets, size_t& index,
+                            std::optional<uint8_t> newTag = {}) {
+  const auto* type = field->type();
+  if (type->base_type() == reflection::Union) {
+    const auto* tag = layout::discriminantField(object, field);
+    const auto value = newTag ? *newTag : GetFieldI<uint8_t>(*source, *tag);
+    writeInlineField(fbb, schema, tag, &value);
+  } else if (type->element() == reflection::Union) {
+    addFieldOffset(fbb, layout::discriminantField(object, field),
+                   offsets[index++]);
+  }
+  addFieldOffset(fbb, field, offsets[index++]);
 }
 
 uoffset_t applyRequestPut(FlatBufferBuilder& fbb,

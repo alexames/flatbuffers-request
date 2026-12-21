@@ -217,19 +217,6 @@ std::span<const uint32_t> updatePath(std::span<const uint32_t> path) {
   return {path.last(path.size() - 1)};
 }
 
-static void copyOperationScalar(FlatBufferBuilder& fbb,
-                                const reflection::Field* fieldDef,
-                                std::span<const uint8_t> payload, size_t align,
-                                size_t size) {
-  auto baseType = fieldDef->type()->base_type();
-  auto root = payloadFlexRoot(payload);
-  const auto bytes = scalarBytes(root, baseType);
-
-  fbb.Align(align);
-  fbb.PushBytes(bytes.data(), size);
-  fbb.TrackField(fieldDef->offset(), fbb.GetSize());
-}
-
 static uoffset_t applyRequestPut_GenerateObjectOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* /*tableDef*/, const reflection::Field* fieldDef,
@@ -405,7 +392,7 @@ static uoffset_t applyRequestPut_GenerateUnionVectorOffset(
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, std::span<const uint32_t> path,
     std::span<const uint8_t> payload, bool useStringPooling) {
-  const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
+  const auto* unionTypeFieldDef = layout::discriminantField(tableDef, fieldDef);
   const auto* vector = getFieldVT(sourceTable, fieldDef);
   const auto* unionTypeVector =
       getFieldVI<uint8_t>(sourceTable, unionTypeFieldDef);
@@ -624,10 +611,7 @@ static bool putFieldTakesOffset(const reflection::Schema* schema,
   if (not inPath and not fieldInSource) {
     return false;
   }
-  const auto* type = fieldDef->type();
-  return isOffsetField(schema, fieldDef)
-         and not(type->base_type() == reflection::Vector
-                 and type->element() == reflection::UType);
+  return isOffsetField(schema, fieldDef) && !layout::isDiscriminant(fieldDef);
 }
 
 std::vector<uoffset_t> applyRequestPut_GenerateOffsets(
@@ -659,7 +643,8 @@ std::vector<uoffset_t> applyRequestPut_GenerateOffsets(
     if (fieldDef->type()->base_type() == reflection::Vector
         and fieldDef->type()->element() == reflection::Union) {
       uoffset_t unionTypeOffset = 0;
-      const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
+      const auto* unionTypeFieldDef =
+          layout::discriminantField(tableDef, fieldDef);
       if (inPath and wrote) {
         unionTypeOffset = applyRequestPut_GenerateUTypeVectorOffset(
             fbb, schema, unionTypeFieldDef, sourceTable, updatePath(path),
@@ -685,92 +670,40 @@ void applyRequestPut_BuildTableField(
     const Table* sourceTable, std::span<const uint8_t> payload,
     std::span<const uint32_t> path,
     const std::vector<flatbuffers::uoffset_t>& offsets, size_t& offsetIndex) {
-  auto inPath = path.front() == fieldDef->offset();
-  auto fieldInSource =
-      (sourceTable != nullptr) and sourceTable->CheckField(fieldDef->offset());
-  auto baseType = fieldDef->type()->base_type();
-  const auto takesOffset =
-      putFieldTakesOffset(schema, fieldDef, inPath, fieldInSource);
+  if (layout::isDiscriminant(fieldDef)) return;
+  const bool inPath = path.front() == fieldDef->offset();
+  const bool stored =
+      sourceTable && sourceTable->CheckField(fieldDef->offset());
+  if (!stored && !inPath) return;
 
-  switch (baseType) {
-    case reflection::UType: {
-      // Do nothing, the union will handle it.
-      break;
-    }
-    case reflection::String:
-    case reflection::Vector:
-    case reflection::Vector64: {
-      if (takesOffset) {
-        if (fieldDef->type()->element() == reflection::Union) {
-          const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
-          fbb.AddOffset(unionTypeFieldDef->offset(),
-                        Offset<void>(offsets[offsetIndex++]));
-        }
-        addFieldOffset(fbb, fieldDef, offsets[offsetIndex++]);
-      }
-      break;
-    }
-    case reflection::Obj: {
-      if (takesOffset) {
-        fbb.AddOffset(fieldDef->offset(), Offset<void>(offsets[offsetIndex++]));
-      } else if (inPath or fieldInSource) {
-        const auto* subtableDef =
-            schema->objects()->Get(fieldDef->type()->index());
-        if (inPath) {
-          // The struct is rebuilt rather than copied: it is inline and has no
-          // vtable, so there is nothing to overwrite a single member of in
-          // place. `copyInline` reads the source unconditionally, which for a
-          // struct the buffer does not store reads a field that is not there.
-          const auto image =
-              buildStructImage(schema, subtableDef, fieldDef, sourceTable,
-                               fieldInSource, payload, updatePath(path));
-          if (image.has_value()) {
-            fbb.Align(subtableDef->minalign());
-            fbb.PushBytes(image->data(), image->size());
-            fbb.TrackField(fieldDef->offset(), fbb.GetSize());
-          } else if (fieldInSource) {
-            // A write that did not happen leaves the stored struct as it was.
-            copyInline(fbb, fieldDef, sourceTable, subtableDef->minalign(),
-                       subtableDef->bytesize());
-          }
-        } else {
-          copyInline(fbb, fieldDef, sourceTable, subtableDef->minalign(),
-                     subtableDef->bytesize());
-        }
-      }
-      break;
-    }
-    case reflection::Union: {
-      // The discriminant goes with the value: the requested member's where
-      // the put wrote one, the stored one where the union was copied.
-      const auto writesMember = putWritesUnionMember(schema, fieldDef, path);
-      if (writesMember or fieldInSource) {
-        const auto* unionEnumFieldDef = getUnionTypeField(tableDef, fieldDef);
-        auto enumValue =
-            writesMember ? static_cast<uint8_t>(path[1])
-                         : GetFieldI<uint8_t>(*sourceTable, *unionEnumFieldDef);
-        auto size = GetTypeSize(unionEnumFieldDef->type()->base_type());
+  const auto kind = fieldDef->type()->base_type();
+  if (putFieldTakesOffset(schema, fieldDef, inPath, stored)) {
+    std::optional<uint8_t> tag;
+    if (kind == reflection::Union
+        && putWritesUnionMember(schema, fieldDef, path))
+      tag = static_cast<uint8_t>(path[1]);
+    writeEditOffset(fbb, schema, tableDef, fieldDef, sourceTable, offsets,
+                    offsetIndex, tag);
+    return;
+  }
 
-        assert(size == 1);
-        fbb.Align(size);
-        fbb.PushBytes(reinterpret_cast<uint8_t*>(&enumValue), size);
-        fbb.TrackField(unionEnumFieldDef->offset(), fbb.GetSize());
-      }
-      if (takesOffset) {
-        fbb.AddOffset(fieldDef->offset(), Offset<void>(offsets[offsetIndex++]));
-      }
-      break;
+  if (inPath) {
+    if (kind != reflection::Obj) {
+      const auto bytes = scalarBytes(payloadFlexRoot(payload), kind);
+      writeInlineField(fbb, schema, fieldDef, bytes.data());
+      return;
     }
-    default: {  // Scalars.
-      auto size = GetTypeSize(baseType);
-      if (inPath) {
-        copyOperationScalar(fbb, fieldDef, payload, size, size);
-      } else if (fieldInSource) {
-        copyInline(fbb, fieldDef, sourceTable, size, size);
-      }
-      break;
+    const auto image = buildStructImage(
+        schema, layout::objectOf(schema, fieldDef->type()), fieldDef,
+        sourceTable, stored, payload, updatePath(path));
+    if (image) {
+      writeInlineField(fbb, schema, fieldDef, image->data());
+      return;
     }
   }
+  if (stored)
+    writeInlineField(fbb, schema, fieldDef,
+                     sourceTable->GetAddressOf(fieldDef->offset()));
 }
 
 static uoffset_t applyRequestPut_BuildTable(
