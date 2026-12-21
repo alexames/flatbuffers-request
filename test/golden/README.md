@@ -22,3 +22,7 @@ flatc -b -o test/golden test/test_schema.fbs test/golden/input.json
 fbrequest -s <build>/flatbuffers/test_schema.bfbs 'put i8 99' \
     test/golden/input.bin -o test/golden/expected.bin
 ```
+
+`put-i8.fbrq` contains `bindSchema(request.view(), "matcher/1")` for
+`put i8 99` parsed against `test/test_schema.fbs` with FlatBuffers 25.12.19.
+The CLI replay test compares its effect on `input.bin` with `expected.bin`.

@@ -44,6 +44,9 @@ class RequestView {
 // operator-> exposes an lvalue even when the wrapper is temporary.
 class Request {
  public:
+  // Retain an already verified view, independent of its source storage.
+  explicit Request(RequestView view)
+      : bytes_(view.bytes().begin(), view.bytes().end()) {}
   [[nodiscard]] static std::optional<Request> fromBytes(ByteBuffer bytes);
   [[nodiscard]] RequestView view() const& { return RequestView(bytes_); }
   ByteBuffer release() && { return std::move(bytes_); }

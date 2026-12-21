@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased] — 0.7.0
 
+### Added
+
+- Retain a verified request with `Request(view)`. The CLI accepts a
+  single text request with `--request-file` or a bound envelope with
+  `--replay ID`. Stdin remains available for the document.
+
 ### Removed
 
 - Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,

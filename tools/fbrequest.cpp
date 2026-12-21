@@ -59,6 +59,25 @@ std::optional<Bytes> readFile(const std::string& path) {
   return readStream(stream);
 }
 
+std::expected<fbrequest::Request, fbrequest::Error> loadRequest(
+    const reflection::Schema& schema, const std::string& argument,
+    bool textFile, const std::optional<std::string>& replayId) {
+  if (!textFile && !replayId) return fbrequest::parse(schema, argument);
+  const auto bytes = readFile(argument);
+  if (!bytes || bytes->empty()) {
+    return std::unexpected(
+        fbrequest::Error{fbrequest::ErrorCode::InvalidRequest,
+                         "empty or unreadable request file"});
+  }
+  if (replayId) {
+    auto view = fbrequest::readBound(*bytes, *replayId);
+    if (!view) return std::unexpected(view.error());
+    return fbrequest::Request(*view);
+  }
+  return fbrequest::parse(
+      schema, {reinterpret_cast<const char*>(bytes->data()), bytes->size()});
+}
+
 bool writeStream(std::ostream& out, const Bytes& bytes) {
   out.write(reinterpret_cast<const char*>(bytes.data()),
             static_cast<std::streamsize>(bytes.size()));
@@ -176,6 +195,9 @@ int main(int argc, char** argv) {
   options.add_options()
     ("s,schema", "Binary reflection schema (.bfbs) [required]",
      cxxopts::value<std::string>())
+    ("request-file", "Read REQUEST as a file containing one text operation")
+    ("replay", "Read REQUEST as a bound request file and require this schema ID",
+     cxxopts::value<std::string>(), "ID")
     ("get", "Read PATH and print its presence and value as JSON")
     ("exists", "Print true or false for storage at PATH")
     ("o,output", "Write the result to FILE (default: stdout)",
@@ -229,6 +251,19 @@ int main(int argc, char** argv) {
 
   const bool get = args.count("get") != 0U;
   const bool exists = args.count("exists") != 0U;
+  const bool textFile = args.count("request-file") != 0U;
+  std::optional<std::string> replayId;
+  if (args.count("replay")) replayId = args["replay"].as<std::string>();
+  if ((textFile || replayId)
+      && (get || exists || request == "-" || request.empty()
+          || (replayId
+              && (textFile || replayId->empty()
+                  || args.count("replay") != 1U)))) {
+    std::cerr
+        << "fbrequest: choose --request-file or --replay ID with a request "
+           "filename and no read mode. Stdin is reserved for the document\n";
+    return kUsageError;
+  }
   const bool ignoreMissing = args.count("ignore-missing") != 0U;
   if ((get && exists)
       || ((get || exists) && (inPlace || haveOutput || ignoreMissing))) {
@@ -272,7 +307,7 @@ int main(int argc, char** argv) {
   }
   if (get || exists) return inspect(owner->schema(), *input, request, exists);
 
-  const auto parsed = fbrequest::parse(owner->schema(), request);
+  const auto parsed = loadRequest(owner->schema(), request, textFile, replayId);
   const auto edited =
       parsed ? fbrequest::edit(owner->schema(), *input, parsed->view())
              : std::expected<Bytes, fbrequest::Error>{
@@ -299,6 +334,16 @@ int main(int argc, char** argv) {
   if (inPlace || haveOutput) {
     const auto path = args[inPlace ? "input" : "output"].as<std::string>();
     std::error_code error;
+    if ((textFile || replayId) && std::filesystem::exists(path, error)
+        && std::filesystem::equivalent(request, path, error)) {
+      std::cerr << "fbrequest: output would overwrite the request file\n";
+      return kUsageError;
+    }
+    if (error) {
+      std::cerr << "fbrequest: cannot check request file: " << error.message()
+                << '\n';
+      return kRuntimeError;
+    }
     // equivalent requires two existing paths on some standard libraries.
     const bool replace =
         inPlace
