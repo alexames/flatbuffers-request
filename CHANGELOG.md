@@ -39,6 +39,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, out-of-range integers and finite floats that overflow. It
   retains declared enum names, explicit infinities and the sign of NaNs.
 
+- In table JSON, supply `nested_flatbuffer` and `flexbuffer` as serialized
+  byte arrays. Object shorthand is no longer accepted. With `--bfbs-builtins`,
+  invalid embedded bytes fail construction. Description preserves the bytes.
+
 - The CLI rejects extra positional arguments with exit status 2 before
   opening any files. Scripts that supplied multiple input files previously
   operated only on the first. Invoke the CLI once per file.

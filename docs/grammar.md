@@ -81,6 +81,15 @@ unsupported. Use a numeric mask instead. Union discriminators can name a member,
 `{number_type:"Integer",number:{value:3}}`. Other values are encoded
 directly as FlexBuffers.
 
+In table JSON, supply `nested_flatbuffer` and `flexbuffer` fields as arrays
+of bytes representing an already serialized document. For example,
+`put box {flex:[1,4,1]}` stores a FlexBuffers integer. `describe` emits
+the original bytes. Object shorthand and scalar shorthand are unsupported.
+Compile the reflection schema with `--bfbs-builtins` to retain these
+attributes. With that metadata, malformed embedded documents such as
+`{flex:[1,2]}` fail construction with `InvalidValue`. Without it, the
+fields behave like ordinary byte vectors.
+
 ## Editing incomplete text
 
 The standalone fbrequest/Tokens.hpp header provides constexpr tokenize.

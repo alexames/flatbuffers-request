@@ -17,6 +17,12 @@ inline bool prepareTableParser(flatbuffers::Parser& parser,
     return false;
   for (auto* object : parser.structs_.vec) {
     object->has_key = false;
+    // Preserve byte vectors verbatim. Otherwise the JSON parser may
+    // serialize the array itself as a new embedded document.
+    for (auto* field : object->fields.vec) {
+      field->nested_flatbuffer = nullptr;
+      field->flexbuffer = false;
+    }
   }
   return true;
 }

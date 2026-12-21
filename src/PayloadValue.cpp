@@ -609,6 +609,7 @@ struct TableTokens {
   using Value = flexbuffers::Reference;
 
   bool negativeNaN = false;
+  bool embeddedBytes = false;
 
   // First validate token kinds. Only a negative NaN needs a second walk
   // over the parsed document to restore the sign discarded by ParseJson.
@@ -646,6 +647,13 @@ struct TableTokens {
       }
       if (list) {
         if (!isList(value)) return false;
+        if (kind == reflection::UByte && !embeddedBytes) {
+          fbrequest::layout::attributeValue(field, "nested_flatbuffer",
+                                            embeddedBytes);
+          if (!embeddedBytes)
+            fbrequest::layout::attributeValue(field, "flexbuffer",
+                                              embeddedBytes);
+        }
         auto elements = value.AsVector();
         if (kind == reflection::Union
             && (!isList(tags) || tags.AsVector().size() != elements.size()))
@@ -959,9 +967,11 @@ bool fbrequest::detail::parseTableJson(flatbuffers::Parser& parser,
   TableTokens check{schema};
   if (!check.object(root, value) || !parser.ParseJson(text.data()))
     return false;
-  if (!check.negativeNaN) return true;
+  if (!check.negativeNaN && !check.embeddedBytes) return true;
   auto* data = parser.builder_.GetBufferPointer();
   if (!verifyTableStructure(&schema, &root, {data, parser.builder_.GetSize()}))
     return false;
-  return check.object(root, value, flatbuffers::GetMutableRoot<uint8_t>(data));
+  return !check.negativeNaN
+         || check.object(root, value,
+                         flatbuffers::GetMutableRoot<uint8_t>(data));
 }
