@@ -86,6 +86,24 @@ struct RequestParts {
 std::optional<ByteBuffer> parseFlatbufferRequest(
     const reflection::Schema* schema, std::string_view requestString);
 
+struct EditOptions {
+  bool useStringPooling = false;
+};
+
+// Check the source and request, apply, finish and verify. The destination is
+// scratch storage and must not alias schema, request or source. Only read the
+// result on success. A failed edit never changes the original source.
+[[nodiscard]] std::expected<void, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination,
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    RequestView request, EditOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> edit(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    RequestView request, EditOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> edit(
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    std::string_view text, EditOptions options = {});
+
 // What applying a request came to.
 enum class ApplyOutcome : uint8_t {
   // Every operation made the edit it names. The new root is built into the

@@ -51,6 +51,7 @@ cpp_library(
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
         PRIVATE
+            Edit.cpp
             ElementIndex.hpp
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
