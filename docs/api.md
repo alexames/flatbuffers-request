@@ -569,6 +569,17 @@ with omitted fields, especially for defaults above `INT64_MAX`. If they
 disagree, write the intended value explicitly in every producer and avoid
 deleting that field. Validate existing data before relying on omitted values.
 
+For example, add this check to the producer's schema generation tests.
+Use an empty root table constructed with the generated builder, and load
+the BFBS emitted by the same build. Fail the build if the defaults differ.
+
+```cpp
+auto field = fbrequest::get(schema, emptyRootBytes, "maximum");
+if (!field || field->stored) return false;
+auto reflected = std::get_if<uint64_t>(&field->value);
+return reflected && *reflected == GetRoot(emptyRootBytes.data())->maximum();
+```
+
 ### Union identity
 
 For `u.Second`, `Path::field()` describes `u`, `type()` is `Union`, and
