@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+
 #include "ElementIndex.hpp"
 #include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
@@ -263,8 +267,26 @@ bool takeString(std::string_view& text, std::string& out) {
 template <class T>
 std::optional<T> readFinite(std::string_view numeral) {
   T number{};
-  // StringToNumber is locale-independent, which strtod alone is not, and
-  // builds where a floating std::from_chars does not.
+  const auto* first = numeral.data();
+  const auto* last = first + numeral.size();
+  if constexpr (requires { std::from_chars(first, last, number); }) {
+    const auto parsed = std::from_chars(first, last, number);
+    if (parsed.ptr != last) return std::nullopt;
+    if (parsed.ec == std::errc{}) return number;
+    if (parsed.ec != std::errc::result_out_of_range) return std::nullopt;
+  }
+  // Underflow to zero is allowed. Older libc++ also lacks floating
+  // from_chars. FlatBuffers can fall back to strtod for float on Apple.
+#ifdef __APPLE__
+  if constexpr (std::is_same_v<T, float>) {
+    const std::string text(numeral);
+    char* end = nullptr;
+    number = strtof_l(text.c_str(), &end, LC_C_LOCALE);
+    if (end != text.c_str() + text.size() || !std::isfinite(number))
+      return std::nullopt;
+    return number;
+  }
+#endif
   if (not flatbuffers::StringToNumber(std::string{numeral}.c_str(), &number)
       or not std::isfinite(number)) {
     return std::nullopt;
@@ -393,8 +415,12 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder,
     // Keep the original decimal in the private validation tokens. The
     // table field's width determines whether a finite value overflows.
     if (tableJson) {
-      builder.Blob(reinterpret_cast<const uint8_t*>(numeral.data()),
-                   numeral.size());
+      const auto signedDigits =
+          text.substr(0, text.size() - rest.size() + length);
+      const auto digits =
+          signedDigits.starts_with("+") ? signedDigits.substr(1) : signedDigits;
+      builder.Blob(reinterpret_cast<const uint8_t*>(digits.data()),
+                   digits.size());
       text = rest.substr(length);
       return true;
     }
@@ -642,11 +668,10 @@ struct TableTokens {
   const reflection::Schema& schema;
   using Value = flexbuffers::Reference;
 
-  bool negativeNaN = false;
+  bool restoreFloats = false;
   bool embeddedBytes = false;
 
-  // First validate token kinds. Only a negative NaN needs a second walk
-  // over the parsed document to restore the sign discarded by ParseJson.
+  // Validate first. Only touch verified bytes when restoring float values.
   bool object(const reflection::Object& def, Value token,
               uint8_t* bytes = nullptr) {
     if (!token.IsMap()) return false;
@@ -752,13 +777,30 @@ struct TableTokens {
           const auto digits = token.AsBlob();
           const std::string_view text(
               reinterpret_cast<const char*>(digits.data()), digits.size());
-          return kind == reflection::Float
-                     ? readFinite<float>(text).has_value()
-                     : readFinite<double>(text).has_value();
+          if (kind == reflection::Double)
+            return readFinite<double>(text).has_value();
+          auto rounded = readFinite<float>(text);
+          if (!rounded) return false;
+          // ParseJson may convert through double even when the target is
+          // float. Restore the single-rounded value in its private buffer.
+          restoreFloats = true;
+          if (data) flatbuffers::WriteScalar(data, *rounded);
+          return true;
+        }
+        if (kind == reflection::Float && (token.IsInt() || token.IsUInt())) {
+          // Integers beyond double precision can also be rounded twice.
+          const auto value = token.AsDouble();
+          if (std::abs(value) >= 0x1p53) {
+            restoreFloats = true;
+            if (data)
+              flatbuffers::WriteScalar(
+                  data, token.IsInt() ? static_cast<float>(token.AsInt64())
+                                      : static_cast<float>(token.AsUInt64()));
+          }
         }
         if (token.IsFloat() && std::isnan(token.AsDouble())
             && std::signbit(token.AsDouble())) {
-          negativeNaN = true;
+          restoreFloats = true;
           if (data) {
             if (kind == reflection::Float)
               flatbuffers::WriteScalar(data,
@@ -1021,11 +1063,11 @@ bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
   TableTokens check{schema};
   if (!check.object(root, value) || !parser.ParseJson(text.data()))
     return false;
-  if (!check.negativeNaN && !check.embeddedBytes) return true;
+  if (!check.restoreFloats && !check.embeddedBytes) return true;
   auto* data = parser.builder_.GetBufferPointer();
   if (!verifyTableStructure(&schema, &root, {data, parser.builder_.GetSize()}))
     return false;
-  return !check.negativeNaN
+  return !check.restoreFloats
          || check.object(root, value,
                          flatbuffers::GetMutableRoot<uint8_t>(data));
 }
