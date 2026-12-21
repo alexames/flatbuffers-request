@@ -11,6 +11,7 @@
 #include "fbrequest/Inspect.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
+#include "fbrequest/Tokens.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
