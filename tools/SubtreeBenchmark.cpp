@@ -68,14 +68,18 @@ struct Trial {
   void run(const Scenario& scenario, size_t size, bool pooled) const {
     EditOptions options{.useStringPooling = pooled};
     std::string body;
+    std::string rootBody;
     std::vector<Request> singles;
     for (auto step : scenario.steps) {
       if (!body.empty()) body += "; ";
       body += step;
       step.insert(step.find(' ') + 1, "group.");
+      if (!rootBody.empty()) rootBody += "; ";
+      rootBody += step;
       singles.push_back(checked(parse(doc, step)));
     }
     auto patch = checked(parse(doc, "patch group {" + body + "}"));
+    auto ordered = checked(parse(doc, "patch {" + rootBody + "}"));
     auto local = checked(parse(group, "patch {" + body + "}"));
     auto sequential = [&] {
       std::span<const uint8_t> source = input;
@@ -110,6 +114,8 @@ struct Trial {
                 << result.size() << '\n';
     };
     measure("sequential", sequential);
+    measure("ordered",
+            [&] { return checked(edit(doc, input, ordered.view(), options)); });
     measure("current",
             [&] { return checked(edit(doc, input, patch.view(), options)); });
     measure("grouped", [&] { return checked(grouped(local.view(), options)); });

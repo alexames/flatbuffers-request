@@ -683,6 +683,65 @@ TEST(RequestProperties, RetainsExplicitDefaultsInTableJson) {
   EXPECT_EQ(result->format(), R"(patch {put child {"n":0}})");
 }
 
+TEST(RequestProperties, ScopedStringEditsMatchOrderedExecutionAndRollback) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Row { id:int (key); }
+    table Child { a:string; b:string; n:int; rows:[Row]; }
+    table Root { child:Child; data:[ubyte]; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(
+      parser.Parse(R"({child:{a:"old",rows:[{id:1},{id:2}]},data:[1,2,3]})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool pool : {false, true}) {
+    EditOptions options{.useStringPooling = pool};
+    options.limits.maxVectorBytes = 0;
+    const auto local =
+        R"(patch child {put a "x"; delete a; put n 0; put b "x"; put a "x"})";
+    const auto ordered =
+        R"(patch {put child.a "x"; delete child.a; put child.n 0; put child.b "x"; put child.a "x"})";
+    auto expected = edit(schema, input, ordered, options);
+    ASSERT_TRUE(expected);
+    options.limits.maxOutputBytes = expected->size();
+    auto result = edit(schema, input, local, options);
+    ASSERT_TRUE(result) << toString(result.error());
+    EXPECT_EQ(*result, *expected);
+    EXPECT_TRUE(get(schema, *result, "child.n")->stored);
+    EXPECT_EQ(
+        std::get<int64_t>(get(schema, *result, "child.rows[1].id")->value), 2);
+    --options.limits.maxOutputBytes;
+    EXPECT_EQ(edit(schema, input, local, options).error().code,
+              ErrorCode::ResourceLimit);
+    auto bad = parse(schema, R"(patch child {delete b; put a "changed"})");
+    ASSERT_TRUE(bad);
+    for (bool corrupt : {false, true}) {
+      auto bytes = ByteBuffer(bad->bytes().begin(), bad->bytes().end());
+      const auto* patch = wire::GetRequest(bytes.data())->operation_as_Patch();
+      auto* payload =
+          static_cast<const wire::Put*>(patch->updates()->Get(1))->payload();
+      if (corrupt)
+        bytes[payload->data() - bytes.data() + payload->size() - 1] = 0;
+      auto request = RequestView::fromBytes(bytes);
+      ASSERT_TRUE(request);
+      flatbuffers::FlatBufferBuilder dest;
+      auto failed = editInto(dest, schema, input, *request, options);
+      ASSERT_FALSE(failed);
+      EXPECT_EQ(failed.error().code,
+                corrupt ? ErrorCode::InvalidValue : ErrorCode::NotStored);
+      EXPECT_EQ(failed.error().operations,
+                std::vector<size_t>{corrupt ? 1u : 0u});
+      EXPECT_EQ(failed.error().path, corrupt ? "a" : "b");
+      EXPECT_EQ(dest.GetSize(), 0u);
+    }
+  }
+}
+
 TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

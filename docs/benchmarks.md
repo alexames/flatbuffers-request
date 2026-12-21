@@ -60,11 +60,12 @@ Build the `SubtreeBenchmark` target in the same configuration and run it
 three times. Each row measures 20 applications of pre-parsed requests
 after a correctness check and a separate allocation sample. Time includes
 producing and destroying owned output. All allocations, including output,
-use the ordinary heap counter. Compare the three strategies within a row
+use the ordinary heap counter. Compare the four strategies within a row
 group. The shared input is a small group beside a byte vector of the
 specified size.
 
 - Sequential checked edits supply the expected result.
+- Ordered execution uses a root patch with each child path spelled out.
 - The current executor receives one scoped patch.
 - The prototype copies the group into its own builder, applies a local
   patch, then writes the finished table back once. The group is known to
@@ -78,7 +79,8 @@ It writes one string four times, replaces two distinct child tables,
 alternates deletion and indexed writes, and switches a union A to B to A.
 The last two cases depend on the order of operations.
 
-Windows x64 MSVC Release, median of three run means in microseconds,
+The initial comparison below predates the scoped optimization. Windows
+x64 MSVC Release, median of three run means in microseconds,
 pooling disabled. Peaks count requested bytes live simultaneously.
 
 | Sibling | Work | Sequential | Current | Grouped | Sequential peak | Current peak | Grouped peak |
@@ -97,13 +99,13 @@ each intermediate document. To preserve atomicity, callers must retain
 the original input and publish only the last successful result after
 every edit has passed.
 
-The current patch executor beat grouping on time for both smaller
+The original patch executor beat the prototype on time for both smaller
 sizes in every scenario. At 1 MiB, grouping saved repeated copies.
 Pooling retained the same direction, with repeated writes at 2,763
 versus 787 microseconds for the large case. These samples bracket a
 crossover for this fixture. They do not establish a universal threshold.
 
-**Keep the current executor.** A missing delete followed by growing an
+**Prototype limitations.** A missing delete followed by growing an
 integer vector to ten elements under a 39-byte limit correctly reports
 `ResourceLimit` at child 1, `items[9]`, for both patch strategies. Growth
 at 40 bytes succeeds. But with `maxVectorBytes` zero, a string write
@@ -112,6 +114,31 @@ the unchanged integer vector and fails. A production optimization would
 need to carry the original growth ledger through the group, preserve
 failure precedence, and defer document-wide checks until completion.
 It must also account for the enclosing path and live intermediates.
+
+### Scoped string and scalar edits
+
+The executor can now run a patch under one existing table child with
+an untouched scalar vector sibling. It requires a string edit and only
+allows string or scalar puts and deletes through existing tables. Each
+operation still classifies the running child in order. The executor
+reattaches the child once without charging inherited vectors as new
+payloads. The general path handles shifts, composite writes, union
+selectors, missing ancestors, additional root table references and
+nested patches. Scalar-only batches retain their existing paths.
+
+For four repeated string writes, the median of three MSVC Release runs
+on Windows x64 with pooling disabled gave the following results.
+Peaks count live requested bytes including the owned result.
+
+| Sibling | Ordered µs | Scoped µs | Ordered peak | Scoped peak |
+| --- | ---: | ---: | ---: | ---: |
+| 64 B | 6.83 | 5.54 | 2,100 | 2,092 |
+| 4 KiB | 6.73 | 5.17 | 16,412 | 11,264 |
+| 1 MiB | 2,714 | 722 | 4,194,332 | 2,622,464 |
+
+Small cases can lose. In a separate run the 64-byte case took 8.90 µs
+scoped and 6.33 µs ordered. The savings for large siblings come from
+avoiding intermediate copies. They depend on document shape and reuse.
 
 ## Memory counters
 
