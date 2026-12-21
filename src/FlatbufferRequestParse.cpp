@@ -6,9 +6,9 @@
 #include "PayloadValue.hpp"
 #include "RequestApply.hpp"
 #include "StringScan.hpp"
+#include "TableJson.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/flatbuffers.h"
-#include "flatbuffers/idl.h"
 #include "flatbuffers/reflection.h"
 
 using fbrequest::wire::CreateDelete;
@@ -252,8 +252,9 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseVector(
   // Parsing a vector.
   auto parser = Parser{};
   parser.opts.require_json_eof = false;
-  if ((typeObject == nullptr) or not parser.Deserialize(schema)
-      or not parser.SetRootType(typeObject->name()->c_str())) {
+  if ((typeObject == nullptr)
+      or not fbrequest::detail::prepareTableParser(parser, *schema,
+                                                   *typeObject)) {
     return std::nullopt;
   }
 
@@ -281,8 +282,8 @@ std::optional<Offset<Put>> parseFlatbufferPut_ParseTable(
   // Allow trailing content so a caller (e.g. a patch's update list) can keep
   // parsing after the payload.
   parser.opts.require_json_eof = false;
-  if ((typeObject == nullptr) or not parser.Deserialize(schema)
-      or not parser.SetRootType(typeObject->name()->c_str())
+  if ((typeObject == nullptr)
+      or not fbrequest::detail::prepareTableParser(parser, *schema, *typeObject)
       or not parser.ParseJson(requestString->data())) {
     return std::nullopt;
   }

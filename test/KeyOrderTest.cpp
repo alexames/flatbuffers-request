@@ -105,6 +105,37 @@ TEST_F(KeyOrderTest, AcceptsNondecreasingKeysAndPreservesDuplicates) {
   EXPECT_NE(root->by_name()->LookupByKey("a"), nullptr);
   EXPECT_NE(root->by_code()->LookupByKey(uint64_t{1}), nullptr);
 }
+TEST_F(KeyOrderTest, TablePayloadsKeepSuppliedIndicesUntilCompletion) {
+  for (auto request : {"put object {by_id:[{id:3},{id:1}]}",
+                       "put object_vector [{by_id:[{id:3},{id:1}]}]"}) {
+    auto result = edit(*schema_, input, request);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::Refused);
+  }
+  auto patch = parse(*schema_, R"(patch {
+    put object {by_id:[{id:3},{id:1}]};
+    put object.by_id[0].value 42;
+    put object.by_id[1].id 5;
+    put object_vector [{by_id:[{id:2,value:1},{id:2,value:2}]},
+                       {by_id:[{id:8},{id:4}]}];
+    put object_vector[1].by_id[0].value 7;
+    put object_vector[1].by_id[1].id 9
+  })");
+  ASSERT_TRUE(patch);
+  auto description = describe(*schema_, patch->view());
+  ASSERT_TRUE(description) << description.error().message;
+  auto result = edit(*schema_, input, description->format());
+  ASSERT_TRUE(result) << result.error().message;
+  const auto* root = GetTestSchema(result->data());
+  ASSERT_NE(root->object()->by_id()->LookupByKey(3), nullptr);
+  EXPECT_EQ(root->object()->by_id()->LookupByKey(3)->value(), 42);
+  const auto* objects = root->object_vector();
+  EXPECT_EQ(objects->Get(0)->by_id()->Get(0)->value(), 1);
+  EXPECT_EQ(objects->Get(0)->by_id()->Get(1)->value(), 2);
+  ASSERT_NE(objects->Get(1)->by_id()->LookupByKey(8), nullptr);
+  EXPECT_EQ(objects->Get(1)->by_id()->LookupByKey(8)->value(), 7);
+}
+
 TEST_F(KeyOrderTest, ComparesNestedKeysAtTheirOriginalLocation) {
   const auto request = parse(*schema_, R"(patch {
     put object.by_id [{id:3},{id:2}];

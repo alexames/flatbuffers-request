@@ -5,6 +5,7 @@
 
 #include "ApplyInternal.hpp"
 #include "ReflectionLayout.hpp"
+#include "TableJson.hpp"
 
 namespace fbrequest {
 namespace {
@@ -229,7 +230,7 @@ bool tableText(const reflection::Schema& schema, const reflection::Object& def,
   if (!verifyTableBuffer(&schema, &def, bytes, {})) return false;
   Parser parser;
   std::string json;
-  if (!parser.Deserialize(&schema) || !parser.SetRootType(def.name()->c_str())
+  if (!fbrequest::detail::prepareTableParser(parser, schema, def)
       || !TableText{schema, json}.object(
           def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
       || !parser.ParseJson(json.c_str()))

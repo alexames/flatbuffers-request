@@ -103,6 +103,7 @@ cpp_library(
             Verification.cpp
             TableCopy.cpp
             TableCopy.hpp
+            TableJson.hpp
     DEPENDENCIES
         PUBLIC
             RequestSchemas
