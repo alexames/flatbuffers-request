@@ -551,6 +551,26 @@ std::span<const uint8_t> operationPayload(const Put* put) {
 // ---------------------------------------------------------------------------
 // Request shape
 //
+// Retain offsets for diagnostics even if the payload is missing.
+DecodedOperation decodeOperation(Operation type, const void* op) {
+  if (!op) return {};
+  switch (type) {
+    case Operation::Insert:
+    case Operation::Put: {
+      const auto write = wireWrite(type, op);
+      return {write.offsets, nullptr, !write.payload};
+    }
+    case Operation::Delete:
+      return {static_cast<const Delete*>(op)->offsets()};
+    case Operation::Patch: {
+      const auto* patch = static_cast<const Patch*>(op);
+      return {patch->offsets(), patch};
+    }
+    default:
+      return {};
+  }
+}
+
 // Replay the failing branch only. Limit diagnostic
 // work even if the request failed the path-length check itself.
 void locateError(const reflection::Schema& schema, RequestView request,
@@ -573,22 +593,7 @@ void locateError(const reflection::Schema& schema, RequestView request,
     type = patch->updates_type()->Get(i);
     op = patch->updates()->Get(i);
   }
-  if (!op) return;
-  const Vector<uint32_t>* offsets = nullptr;
-  switch (type) {
-    case Operation::Insert:
-    case Operation::Put:
-      offsets = wireWrite(type, op).offsets;
-      break;
-    case Operation::Delete:
-      offsets = static_cast<const Delete*>(op)->offsets();
-      break;
-    case Operation::Patch:
-      offsets = static_cast<const Patch*>(op)->offsets();
-      break;
-    default:
-      return;
-  }
+  const auto* offsets = decodeOperation(type, op).offsets;
   if (!offsets) return;
   if (type == Operation::Insert && error.code == ErrorCode::NotStored)
     error.message = "the insertion parent is missing";
@@ -621,69 +626,97 @@ void locateError(const reflection::Schema& schema, RequestView request,
   }
 }
 
+namespace {
+// Run separate passes so structural errors and configured limits still
+// precede schema validation. Only application checks created table depth.
+struct OperationValidator {
+  const reflection::Schema& schema;
+  ValidationPhase phase;
+  const Limits* limits = nullptr;
+  size_t remaining = 0;
+
+  std::expected<void, Error> visit(const reflection::Object* scope,
+                                   Operation type, const void* operation,
+                                   size_t pathLeft = 0, size_t depth = 0,
+                                   size_t tableDepth = 1) {
+    const auto malformed = [] {
+      return std::unexpected(Error{ErrorCode::InvalidRequest,
+                                   "missing or invalid operation data"});
+    };
+    const auto exceeded = [] {
+      return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                   "request exceeds operation or path limits"});
+    };
+    if (!operation) return malformed();
+    if (limits) {
+      if (!remaining) return exceeded();
+      --remaining;
+    }
+    const auto node = decodeOperation(type, operation);
+    if (!node.offsets || node.missingPayload) return malformed();
+    const auto path = operationPath(node.offsets);
+    if (limits) {
+      if (path.size() > pathLeft) return exceeded();
+      pathLeft -= path.size();
+    } else {
+      auto target = validatePath(&schema, scope, type, path, &tableDepth);
+      if (!target) return std::unexpected(std::move(target.error()));
+      scope = *target;
+      if (phase == ValidationPhase::Application
+          && (type == Operation::Put || type == Operation::Insert)
+          && tableDepth > flatbuffers::Verifier::Options{}.max_depth)
+        return std::unexpected(
+            Error{ErrorCode::ResourceLimit,
+                  type == Operation::Insert
+                      ? "insert path exceeds verifier table depth"
+                      : "put path exceeds verifier table depth"});
+    }
+    if (!node.patch) return {};
+    const auto* types = node.patch->updates_type();
+    const auto* updates = node.patch->updates();
+    if (!types || !updates || types->size() != updates->size())
+      return malformed();
+    if (limits && depth >= limits->maxPatchDepth) return exceeded();
+    for (uoffset_t i = 0; i < updates->size(); ++i) {
+      auto child = visit(scope, types->Get(i), updates->Get(i), pathLeft,
+                         depth + 1, tableDepth);
+      if (!child) {
+        auto& indices = child.error().operations;
+        indices.insert(indices.begin(), i);
+        return child;
+      }
+    }
+    return {};
+  }
+};
+}  // namespace
+
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
-                std::optional<Error>* error, size_t tableDepth) {
-  const auto malformed = [&] {
-    if (error)
-      *error =
-          Error{ErrorCode::InvalidRequest, "missing or invalid operation data"};
-    return false;
-  };
-  if (!operation) return malformed();
-  const Vector<uint32_t>* offsets = nullptr;
-  switch (type) {
-    case Operation::Insert:
-    case Operation::Put: {
-      const auto write = wireWrite(type, operation);
-      if (!write.payload) return malformed();
-      offsets = write.offsets;
-      break;
-    }
-    case Operation::Delete:
-      offsets = static_cast<const Delete*>(operation)->offsets();
-      break;
-    case Operation::Patch:
-      offsets = static_cast<const Patch*>(operation)->offsets();
-      break;
-    default:
-      return malformed();
-  }
-  if (!offsets) return malformed();
-  const auto target = validatePath(schema, objectDef, type,
-                                   operationPath(offsets), &tableDepth);
-  if (!target) {
-    if (error) *error = target.error();
-    return false;
-  }
-  // Only a put creates the missing tables on its path. Checked edits must
-  // produce a buffer a subsequent edit can verify with the same defaults.
-  if (phase == ValidationPhase::Application
-      && (type == Operation::Put || type == Operation::Insert)
-      && tableDepth > flatbuffers::Verifier::Options{}.max_depth) {
-    if (error)
-      *error = Error{ErrorCode::ResourceLimit,
-                     type == Operation::Insert
-                         ? "insert path exceeds verifier table depth"
-                         : "put path exceeds verifier table depth"};
-    return false;
-  }
-  if (type != Operation::Patch) return true;
-  const auto* patch = static_cast<const Patch*>(operation);
-  const auto* types = patch->updates_type();
-  const auto* updates = patch->updates();
-  if (!types || !updates || types->size() != updates->size())
-    return malformed();
-  for (uoffset_t i = 0; i < updates->size(); ++i) {
-    if (!wellFormed(schema, *target, types->Get(i), updates->Get(i), phase,
-                    error, tableDepth)) {
-      if (error && *error)
-        (*error)->operations.insert((*error)->operations.begin(), i);
-      return false;
-    }
-  }
-  return true;
+                std::optional<Error>* error) {
+  auto result =
+      OperationValidator{*schema, phase}.visit(objectDef, type, operation);
+  if (!result && error) *error = std::move(result.error());
+  return result.has_value();
+}
+}  // namespace fbrequest::detail
+
+namespace fbrequest {
+std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
+                                              RequestView request,
+                                              const Limits& limits) {
+  if (request.bytes().size() > limits.maxRequestBytes)
+    return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                 "serialized request exceeds byte limit"});
+  detail::OperationValidator validator{schema,
+                                       detail::ValidationPhase::Construction,
+                                       &limits, limits.maxOperations};
+  auto check =
+      validator.visit(schema.root_table(), request.operation(),
+                      request.serialized().operation(), limits.maxPathDepth);
+  if (!check) detail::locateError(schema, request, check.error());
+  return check;
 }
 
-}  // namespace fbrequest::detail
+}  // namespace fbrequest

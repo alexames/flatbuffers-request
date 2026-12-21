@@ -1391,6 +1391,51 @@ TEST(PatchComposition, BuilderAppendRetainsChildVerifierDepthLimit) {
   EXPECT_EQ(rejected.error().operations, std::vector<size_t>{1});
 }
 
+TEST(PatchComposition, SharedValidationAgreesAcrossRequestSources) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { child:Root; xs:[int]; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{child:{xs:[1,2]}}"));
+  ByteBuffer source(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto parsed =
+      parse(schema,
+            "patch {patch child {insert xs[1] 3; put xs[0] 4; delete xs[2]}}");
+  PatchBuilder child(schema, "child");
+  child.insert("xs[1]", 3).put("xs[0]", 4).remove("xs[2]");
+  auto typed = PatchBuilder(schema).append(child).finish();
+  auto serialized = child.finish();
+  ASSERT_TRUE(parsed && typed && serialized);
+  auto appended = PatchBuilder(schema).append(serialized->view()).finish();
+  auto raw = RequestView::fromBytes(parsed->bytes());
+  auto bound = bindSchema(typed->view(), "v1");
+  ASSERT_TRUE(appended && raw && bound);
+  auto replay = readBound(*bound, "v1");
+  ASSERT_TRUE(replay);
+  auto expected = edit(schema, source, "put child.xs [4,3]");
+  ASSERT_TRUE(expected);
+  for (auto request :
+       {parsed->view(), typed->view(), appended->view(), *raw, *replay}) {
+    auto description = describe(schema, request);
+    ASSERT_TRUE(description);
+    EXPECT_EQ(edit(schema, source, description->format()).value(), *expected);
+    EXPECT_EQ(edit(schema, source, request).value(), *expected);
+    EditOptions options;
+    options.limits.maxOperations = 4;
+    flatbuffers::FlatBufferBuilder builder;
+    auto limited = editInto(builder, schema, source, request, options);
+    ASSERT_FALSE(limited);
+    EXPECT_EQ(limited.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(limited.error().operations, (std::vector<size_t>{0, 2}));
+    EXPECT_EQ(limited.error().path, "xs[2]");
+    EXPECT_EQ(builder.GetSize(), 0u);
+  }
+}
+
 TEST(PatchComposition, RejectsInvalidChildrenAndRetainsFirstFailure) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
