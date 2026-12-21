@@ -30,19 +30,14 @@ static std::vector<uint32_t> concatPath(std::span<const uint32_t> prefix,
 // `result` is meaningful only for Applied, and is left empty where no
 // operation built anything.
 //
-// Each put is classified against what `bytesHeld`, the bytes held beside the
-// list -- by the builder the result is folded into, and by the running table
-// of any patch the list is nested in -- and the running table the list has
-// built leave of `largestGrownVectorBytes` (see vectorGrowthBudget). So a
-// lone put in a patch grows a vector as far as it does alone, and the
-// vectors several puts grow are bounded together.
+// Charge the live patch intermediates to the cumulative growth guard.
+// The per-vector cap remains unchanged across siblings and nested patches.
 static ApplyOutcome applyOperationList(
     const reflection::Schema* schema, const Table* sourceTable,
     std::span<const uint32_t> prefix,
     const Vector<fbrequest::wire::Operation>* updateTypes,
     const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
-    uint64_t bytesHeld, uint64_t largestGrownVectorBytes,
-    flatbuffers::DetachedBuffer& result) {
+    GrowthBudget budget, flatbuffers::DetachedBuffer& result) {
   const auto* rootDef = schema->root_table();
 
   // An empty update list names no edit. It answers a standalone copy of the
@@ -74,7 +69,7 @@ static ApplyOutcome applyOperationList(
         const auto nestedOutcome = applyOperationList(
             schema, source, concatPath(prefix, subpatch->offsets()),
             subpatch->updates_type(), subpatch->updates(), useStringPooling,
-            bytesHeld + result.size(), largestGrownVectorBytes, nested);
+            budget.after(result.size()), nested);
         if (nestedOutcome == ApplyOutcome::Refused) {
           return ApplyOutcome::Refused;
         }
@@ -91,9 +86,8 @@ static ApplyOutcome applyOperationList(
         auto storage = std::vector<PayloadWord>{};
         const auto payload = alignPayload(operationPayload(put), storage);
         const auto path = concatPath(prefix, put->offsets());
-        const auto budget = vectorGrowthBudget(bytesHeld + result.size(),
-                                               largestGrownVectorBytes);
-        if (classifyPut(schema, rootDef, source, payload, path, budget)
+        if (classifyPut(schema, rootDef, source, payload, path,
+                        budget.after(result.size()))
             != ApplyOutcome::Applied) {
           return ApplyOutcome::Refused;
         }
@@ -134,7 +128,8 @@ static ApplyOutcome applyOperationList(
 // nullopt leaves ordered, nested or overlapping edits to the general path.
 static std::optional<fbrequest::ApplyResult> batchScalars(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* source, const Patch* patch, bool pooling, uint64_t budget) {
+    const Table* source, const Patch* patch, bool pooling,
+    GrowthBudget budget) {
   const auto count = patch->updates()->size();
   if (patch->offsets()->size() != 0 || count < 2 || count > 32)
     return std::nullopt;
@@ -189,7 +184,7 @@ fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
                                          const Table* sourceTable,
                                          const Patch* patch,
                                          bool useStringPooling,
-                                         uint64_t largestGrownVectorBytes) {
+                                         GrowthBudget budget) {
   const auto* rootDef = schema->root_table();
   const auto* updates = patch->updates();
   if (updates->size() == 0) {
@@ -201,16 +196,14 @@ fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
             ApplyOutcome::Applied};
   }
 
-  if (auto batch = batchScalars(
-          fbb, schema, sourceTable, patch, useStringPooling,
-          vectorGrowthBudget(fbb.GetSize(), largestGrownVectorBytes)))
+  if (auto batch = batchScalars(fbb, schema, sourceTable, patch,
+                                useStringPooling, budget))
     return *batch;
   auto result = flatbuffers::DetachedBuffer{};
   const auto outcome = applyOperationList(
       schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
-      patch->updates_type(), updates, useStringPooling, fbb.GetSize(),
-      largestGrownVectorBytes, result);
+      patch->updates_type(), updates, useStringPooling, budget, result);
   if (outcome != ApplyOutcome::Applied) {
     return {0, outcome};
   }

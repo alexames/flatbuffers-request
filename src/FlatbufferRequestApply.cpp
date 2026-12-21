@@ -26,7 +26,7 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling, uint64_t largestGrownVectorBytes,
-    std::optional<Error>* error) {
+    std::optional<Error>* error, const VectorLimit* limit) {
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
@@ -38,8 +38,11 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
   // Past the real bound a grown vector could overrun what a flatbuffer holds.
   largestGrownVectorBytes =
       std::min(largestGrownVectorBytes, kLargestGrownVectorBytes);
-  const auto budget =
-      vectorGrowthBudget(fbb.GetSize(), largestGrownVectorBytes);
+  const auto budget = GrowthBudget{
+      largestGrownVectorBytes,
+      limit
+          ? *limit
+          : VectorLimit{}}.after(fbb.GetSize());
   switch (request->operation_type()) {
     case Operation::Put: {
       const auto* put = request->operation_as_Put();
@@ -58,7 +61,7 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     case Operation::Patch:
       return applyRequestPatch(fbb, schema, sourceTable,
                                request->operation_as_Patch(), useStringPooling,
-                               largestGrownVectorBytes);
+                               budget);
     case Operation::Delete: {
       const auto path =
           operationPath(request->operation_as_Delete()->offsets());

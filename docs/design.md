@@ -260,10 +260,30 @@ refused: the rebuilds of a vector read and write their elements through
 Limits caps input text and wire bytes independently. The operation count
 includes patch containers. Depth counts enclosing patch containers and
 the full offset path counts indices and member tags as well as fields.
-The checked edit API caps grown vectors before allocation using the smaller
-of the vector and output budgets. A vector-growth refusal uses Refused.
-The final output byte check runs after finishing. It limits accepted results,
-not total heap use or scratch memory. Text parsing caps nesting at 60.
+Text parsing caps nesting at 60.
+
+Each checked put limits each new, replaced or grown vector separately to
+the smaller of `maxVectorBytes` and `maxOutputBytes`. Count the resulting
+element storage, including padding elements, without the length prefix.
+Scalars and structs count at their wire stride. References count at the
+offset width. Nested vectors in supplied tables each get their own check.
+Existing vectors copied unchanged, shortened by deletion or edited without
+growth do not consume this allowance. A violation returns `ResourceLimit`
+before rebuilding that put. Parsing and payload storage can allocate earlier.
+
+The sum of new vector element bytes across the request also cannot
+exceed `maxOutputBytes`. Extending a vector charges only the added
+elements. Replacing a vector or supplying it in a table charges all its
+elements. This is a conservative allocation guard, so later deletes
+and replacements do not refund earlier allocations. A patch stops before
+building the operation that would exceed the limit.
+
+Separately, the internal cumulative growth guard reserves at most half of
+FlatBuffers' addressable space for the builder, live patch intermediates and
+estimated vector growth along the path. This conservative guard includes
+padding costs and whole-vector string or table payloads. It can return
+`Refused`. Neither public byte limit is a total heap or scratch cap.
+The final output byte check runs after finishing.
 
 ## Layout
 

@@ -57,11 +57,38 @@ inline bool vectorCanGrowTo(reflection::BaseType elementType, uint64_t index,
   return grownVectorBytes(elementType, index) <= budget;
 }
 
-// The bytes a put may grow vectors to in a builder already holding
-// `bytesBuilt`, of at most `largestGrownVectorBytes` in all.
-inline uint64_t vectorGrowthBudget(uint64_t bytesBuilt,
-                                   uint64_t largestGrownVectorBytes) {
-  return (bytesBuilt < largestGrownVectorBytes)
-             ? largestGrownVectorBytes - bytesBuilt
-             : 0;
-}
+// All nested and sibling puts in one checked edit share this counter.
+struct VectorUsage {
+  uint64_t remaining;
+  bool exceeded = false;
+};
+
+struct VectorLimit {
+  uint64_t bytes = FLATBUFFERS_MAX_BUFFER_SIZE;
+  VectorUsage* usage = nullptr;
+
+  // Cap the resulting vector, but only charge newly added elements to the
+  // aggregate limit when extending an existing vector. A replacement
+  // supplies all of its elements anew. Divide before multiplying.
+  bool charge(uint64_t count, uint64_t stride, uint64_t previous = 0) const {
+    if (!usage || count <= previous) return true;
+    const auto added = count - previous;
+    if (stride > bytes / count || stride > usage->remaining / added) {
+      usage->exceeded = true;
+      return false;
+    }
+    usage->remaining -= added * stride;
+    return true;
+  }
+};
+
+// Only the internal cumulative guard accounts for padding, sibling
+// allocations and intermediate patch buffers.
+struct GrowthBudget {
+  uint64_t remaining;
+  VectorLimit perVector;
+
+  GrowthBudget after(uint64_t used) const {
+    return {used < remaining ? remaining - used : 0, perVector};
+  }
+};

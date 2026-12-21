@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <span>
 
+#include "ElementIndex.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/reflection.h"
 
@@ -77,14 +78,15 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
 // bytes than a root offset, and for FLATBUFFERS_MAX_BUFFER_SIZE or more.
 bool verifyTableStructure(const reflection::Schema* schema,
                           const reflection::Object* objectDef,
-                          std::span<const uint8_t> bytes);
+                          std::span<const uint8_t> bytes,
+                          VectorLimit limit = {});
 
 // Whether `bytes` is a flatbuffer whose root is a table of `objectDef` that a
 // copy reads as it was written: it verifies, each field read as its type
 // declares it (see verifyTableStructure), and it copies faithfully.
 bool verifyTableBuffer(const reflection::Schema* schema,
                        const reflection::Object* objectDef,
-                       std::span<const uint8_t> bytes);
+                       std::span<const uint8_t> bytes, VectorLimit limit);
 
 // Copies `table`, a table of `objectDef`, and everything it holds into `fbb`.
 //

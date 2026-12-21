@@ -160,6 +160,91 @@ TEST(EditLimits, EnforcesTextReplayAndOutputBudgets) {
   options.limits.maxRequestBytes = 1;
   EXPECT_FALSE(fbrequest::parse(schema, "put x 1", options.limits));
 }
+TEST(EditLimits, CapsIndividualVectorsAcrossPatchesAndTablePayloads) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Item { nums:[int]; }
+    table Root { x:int; v:[int]; items:[Item]; item:Item; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto check = [&](std::string_view text, uint64_t bytes) {
+    SCOPED_TRACE(text);
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    EditOptions options;
+    options.limits.maxVectorBytes = bytes;
+    auto direct = edit(schema, input, text, options);
+    ASSERT_TRUE(direct);
+    options.limits.maxOutputBytes = direct->size();
+    auto replay = edit(schema, input, request->view(), options);
+    ASSERT_TRUE(replay);
+    EXPECT_EQ(*direct, *replay);
+    options.limits.maxVectorBytes = bytes - 1;
+    flatbuffers::FlatBufferBuilder scratch;
+    auto refused = editInto(scratch, schema, input, request->view(), options);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(scratch.GetSize(), 0U);
+    EXPECT_FALSE(edit(schema, input, text, options));
+  };
+  for (auto text :
+       {"put v[1] 7", "put v [1,2]", "patch {put x 1;put v[1] 7}",
+        "patch {put v[1] 7;put x 1}", "patch {put x 1; patch {put v [1,2]}}",
+        "patch {put v [1,2]; put items[1].nums [3,4]}", "put items [{},{}]"})
+    check(text, 8);
+  for (auto text :
+       {"put items[0].nums [1,2,3,4,5,6]", "put items[0] {nums:[1,2,3,4,5,6]}",
+        "put item {nums:[1,2,3,4,5,6]}", "put items [{nums:[1,2,3,4,5,6]}]",
+        "patch {put x 1;patch items[0] {put nums [1,2,3,4,5,6]}}"})
+    check(text, 24);
+
+  auto existing = edit(schema, input, "put v [1,2]");
+  ASSERT_TRUE(existing);
+  EditOptions zero;
+  zero.limits.maxVectorBytes = 0;
+  EXPECT_TRUE(edit(schema, *existing, "put v[1] 7", zero));
+  EXPECT_TRUE(edit(schema, *existing, "put v []", zero));
+  EXPECT_FALSE(edit(schema, *existing, "put v[2] 7", zero));
+}
+
+TEST(EditLimits, StopsAggregateVectorGrowthBeforeFinishingThePatch) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Item { nums:[int]; } table Root { items:[Item]; } "
+                   "root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  EditOptions options;
+  options.limits.maxOutputBytes = 4096;
+  for (auto text :
+       {"patch {put items[0].nums[599] 1; patch items[1] {put nums[599] 1}}",
+        "patch {put items[0].nums[599] 1; put items[1].nums[599] 1}"}) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    flatbuffers::FlatBufferBuilder scratch;
+    auto result = editInto(scratch, schema, input, request->view(), options);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(scratch.GetSize(), 0U);
+  }
+  // Growing the same vector twice charges the first 400 elements only once.
+  EXPECT_TRUE(edit(schema, input,
+                   "patch {put items[0].nums[399] 1; put items[0].nums[799] 2}",
+                   options));
+}
+
 TEST(CheckedEdit, EditsFinishedBuffersAndReusesScratchStorage) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
