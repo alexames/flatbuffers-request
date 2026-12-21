@@ -1,6 +1,7 @@
 #include "fbrequest/Builder.hpp"
 
 #include <algorithm>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -34,15 +35,18 @@ struct detail::ValueEncoder {
 namespace {
 using Update = fbrequest::wire::OperationUnion;
 std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
-                                        size_t skip = 0) {
+                                        std::span<const uint32_t> prefix = {}) {
   const auto& schema = path.schema();
-  if (skip >= path.offsets().size())
-    return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
+  if (prefix.size() >= path.offsets().size()
+      || !std::equal(prefix.begin(), prefix.end(), path.offsets().begin()))
+    return std::unexpected(
+        Error{ErrorCode::InvalidPath,
+              "edit must target a descendant of the patch scope"});
   const auto target = detail::validatePath(
       &schema, schema.root_table(), value ? Operation::Put : Operation::Delete,
       path.offsets());
   if (!target) return std::unexpected(target.error());
-  const auto offsets = path.offsets().subspan(skip);
+  const auto offsets = path.offsets().subspan(prefix.size());
   Update update;
   if (value) {
     fbrequest::wire::PutT p;
@@ -62,11 +66,11 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
 }
 std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
                                         std::string_view name,
-                                        const Value* value, size_t skip = 0) {
+                                        const Value* value) {
   auto path = resolvePath(schema, name);
   if (!path)
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
-  return makeUpdate(*path, value, skip);
+  return makeUpdate(*path, value);
 }
 std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
                                             Operation type,
@@ -148,9 +152,25 @@ PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value) {
   auto full = scope_;
   if (!full.empty()) full += '.';
   full.append(path);
-  auto op = makeUpdate(*schema_, full, value, prefix_.size());
+  auto resolved = resolvePath(*schema_, full);
+  if (!resolved) {
+    Error error{ErrorCode::InvalidPath, "invalid edit path"};
+    error.path = path;
+    return fail(std::move(error));
+  }
+  return add(*resolved, value, path);
+}
+PatchBuilder& PatchBuilder::add(const Path& path, const Value* value,
+                                std::string_view spelling) {
+  if (error_) return *this;
+  if (&path.schema() != schema_) {
+    Error error{ErrorCode::SchemaMismatch, "path belongs to another schema"};
+    error.path = spelling;
+    return fail(std::move(error));
+  }
+  auto op = makeUpdate(path, value, prefix_);
   if (!op) {
-    op.error().path = path;
+    op.error().path = spelling;
     return fail(std::move(op.error()));
   }
   updates_.push_back(std::move(*op));
@@ -161,6 +181,12 @@ PatchBuilder& PatchBuilder::put(std::string_view path, const Value& value) {
 }
 PatchBuilder& PatchBuilder::remove(std::string_view path) {
   return add(path, nullptr);
+}
+PatchBuilder& PatchBuilder::put(const Path& path, const Value& value) {
+  return add(path, &value, path.text());
+}
+PatchBuilder& PatchBuilder::remove(const Path& path) {
+  return add(path, nullptr, path.text());
 }
 PatchBuilder& PatchBuilder::fail(Error error) {
   error.operations.insert(error.operations.begin(), updates_.size());
