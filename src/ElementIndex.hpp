@@ -61,6 +61,15 @@ inline bool vectorCanGrowTo(reflection::BaseType elementType, uint64_t index,
 struct VectorUsage {
   uint64_t remaining;
   bool exceeded = false;
+
+  bool consume(uint64_t count, uint64_t stride) {
+    if (count && stride > remaining / count) {
+      exceeded = true;
+      return false;
+    }
+    remaining -= count * stride;
+    return true;
+  }
 };
 
 struct VectorLimit {
@@ -70,20 +79,21 @@ struct VectorLimit {
   // Cap the resulting vector, but only charge newly added elements to the
   // aggregate limit when extending an existing vector. A replacement
   // supplies all of its elements anew. Divide before multiplying.
-  bool charge(uint64_t count, uint64_t stride, uint64_t previous = 0) const {
+  bool charge(uint64_t count, uint64_t stride, uint64_t previous = 0,
+              uint64_t paddingExtra = 0) const {
     if (!usage || count <= previous) return true;
     const auto added = count - previous;
-    if (stride > bytes / count || stride > usage->remaining / added) {
+    if (stride > bytes / count) {
       usage->exceeded = true;
       return false;
     }
-    usage->remaining -= added * stride;
-    return true;
+    // Only skipped indices need padding. The last element is supplied.
+    return usage->consume(added, stride)
+           && usage->consume(added - 1, paddingExtra);
   }
 };
 
-// Only the internal cumulative guard accounts for padding, sibling
-// allocations and intermediate patch buffers.
+// The internal growth guard also accounts for intermediate patch buffers.
 struct GrowthBudget {
   uint64_t remaining;
   VectorLimit perVector;

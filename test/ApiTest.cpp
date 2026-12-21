@@ -216,9 +216,9 @@ TEST(EditLimits, CapsIndividualVectorsAcrossPatchesAndTablePayloads) {
 
 TEST(EditLimits, StopsAggregateVectorGrowthBeforeFinishingThePatch) {
   flatbuffers::Parser parser;
-  ASSERT_TRUE(
-      parser.Parse("table Item { nums:[int]; } table Root { items:[Item]; } "
-                   "root_type Root;"));
+  ASSERT_TRUE(parser.Parse(
+      "table Item { nums:[int]; } table Root { items:[Item]; names:[string]; } "
+      "root_type Root;"));
   ASSERT_TRUE(parser.Parse("{}"));
   ByteBuffer input(
       parser.builder_.GetBufferPointer(),
@@ -231,6 +231,18 @@ TEST(EditLimits, StopsAggregateVectorGrowthBeforeFinishingThePatch) {
   for (auto text :
        {"patch {put items[0].nums[599] 1; patch items[1] {put nums[599] 1}}",
         "patch {put items[0].nums[599] 1; put items[1].nums[599] 1}"}) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    flatbuffers::FlatBufferBuilder scratch;
+    auto result = editInto(scratch, schema, input, request->view(), options);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(scratch.GetSize(), 0U);
+  }
+  // Offsets alone would fit. Refuse before creating the padding targets.
+  options.limits.maxOutputBytes = 4000;
+  for (auto text : {R"(put names[999] "x")", "put items[999] {}"}) {
+    SCOPED_TRACE(text);
     auto request = parse(schema, text);
     ASSERT_TRUE(request);
     flatbuffers::FlatBufferBuilder scratch;
