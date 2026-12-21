@@ -1,6 +1,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -77,11 +79,39 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
                                 int32_t enumIndex, uint32_t member,
                                 const void* value);
 
+// Sparse paths use original element indices. Each shift is expressed in
+// the indices visible immediately before that operation.
+struct IndexChanges {
+  struct Shift {
+    uint32_t index;
+    bool inserted;
+  };
+  std::vector<Shift> shifts;
+  std::map<uint32_t, IndexChanges> children;
+
+  const IndexChanges* child(uint32_t key) const {
+    auto it = children.find(key);
+    return it == children.end() ? nullptr : &it->second;
+  }
+  std::optional<uint32_t> original(uint32_t index) const {
+    for (auto it = shifts.rbegin(); it != shifts.rend(); ++it) {
+      if (index < it->index) continue;
+      if (!it->inserted)
+        ++index;
+      else if (index == it->index)
+        return std::nullopt;
+      else
+        --index;
+    }
+    return index;
+  }
+};
+
 // Checked edits also track verifier complexity and key ordering during
 // the final structural walk. Input and payload verification omit this.
 struct OutputChecks {
   const flatbuffers::Table* source;
-  bool singleDelete;
+  const IndexChanges* changes;
   flatbuffers::uoffset_t depth = 0;
   flatbuffers::uoffset_t tables = 0;
   bool unordered = false;

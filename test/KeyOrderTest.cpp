@@ -173,9 +173,78 @@ TEST_F(KeyOrderTest, RemovingElementsPreservesLegacyOrdering) {
   auto shifted = edit(*schema_, source, "delete object_vector[0]");
   ASSERT_TRUE(shifted);
   EXPECT_TRUE(edit(*schema_, source, "patch {delete object_vector[0]}"));
+  for (auto text :
+       {"patch {delete object_vector[0]; put i32 4}",
+        "insert object_vector[0] {}", "insert object_vector[1] {}",
+        "insert object_vector[2] {}",
+        "patch {insert object_vector[0] {}; delete object_vector[1]; patch "
+        "object_vector[1] {put by_id[1].value 8}}",
+        "patch {delete object_vector[0]; patch object_vector[0] {put "
+        "by_id[0].id 5; put by_id[1].id 6}}"}) {
+    SCOPED_TRACE(text);
+    auto edited = edit(*schema_, source, text);
+    ASSERT_TRUE(edited) << toString(edited.error());
+    EXPECT_TRUE(verifyBuffer(*schema_, *edited));
+  }
+  for (auto text :
+       {"insert object_vector[1] {by_id:[{id:4},{id:3}]}",
+        "patch {delete object_vector[0]; put object_vector[0].by_id[0].id 9}",
+        "patch {insert object_vector[1] {}; put object_vector[1].by_id "
+        "[{id:4},{id:3}]}"}) {
+    SCOPED_TRACE(text);
+    auto refused = edit(*schema_, source, text);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, ErrorCode::Refused);
+  }
   const auto* kept =
       GetTestSchema(shifted->data())->object_vector()->Get(0)->by_id();
   EXPECT_EQ(kept->Get(0)->id(), 4);
   EXPECT_EQ(kept->Get(1)->id(), 3);
+}
+
+TEST(KeyOrderUnion, FollowsShiftsAtMultipleLevelsAndComparesOriginalTags) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Entry { id:int (key); }
+    table Row { keys:[Entry]; }
+    table Group { rows:[Row]; }
+    table Other { x:int; }
+    union Choice { Group, Other }
+    table Root { groups:[Choice]; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto seed =
+      parse(schema, "put groups[0].Group {rows:[{},{keys:[{id:4},{id:3}]}]}");
+  ASSERT_TRUE(seed);
+  flatbuffers::FlatBufferBuilder raw;
+  auto result = tryApplyRequest(
+      raw, schema, *flatbuffers::GetAnyRoot(input.data()), seed->view());
+  ASSERT_EQ(result.outcome, ApplyOutcome::Applied);
+  finishBuffer(raw, schema, result.root);
+  const std::span<const uint8_t> source(raw.GetBufferPointer(), raw.GetSize());
+  const std::string prefix =
+      "patch {patch groups[0].Group {delete rows[0]}; insert groups[0].Other "
+      "{x:2}; ";
+  auto shifted = edit(
+      schema, source,
+      prefix + "patch groups[1].Group {insert rows[0] {}; insert rows[0] {}}}");
+  ASSERT_TRUE(shifted) << toString(shifted.error());
+  EXPECT_TRUE(verifyBuffer(schema, *shifted));
+  EXPECT_EQ(
+      std::get<int64_t>(
+          get(schema, *shifted, "groups[1].Group.rows[2].keys[1].id")->value),
+      3);
+  EXPECT_TRUE(edit(schema, source, prefix + "delete groups[0]}"));
+  auto refused = edit(schema, source,
+                      prefix + "put groups[1].Group.rows[0].keys[1].id 1}");
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, ErrorCode::Refused);
 }
 }  // namespace

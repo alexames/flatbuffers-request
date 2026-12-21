@@ -40,9 +40,12 @@ indices left by earlier operations, including shifts after deletion. A patch
 can temporarily break ordering if it restores it before completion. An
 existing unsorted sequence can be repaired, left unchanged or shortened
 by keeping a subsequence in its original order. Comparisons use the same
-field path, vector indices and union members. For a single element
-deletion, nested vectors that shift with their parent are also preserved.
-This permits unrelated edits and changes to non-key data. Structural verification, copying and low-level
+field path and union members. When inserts or deletes shift a surviving
+element, its descendants are compared with that element's original
+position, even across nested patches. Inserted elements have no original
+position and must satisfy ordering throughout their new subtrees.
+This permits unrelated edits and changes to non-key data.
+Structural verification, copying and low-level
 builder APIs leave ordering to the caller.
 
 ## Syntax

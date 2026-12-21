@@ -17,16 +17,21 @@ struct Verification {
   const reflection::Schema* schema;
   VectorLimit limit;
   OutputChecks& output;
-  // The table at the same field/index/union member in the verified input.
+  // The table at the corresponding original field/index/union member in the
+  // verified input.
   const Table* source = nullptr;
 
   bool unchanged = false;
   // Outer fields can be read directly by the editor. Embedded fields are
   // verified relative to their own root and copied as opaque bytes.
   uintptr_t origin = 0;
-  Verification withSource(const Table* table, bool preserved = false) const {
-    return {verifier, schema, limit, output, table, unchanged || preserved,
-            origin};
+  const IndexChanges* changes = nullptr;
+  const IndexChanges* child(uint32_t field) const {
+    return changes ? changes->child(field) : nullptr;
+  }
+  Verification withSource(const Table* table,
+                          const IndexChanges* nested) const {
+    return {verifier, schema, limit, output, table, unchanged, origin, nested};
   }
 };
 
@@ -49,8 +54,8 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 // offset, is the member `member` declares.
 bool verifyUnionValue(const Verification& check, int32_t enumIndex,
                       uint32_t member, const uint8_t* value) {
-  const auto& [verifier, schema, limit, output, source, unchanged, origin] =
-      check;
+  const auto& [verifier, schema, limit, output, source, unchanged, origin,
+               changes] = check;
   if (member == 0) {
     // As FlatBuffers' own verifier, which reads nothing stored under NONE.
     // copiesFaithfully refuses to copy one.
@@ -182,8 +187,8 @@ const reflection::Object* nestedRoot(const reflection::Schema& schema,
 bool verifyVector(const Verification& check,
                   const reflection::Object* objectDef, const Table* table,
                   const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit, output, source, unchanged, origin] =
-      check;
+  const auto& [verifier, schema, limit, output, source, unchanged, origin,
+               changes] = check;
   const auto* type = fieldDef->type();
   const auto* vector = storedVector(table, fieldDef);
   const auto wideLength = hasWideLength(fieldDef);
@@ -244,13 +249,18 @@ bool verifyVector(const Verification& check,
   const auto* offsets = reinterpret_cast<const Vector<Offset<Table>>*>(vector);
   const auto* oldOffsets =
       reinterpret_cast<const Vector<Offset<Table>>*>(original);
-  // If a lone deletion shortened this vector, every surviving child is
-  // copied unchanged, including descendants shifted to a different index.
-  // Continue structural and complexity checks for the entire subtree.
-  const bool shortened =
-      output.singleDelete && oldOffsets && count < oldOffsets->size();
-  const auto oldElement = [&](uoffset_t i) {
-    return oldOffsets && i < oldOffsets->size() ? oldOffsets->Get(i) : nullptr;
+  const auto* edits = check.child(fieldDef->offset());
+  const auto oldElement = [&](uoffset_t i,
+                              const Vector<uint8_t>* tags = nullptr,
+                              uint8_t tag = 0) {
+    const auto index = edits ? edits->original(i) : std::optional<uint32_t>{i};
+    if (!oldOffsets || !index || *index >= oldOffsets->size()
+        || (type->element() == reflection::Union
+            && (!tags || *index >= tags->size() || tags->Get(*index) != tag)))
+      return check.withSource(nullptr, nullptr);
+    const auto* child = edits ? edits->child(*index) : nullptr;
+    if (child && tags) child = child->child(tag);
+    return check.withSource(oldOffsets->Get(*index), child);
   };
   switch (type->element()) {
     case reflection::String:
@@ -263,8 +273,8 @@ bool verifyVector(const Verification& check,
       return true;
     case reflection::Obj:
       for (uoffset_t i = 0; i < offsets->size(); i++) {
-        if (not verifyObject(check.withSource(oldElement(i), shortened),
-                             objectOf(schema, type), offsets->Get(i))) {
+        if (not verifyObject(oldElement(i), objectOf(schema, type),
+                             offsets->Get(i))) {
           return false;
         }
       }
@@ -301,11 +311,9 @@ bool verifyVector(const Verification& check,
                                        typeFieldDef->offset())
                                  : nullptr;
       for (uoffset_t i = 0; i < offsets->size(); i++) {
-        const bool same = oldTypes && i < oldTypes->size()
-                          && oldTypes->Get(i) == types->Get(i);
         if (not verifyUnionValue(
-                check.withSource(same ? oldElement(i) : nullptr, shortened),
-                type->index(), types->Get(i),
+                oldElement(i, oldTypes, types->Get(i)), type->index(),
+                types->Get(i),
                 reinterpret_cast<const uint8_t*>(offsets->Get(i)))) {
           return false;
         }
@@ -319,8 +327,8 @@ bool verifyVector(const Verification& check,
 
 bool verifyField(const Verification& check, const reflection::Object* objectDef,
                  const Table* table, const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit, output, source, unchanged, origin] =
-      check;
+  const auto& [verifier, schema, limit, output, source, unchanged, origin,
+               changes] = check;
   const auto* type = fieldDef->type();
   const auto baseType = type->base_type();
   const auto field = fieldDef->offset();
@@ -354,8 +362,9 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
       return verifier.VerifyString(storedString(table, fieldDef));
     case reflection::Obj:
       return verifyObject(
-          check.withSource(source ? source->GetPointer<const Table*>(field)
-                                  : nullptr),
+          check.withSource(
+              source ? source->GetPointer<const Table*>(field) : nullptr,
+              check.child(field)),
           objectOf(schema, type), table->GetPointer<const Table*>(field));
     case reflection::Union: {
       const auto* typeFieldDef = discriminantField(objectDef, fieldDef);
@@ -368,8 +377,9 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
       const bool same =
           source && source->GetField<uint8_t>(typeFieldDef->offset(), 0) == tag;
       return verifyUnionValue(
-          check.withSource(same ? source->GetPointer<const Table*>(field)
-                                : nullptr),
+          check.withSource(
+              same ? source->GetPointer<const Table*>(field) : nullptr,
+              check.child(field) ? check.child(field)->child(tag) : nullptr),
           type->index(), tag, table->GetPointer<const uint8_t*>(field));
     }
     case reflection::Vector:
@@ -382,8 +392,8 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 
 bool verifyObject(const Verification& check,
                   const reflection::Object* objectDef, const Table* table) {
-  const auto& [verifier, schema, limit, output, source, unchanged, origin] =
-      check;
+  const auto& [verifier, schema, limit, output, source, unchanged, origin,
+               changes] = check;
   ++output.depth;
   ++output.tables;
   if (output.exceeded()) return false;
@@ -417,7 +427,8 @@ bool verifyRoot(const reflection::Schema* schema,
        kind == RootKind::Output ? checks.source : nullptr,
        kind != RootKind::Output,
        kind == RootKind::Embedded ? reinterpret_cast<uintptr_t>(bytes.data())
-                                  : 0},
+                                  : 0,
+       kind == RootKind::Output ? checks.changes : nullptr},
       objectDef, flatbuffers::GetAnyRoot(bytes.data()));
 }
 
@@ -436,7 +447,7 @@ bool verifyTableStructure(const reflection::Schema* schema,
 #ifdef FBREQUEST_MEASURE_VERIFICATION
   ++fbrequest::detail::verificationPasses;
 #endif
-  OutputChecks local{nullptr, false};
+  OutputChecks local{nullptr, nullptr};
   return verifyRoot(schema, objectDef, bytes, limit, output ? *output : local,
                     output ? RootKind::Output : RootKind::Input);
 }
