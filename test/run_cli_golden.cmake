@@ -257,6 +257,38 @@ if(MODE STREQUAL "file")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 --request-file "${request_file}"
                   -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
   expect_file_failure(1 --describe other "${bound}")
+  file(SIZE "${document}" input_bytes)
+  file(SIZE "${GOLDEN}" output_bytes)
+  math(EXPR short_input "${input_bytes}-1")
+  math(EXPR short_output "${output_bytes}-1")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --external-limits
+                  --max-document-bytes "${input_bytes}" --max-output-bytes "${output_bytes}"
+                  "${REQUEST}" INPUT_FILE "${document}" OUTPUT_FILE "${output}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${GOLDEN}" "${output}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --max-document-bytes "${short_input}"
+                  "${REQUEST}" INPUT_FILE "${document}" RESULT_VARIABLE rc
+                  ERROR_VARIABLE message OUTPUT_VARIABLE result)
+  if(NOT rc EQUAL 1 OR NOT message MATCHES "ResourceLimit" OR NOT result STREQUAL "")
+    message(FATAL_ERROR "Expected stdin limit refusal: ${message}")
+  endif()
+  expect_file_failure(1 --max-document-bytes "${short_input}" "${REQUEST}" "${document}" -i)
+  expect_file_failure(1 --max-output-bytes "${short_output}" "${REQUEST}" "${document}" -o "${output}")
+  expect_file_failure(1 --max-file-bytes 1 "${REQUEST}" "${document}" -i)
+  expect_file_failure(1 --max-request-bytes 1 --request-file "${request_file}" "${document}" -i)
+  expect_file_failure(1 --max-request-bytes 1 --replay matcher/1 "${bound}" "${document}" -i)
+  expect_file_failure(1 --max-output-bytes 1 --bind a "${REQUEST}" -o "${output}")
+  expect_file_failure(1 --max-output-bytes "${short_input}" --ignore-missing "delete i8" "${document}" -i)
+  foreach(value IN ITEMS 12x -1 2147483648 18446744073709551616)
+    expect_file_failure(2 "--max-file-bytes=${value}" "${REQUEST}" "${document}" -i)
+  endforeach()
+  expect_file_failure(2 --max-document-bytes 4 --max-document-bytes 5 "${REQUEST}" "${document}")
+  string(REPEAT "put i8 1; " 64 many)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 "patch {${many}put i8 2}"
+                  -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
+  expect_file_failure(1 --external-limits --replay matcher/1 "${bound}" "${document}" -i)
+  expect_file_failure(1 --external-limits --describe matcher/1 "${bound}")
   expect_file_failure(1 --describe matcher/1 "${request_file}")
   expect_file_failure(2 --bind= "put i8 1")
   expect_file_failure(2 --describe= "${bound}")

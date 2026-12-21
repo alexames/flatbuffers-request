@@ -248,7 +248,10 @@ Tables use compact FlatBuffers JSON. The formatter reparses the JSON and
 compares normalized tables, including field presence. A lossy conversion
 or invalid payload returns `InvalidValue`.
 A wire put with no path has no text spelling and returns `InvalidPath`.
-Inspection uses the default request limits. It cannot predict whether an
+Inspection uses the default request limits. Pass a third `Limits`
+argument to `describe` to constrain request bytes, operation count,
+path depth and patch nesting. Output and vector budgets apply to edits.
+Inspection cannot predict whether an
 operation will succeed on a particular document. Keep the original request
 bytes for exact replay.
 

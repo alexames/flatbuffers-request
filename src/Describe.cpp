@@ -329,9 +329,15 @@ std::string RequestDescription::format() const {
 
 std::expected<RequestDescription, Error> describe(
     const reflection::Schema& schema, RequestView request) {
+  return describe(schema, request, {});
+}
+
+std::expected<RequestDescription, Error> describe(
+    const reflection::Schema& schema, RequestView request,
+    const Limits& limits) {
   if (auto error = detail::rootError(schema))
     return std::unexpected(std::move(*error));
-  if (auto check = checkRequestLimits(schema, request, {}); !check)
+  if (auto check = checkRequestLimits(schema, request, limits); !check)
     return std::unexpected(check.error());
   std::optional<Error> error;
   if (!detail::wellFormed(&schema, schema.root_table(), request.operation(),

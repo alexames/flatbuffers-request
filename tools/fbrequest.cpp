@@ -6,6 +6,8 @@
 // against the given schema, and writes the result to stdout, a file, or back
 // to the input file in place.
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -14,7 +16,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,29 +42,71 @@ using Bytes = std::vector<uint8_t>;
 constexpr int kUsageError = 2;
 constexpr int kRuntimeError = 1;
 
-std::optional<Bytes> readStream(std::istream& in) {
-  Bytes buf((std::istreambuf_iterator<char>(in)),
-            std::istreambuf_iterator<char>());
-  if (in.bad()) {
-    return std::nullopt;
+struct Budgets {
+  fbrequest::Limits limits{};
+  size_t file = FLATBUFFERS_MAX_BUFFER_SIZE - 1;
+  size_t document = FLATBUFFERS_MAX_BUFFER_SIZE - 1;
+};
+
+std::optional<Budgets> budgets(const cxxopts::ParseResult& args) {
+  Budgets result;
+  if (args.count("external-limits") > 1) return {};
+  if (args.count("external-limits")) {
+    result.limits = fbrequest::Limits::external();
+    result.file = result.document = result.limits.maxOutputBytes;
   }
-  return buf;
+  auto set = [&](const char* option, size_t& value) {
+    if (!args.count(option)) return true;
+    const auto text = args[option].as<std::string>();
+    const auto* end = text.data() + text.size();
+    auto parsed = std::from_chars(text.data(), end, value);
+    return args.count(option) == 1 && parsed.ec == std::errc{}
+           && parsed.ptr == end && value < FLATBUFFERS_MAX_BUFFER_SIZE;
+  };
+  if (!set("max-file-bytes", result.file)
+      || !set("max-document-bytes", result.document)
+      || !set("max-request-bytes", result.limits.maxRequestBytes)
+      || !set("max-output-bytes", result.limits.maxOutputBytes))
+    return {};
+  return result;
 }
 
-std::optional<Bytes> readFile(const std::string& path) {
+std::optional<Bytes> readStream(std::istream& in, size_t limit) {
+  Bytes buf;
+  std::array<char, 8192> chunk;
+  for (;;) {
+    const auto left = limit - buf.size();
+    in.read(chunk.data(),
+            static_cast<std::streamsize>(std::min(left + 1, chunk.size())));
+    const auto n = static_cast<size_t>(in.gcount());
+    if (n > left) {
+      std::cerr << "fbrequest: ResourceLimit: input exceeds byte limit\n";
+      return {};
+    }
+    if (in.bad() || (in.fail() && !in.eof())) return {};
+    buf.insert(buf.end(), chunk.data(), chunk.data() + n);
+    if (in.eof()) return buf;
+  }
+}
+
+std::optional<Bytes> readFile(const std::string& path, size_t limit) {
   std::ifstream stream(path, std::ios::binary);
   if (!stream) {
     std::cerr << "fbrequest: cannot open input file: " << path << '\n';
     return std::nullopt;
   }
-  return readStream(stream);
+  return readStream(stream, limit);
 }
 
 std::expected<fbrequest::Request, fbrequest::Error> loadRequest(
     const reflection::Schema& schema, const std::string& argument,
-    bool textFile, const std::optional<std::string>& replayId) {
-  if (!textFile && !replayId) return fbrequest::parse(schema, argument);
-  const auto bytes = readFile(argument);
+    bool textFile, const std::optional<std::string>& replayId,
+    const Budgets& budget) {
+  if (!textFile && !replayId)
+    return fbrequest::parse(schema, argument, budget.limits);
+  const auto bytes = readFile(
+      argument, textFile ? std::min(budget.file, budget.limits.maxRequestBytes)
+                         : budget.file);
   if (!bytes || bytes->empty()) {
     return std::unexpected(
         fbrequest::Error{fbrequest::ErrorCode::InvalidRequest,
@@ -72,10 +115,15 @@ std::expected<fbrequest::Request, fbrequest::Error> loadRequest(
   if (replayId) {
     auto view = fbrequest::readBound(*bytes, *replayId);
     if (!view) return std::unexpected(view.error());
+    if (view->bytes().size() > budget.limits.maxRequestBytes)
+      return std::unexpected(
+          fbrequest::Error{fbrequest::ErrorCode::ResourceLimit,
+                           "serialized request exceeds byte limit"});
     return fbrequest::Request(*view);
   }
   return fbrequest::parse(
-      schema, {reinterpret_cast<const char*>(bytes->data()), bytes->size()});
+      schema, {reinterpret_cast<const char*>(bytes->data()), bytes->size()},
+      budget.limits);
 }
 
 bool writeStream(std::ostream& out, const Bytes& bytes) {
@@ -183,6 +231,11 @@ int main(int argc, char** argv) {
     ("s,schema", "Binary reflection schema (.bfbs) [required]",
      cxxopts::value<std::string>())
     ("request-file", "Read REQUEST as a file containing one text operation")
+    ("external-limits", "Use the small external request preset and 4 MiB input caps")
+    ("max-file-bytes", "Limit each file read, including the schema", cxxopts::value<std::string>(), "N")
+    ("max-document-bytes", "Limit document bytes from stdin or file", cxxopts::value<std::string>(), "N")
+    ("max-request-bytes", "Limit text and serialized request bytes", cxxopts::value<std::string>(), "N")
+    ("max-output-bytes", "Limit binary output, including passthrough", cxxopts::value<std::string>(), "N")
     ("bind", "Save a text request as a binary envelope with this schema ID",
      cxxopts::value<std::string>(), "ID")
     ("describe", "Format a bound request file with this expected schema ID",
@@ -286,9 +339,16 @@ int main(int argc, char** argv) {
     return kUsageError;
   }
 
+  const auto budget = budgets(args);
+  if (!budget || ((get || exists || describe) && args.count("max-output-bytes"))
+      || ((get || exists) && args.count("max-request-bytes"))
+      || (requestOnly && args.count("max-document-bytes"))) {
+    std::cerr << "fbrequest: invalid, repeated or inapplicable limit option\n";
+    return kUsageError;
+  }
   // Load and verify the reflection schema.
   const auto schemaPath = args["schema"].as<std::string>();
-  auto schemaBytes = readFile(schemaPath);
+  auto schemaBytes = readFile(schemaPath, budget->file);
   if (!schemaBytes) {
     return kRuntimeError;
   }
@@ -304,10 +364,11 @@ int main(int argc, char** argv) {
   std::optional<Bytes> input;
   if (!requestOnly) {
     if (haveInputFile) {
-      input = readFile(args["input"].as<std::string>());
+      input = readFile(args["input"].as<std::string>(),
+                       std::min(budget->file, budget->document));
     } else {
       setBinaryStdio();
-      input = readStream(std::cin);
+      input = readStream(std::cin, budget->document);
     }
     if (!input) {
       std::cerr << "fbrequest: failed to read input\n";
@@ -316,13 +377,15 @@ int main(int argc, char** argv) {
     if (get || exists) return inspect(owner->schema(), *input, request, exists);
   }
 
-  const auto parsed = loadRequest(owner->schema(), request, textFile, replayId);
+  const auto parsed =
+      loadRequest(owner->schema(), request, textFile, replayId, *budget);
   if (!parsed) {
     std::cerr << "fbrequest: " << fbrequest::toString(parsed.error()) << '\n';
     return kRuntimeError;
   }
   if (describe) {
-    auto description = fbrequest::describe(owner->schema(), parsed->view());
+    auto description =
+        fbrequest::describe(owner->schema(), parsed->view(), budget->limits);
     if (!description) {
       std::cerr << "fbrequest: " << fbrequest::toString(description.error())
                 << '\n';
@@ -338,7 +401,8 @@ int main(int argc, char** argv) {
   const auto edited =
       bind ? fbrequest::bindSchema(parsed->view(),
                                    args["bind"].as<std::string>())
-           : fbrequest::edit(owner->schema(), *input, parsed->view());
+           : fbrequest::edit(owner->schema(), *input, parsed->view(),
+                             {.limits = budget->limits});
   const bool keepInput =
       !edited && ignoreMissing
       && parsed->operation() == fbrequest::Operation::Delete
@@ -347,8 +411,12 @@ int main(int argc, char** argv) {
     std::cerr << "fbrequest: " << fbrequest::toString(edited.error()) << '\n';
     return kRuntimeError;
   }
-  if (keepInput && inPlace) return EXIT_SUCCESS;
   const auto& result = keepInput ? *input : *edited;
+  if (result.size() > budget->limits.maxOutputBytes) {
+    std::cerr << "fbrequest: ResourceLimit: output exceeds byte limit\n";
+    return kRuntimeError;
+  }
+  if (keepInput && inPlace) return EXIT_SUCCESS;
 
   // Write the result: in place, to a file, or to stdout.
   if (inPlace || haveOutput) {
