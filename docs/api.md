@@ -393,6 +393,13 @@ results alive even if the compiler stays silent. A request's `serialized()`
 reference also borrows its bytes. To retain bytes independently, move the
 request into `release()` or copy its bytes.
 
+### Populate a reflected editor
+
+The [installed editor example](../examples/installed/editor.cpp) enumerates
+stored fields and finds every row with a given integer key in one verified
+document. Its [design notes](editors.md) cover missing parents, duplicate
+keys, selection lifetimes and union alternatives.
+
 ### Read a document repeatedly
 
 `DocumentView::fromBytes` in `fbrequest/Inspect.hpp` verifies the entire
