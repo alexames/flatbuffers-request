@@ -368,6 +368,10 @@ static std::optional<ApplyResult> editChild(
   if (def->is_struct()) return std::nullopt;
   const auto* child = source->GetPointer<const Table*>(field->offset());
   if (!child) return std::nullopt;
+  // This optimization targets the cost of repeatedly copying an untouched
+  // scalar vector sibling into every patch intermediate, so it requires
+  // one. Other reference siblings stay on the general path so this fast
+  // path need not reason about aliases or cross-field string pooling.
   bool hasSibling = false;
   for (const auto* other : *root->fields()) {
     if (other == field || !source->CheckField(other->offset())) continue;
