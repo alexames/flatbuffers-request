@@ -10,6 +10,12 @@ optional. Inspect stored to distinguish an explicitly stored default.
 String views borrow the input. Object descriptors borrow the schema.
 Sequence reports the element count.
 
+Read paths can index scalar and struct elements of `vector64` fields.
+Lengths are 64-bit, while path indices remain unsigned 32-bit values.
+An out-of-range index resolves but has no stored value. The edit grammar
+still rejects element writes and deletes and whole-vector replacement.
+Deleting the entire field remains supported when optional.
+
 ## Paths in C++
 
 resolvePath returns the original spelling and numeric offsets, final field,
