@@ -165,6 +165,8 @@ TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
     EXPECT_EQ(parsed.error().path, prefix);
     EXPECT_EQ(parsed.error().position, before.size() + start);
   };
+  check("list.n", 4, "list");
+  check("child.list.n", 10, "child.list");
   check("list[-1].n", 4, "list[-1]");
   check("list[4294967296].n", 4, "list[4294967296]");
   check("list[1.n", 4, "list[1");

@@ -59,7 +59,7 @@ std::optional<fbrequest::detail::SchemaPath> parseEditPath(
   if (!path) {
     context.error.path = std::move(path.error().path);
     context.at(pathText.substr(path.error().position.value_or(0)),
-               fbrequest::ErrorCode::InvalidPath, "invalid path segment");
+               fbrequest::ErrorCode::InvalidPath, path.error().message.c_str());
     return std::nullopt;
   }
   auto target =

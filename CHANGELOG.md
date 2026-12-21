@@ -9,8 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `resolvePathChecked` reports the first failing segment and its byte
-  offset. Checked string reads and writes now shorten invalid paths to
-  that prefix. The optional `resolvePath` probe remains available.
+  offset. The optional `resolvePath` probe remains available.
 
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
@@ -37,6 +36,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lists replacements. Rebuild C++ callers. Existing operation tags are unchanged.
 
 ### Changed
+
+- Invalid string paths in checked reads and writes now report a shorter
+  failing prefix and a segment-specific message. Use `Error::code` for
+  control flow.
 
 - With a valid target, `put` and `insert` now report `InvalidValue` for
   a missing value and point to the end of input or the patch delimiter.

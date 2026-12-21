@@ -17,10 +17,11 @@ std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
                                               const reflection::Object& scope,
                                               std::string_view& text) {
   const auto input = text;
-  auto invalid = [&](std::string_view segment) {
+  auto invalid = [&](std::string_view segment,
+                     const char* message = "invalid path segment") {
     const auto start = input.size() - segment.size();
     const auto end = segment.find_first_of(". \t\r\n{;}", 0);
-    Error error{ErrorCode::InvalidPath, "invalid path segment", start};
+    Error error{ErrorCode::InvalidPath, message, start};
     error.path = input.substr(0, start + std::min(segment.size(), end));
     return std::unexpected(std::move(error));
   };
@@ -49,7 +50,8 @@ std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
       if (!advanceOver(text, "[")) {
         if (type->element() == reflection::Obj)
           result.object = layout::objectOf(&schema, type);
-        if (text.starts_with(".")) return invalid(text.substr(1));
+        if (text.starts_with("."))
+          return invalid(text, "sequence field requires an index");
         break;
       }
       const auto index = advanceOverIndex(text);
