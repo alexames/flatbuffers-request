@@ -130,7 +130,55 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
-// Frozen with pre-insertion FlatBuffers 25.12.19 and the 0.7 API.
+TEST(WireCompatibility, PreInsertionReaderRejectsTagFourAtomically) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { xs:[int]; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{xs:[10,20]}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  const auto original = input;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto unknown = static_cast<Operation>(4);
+  const std::vector<uint32_t> path{4, 0};
+  for (bool nested : {false, true}) {
+    flatbuffers::FlatBufferBuilder b;
+    auto tag = unknown;
+    auto body = wire::CreateDeleteDirect(b, &path).Union();
+    if (nested) {
+      const auto sibling = wire::CreateDeleteDirect(b, &path).Union();
+      body = wire::CreatePatch(
+                 b, 0, b.CreateVector(std::vector{Operation::Delete, unknown}),
+                 b.CreateVector(std::vector{sibling, body}))
+                 .Union();
+      tag = Operation::Patch;
+    }
+    wire::FinishRequestBuffer(b, wire::CreateRequest(b, tag, body));
+    const auto request =
+        RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    if (!nested) {
+      EXPECT_FALSE(request);
+      continue;
+    }
+    ASSERT_TRUE(request);
+    EXPECT_FALSE(describe(schema, *request));
+    const auto result = edit(schema, input, *request);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
+    flatbuffers::FlatBufferBuilder output;
+    const auto applied = tryApplyRequest(
+        output, schema, *flatbuffers::GetRoot<flatbuffers::Table>(input.data()),
+        *request);
+    EXPECT_EQ(applied.outcome, ApplyOutcome::Refused);
+    EXPECT_TRUE(applied.root.IsNull());
+    EXPECT_EQ(output.GetSize(), 0);
+    EXPECT_EQ(input, original);
+  }
+}
+
+// Frozen at 1877600 with FlatBuffers 25.12.19.
 // bindSchema(parse(schema, "patch {put xs[1] 7; delete xs[0]}"), "xs-v1").
 // Keep these bytes independent of the current writer.
 TEST(WireCompatibility, ReadsPreInsertionPatchAndEnvelope) {

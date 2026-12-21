@@ -1,7 +1,8 @@
 # Proposed indexed vector insertion
 
 This is a design for [#171](https://github.com/alexames/flatbuffers-request/issues/171).
-The current release has no insertion verb. Review the semantics and the
+Implementation and the compatibility matrix are tracked in
+[#196](https://github.com/alexames/flatbuffers-request/issues/196). Review the semantics and the
 reader compatibility tests before changing the wire schema.
 
 ## One element per operation
