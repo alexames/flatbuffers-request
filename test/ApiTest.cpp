@@ -437,6 +437,32 @@ TEST(CheckedEdit, BoundsTableDepthIndependentlyOfOffsetCount) {
     EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
     EXPECT_EQ(scratch.GetSize(), 0U);
   }
+  for (bool tooDeep : {false, true}) {
+    const auto path = prefix + (tooDeep ? "next.x" : "x");
+    auto direct = put(schema, path, 1);
+    auto typed = PatchBuilder(schema).put(path, 1).finish();
+    ASSERT_TRUE(direct && typed);
+    auto scoped = PatchBuilder(schema, "next").append(direct->view()).finish();
+    ASSERT_TRUE(scoped);
+    for (auto request : {direct->view(), typed->view(), scoped->view()}) {
+      auto text = describe(schema, request);
+      ASSERT_TRUE(text);
+      EXPECT_TRUE(parse(schema, text->format()));
+      auto checked = edit(schema, input, request);
+      flatbuffers::FlatBufferBuilder builder;
+      auto raw = tryApplyRequest(builder, &schema,
+                                 flatbuffers::GetAnyRoot(input.data()),
+                                 &request.serialized(), false);
+      EXPECT_EQ(checked.has_value(), !tooDeep);
+      EXPECT_EQ(raw.outcome,
+                tooDeep ? ApplyOutcome::Refused : ApplyOutcome::Applied);
+      if (tooDeep) {
+        ASSERT_FALSE(checked);
+        EXPECT_EQ(checked.error().code, ErrorCode::ResourceLimit);
+        EXPECT_EQ(builder.GetSize(), 0u);
+      }
+    }
+  }
   // The payload adds another table beyond the limits of the path alone.
   auto result =
       edit(schema, input,

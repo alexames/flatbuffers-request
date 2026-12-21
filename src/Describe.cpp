@@ -334,7 +334,8 @@ std::expected<RequestDescription, Error> describe(
     return std::unexpected(check.error());
   std::optional<Error> error;
   if (!detail::wellFormed(&schema, schema.root_table(), request.operation(),
-                          request.serialized().operation(), &error)) {
+                          request.serialized().operation(),
+                          detail::ValidationPhase::Construction, &error)) {
     if (!error) error.emplace(ErrorCode::InvalidRequest, "malformed operation");
     detail::locateError(schema, request, *error);
     return std::unexpected(std::move(*error));
