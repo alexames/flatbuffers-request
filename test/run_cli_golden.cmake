@@ -101,6 +101,18 @@ if(MODE STREQUAL "file")
   endif()
 endif()
 
+# An explicit output alias must also avoid truncating the input.
+if(MODE STREQUAL "inplace")
+  file(COPY_FILE "${INPUT}" "${out}")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" "${REQUEST}" "${out}" -o "${out}"
+                  RESULT_VARIABLE rc)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${out}" "${GOLDEN}"
+                  RESULT_VARIABLE diff)
+  if(NOT rc EQUAL 0 OR NOT diff EQUAL 0)
+    message(FATAL_ERROR "Replacing an explicit output alias failed")
+  endif()
+endif()
+
 # Only an absent standalone delete may pass the input through unchanged.
 if(MODE STREQUAL "file")
   set(original "${WORKDIR}/missing-delete.bin")

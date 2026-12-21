@@ -101,7 +101,30 @@ cat player.bin | fbrequest -s player.bfbs 'patch { put i8 5 ; delete title }' > 
 | `2` | Usage error (bad or missing arguments). |
 
 The tool verifies both the schema and the input buffer before applying a
-request, and checks the result before opening an output file. In-place writes are not atomic against I/O failures.
+request, and checks the result before opening an output file.
+
+## In-place replacement
+
+For `--in-place` and an explicit output that names the same file as the
+input, the CLI creates an exclusive sibling temporary file. It writes,
+flushes and closes that file before asking the filesystem to rename it
+over the destination. The CLI never removes the original first. Creation,
+write, close or replacement failures return 1. The CLI attempts to remove
+its temporary file on failure. A crash or cleanup error can leave a
+`.fbrequest-*.tmp` file behind.
+
+Use a regular file in a trusted, writable directory. The destination
+itself cannot be a symlink. Other hard links keep the old file. POSIX
+replacement preserves the ordinary permission bits. The new file belongs
+to its creator. On Windows the replacement inherits the directory's
+default permissions, and open handles that deny deletion can block a
+rename. Ownership, timestamps, custom ACLs, extended attributes and
+alternate data streams may change or be lost.
+
+POSIX rename on a local filesystem switches the directory entry atomically.
+Windows uses the filesystem's replacement semantics. The CLI does not
+lock out concurrent writers or guarantee durability after power loss.
+A distinct `--output` file still uses a direct write.
 
 ## Installing
 
