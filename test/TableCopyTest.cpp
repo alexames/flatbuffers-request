@@ -906,6 +906,55 @@ TEST_F(TableCopyTest, KeepsAVectorOfStructsAlignedWhereAnEditRebuildsIt) {
 
 // A vector the schema asks to align keeps that alignment when an edit
 // rebuilds it, as it does when it is copied.
+TEST(OffsetVectors, HonorForceAlignAcrossCopiesAndEdits) {
+  flatbuffers::IDLOptions opts;
+  opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(R"(
+    table Item { x:int; }
+    union Pick { Item }
+    table Root {
+      i:int;
+      names:[string] (force_align:16);
+      items:[Item] (force_align:16);
+      picks:[Pick] (force_align:16);
+    }
+    root_type Root;
+  )")) << parser.error_;
+  ASSERT_TRUE(parser.Parse(R"({names:["a","a"],items:[{x:1},{x:2}],
+                            picks_type:[Item,Item],picks:[{x:1},{x:2}]})"))
+      << parser.error_;
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool pooled : {false, true}) {
+    EditOptions options;
+    options.useStringPooling = pooled;
+    for (auto request :
+         {"patch {}", "put i 1", R"(put names ["new","new","a"])",
+          "put items [{x:3}]", R"(put names[1] "a")", R"(put names[4] "b")",
+          "put items[1].x 3", "put items[4] {x:3}", "put picks[1].Item.x 3",
+          "put picks[4].Item {x:3}", "delete names[0]", "delete items[0]",
+          "delete picks[0]"}) {
+      SCOPED_TRACE(request);
+      auto output = edit(schema, input, request, options);
+      ASSERT_TRUE(output) << output.error().message;
+      const auto* root = flatbuffers::GetAnyRoot(output->data());
+      for (auto name : {"names", "items", "picks"}) {
+        const auto* field = schema.root_table()->fields()->LookupByKey(name);
+        const auto* vec =
+            root->GetPointer<const flatbuffers::VectorOfAny*>(field->offset());
+        ASSERT_NE(vec, nullptr);
+        EXPECT_EQ((vec->Data() - output->data()) % 16, 0) << name;
+      }
+    }
+  }
+}
+
 TEST_F(TableCopyTest, KeepsAVectorsAlignmentWhereAnEditRebuildsIt) {
   const auto shapes = std::array{Shape::kForcedBytes};
   const auto initial = source(shapes, shapes, shapes);
