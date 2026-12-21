@@ -39,6 +39,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Limits` now has a dedicated `fbrequest/Limits.hpp` header. Both
+  `Parse.hpp` and `Edit.hpp` include it. Include `Parse.hpp` directly
+  if you relied on `Edit.hpp` to declare `parse` or `split`.
+
 - Invalid string paths in checked reads and writes now report a shorter
   failing prefix and a segment-specific message. Use `Error::code` for
   control flow.

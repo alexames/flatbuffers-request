@@ -8,6 +8,7 @@
 #include "fbrequest/Edit.hpp"
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Inspect.hpp"
+#include "fbrequest/Limits.hpp"
 #include "fbrequest/Parse.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/RequestTypes.hpp"
