@@ -191,6 +191,17 @@ table TestSchema {
   by_id: [ById];
   by_name: [ByName];
   by_code: [ByCode];
+  defaults: ScalarDefaults;
+  default_list: [ScalarDefaults];
+}
+
+table ScalarDefaults {
+  tiny:double = 1e-24;
+  tinyf:float = 1e-24;
+  fz:double;
+  ordinary:int = 7;
+  high:ulong = 9223372036854775808;
+  maximum:ulong = 18446744073709551615;
 }
 
 table NestedDocument {

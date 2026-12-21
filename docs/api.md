@@ -160,6 +160,14 @@ Wire bytes carry no type identity. Choose the correct schema explicitly.
 The replacement preserves stored defaults and removes previous fields
 omitted from the new table. Use a scoped patch for partial edits.
 
+Use `Value::tables(buffers)` for a whole vector of tables. Pass a
+`std::span<const ByteBuffer>` or a vector of finished buffers in the
+desired order. Each buffer is copied immediately and checked against
+the element type at construction. One invalid element fails the entire
+write. An empty list stores an empty vector. The checked editor applies
+vector limits and checks final key order, allowing duplicate keys.
+The wire representation matches a parsed table list.
+
 Struct maps currently update selected members, while replacing a whole
 vector of structs requires complete images. Combine typed member writes
 with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
@@ -192,7 +200,7 @@ signed zero. NaNs retain their sign but have no textual payload bits.
 
 Tables use compact FlatBuffers JSON. The formatter reparses the JSON and
 compares normalized tables, including field presence. A lossy conversion
-(such as dropping a stored default) or invalid payload returns `InvalidValue`.
+or invalid payload returns `InvalidValue`.
 A wire put with no path has no text spelling and returns `InvalidPath`.
 Inspection uses the default request limits. It cannot predict whether an
 operation will succeed on a particular document. Keep the original request
@@ -568,6 +576,31 @@ and a variant containing a scalar, string view, object descriptor, sequence
 length or monostate. Strings borrow the source. An omitted scalar can carry
 its declared default while stored is false. A missing ancestor or element
 has no effective scalar value. exists reports physical storage.
+
+### Scalar defaults
+
+Table JSON preserves storage for every supplied scalar, including an
+explicit default. An omitted field uses the default recorded in the
+reflection schema. Generated readers instead use the compiled schema.
+With `flatc` 25.12.19 we observed that `ulong = 18446744073709551615`
+produced zero in the BFBS and `UINT64_MAX` in generated C++. The BFBS
+alone cannot recover the original default.
+
+When generating schemas, compare generated getters and `get` on a table
+with omitted fields, especially for defaults above `INT64_MAX`. If they
+disagree, write the intended value explicitly in every producer and avoid
+deleting that field. Validate existing data before relying on omitted values.
+
+For example, add this check to the producer's schema generation tests.
+Use an empty root table constructed with the generated builder, and load
+the BFBS emitted by the same build. Fail the build if the defaults differ.
+
+```cpp
+auto field = fbrequest::get(schema, emptyRootBytes, "maximum");
+if (!field || field->stored) return false;
+auto reflected = std::get_if<uint64_t>(&field->value);
+return reflected && *reflected == GetRoot(emptyRootBytes.data())->maximum();
+```
 
 ### Union identity
 
