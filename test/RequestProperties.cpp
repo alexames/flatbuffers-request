@@ -502,7 +502,8 @@ TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
   ASSERT_TRUE(view);
   auto result = edit(schema, input, *view);
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code, ErrorCode::Refused);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  EXPECT_FALSE(result.error().position);
   EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 1}));
   flatbuffers::FlatBufferBuilder dest;
   dest.CreateString("existing");

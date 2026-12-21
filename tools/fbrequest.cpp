@@ -155,15 +155,14 @@ int inspect(const reflection::Schema& schema, const Bytes& input,
       if (!fbrequest::resolvePath(schema, path.substr(0, end))) break;
       end = path.find('.', end + 1);
     }
-    std::cerr << "fbrequest: InvalidPath: unknown path (" << path.substr(0, end)
-              << ")\n";
+    fbrequest::Error error{fbrequest::ErrorCode::InvalidPath, "unknown path"};
+    error.path = path.substr(0, end);
+    std::cerr << "fbrequest: " << fbrequest::toString(error) << '\n';
     return kRuntimeError;
   }
   auto result = fbrequest::get(*resolved, input);
   if (!result) {
-    const auto& error = result.error();
-    std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
-              << error.message << '\n';
+    std::cerr << "fbrequest: " << fbrequest::toString(result.error()) << '\n';
     return kRuntimeError;
   }
   std::string line = result->stored ? "true" : "false";
@@ -288,7 +287,7 @@ int main(int argc, char** argv) {
   const auto owner =
       fbrequest::SchemaBuffer::fromBytes(std::move(*schemaBytes));
   if (!owner) {
-    std::cerr << "fbrequest: " << owner.error().message << ": "
+    std::cerr << "fbrequest: " << fbrequest::toString(owner.error()) << ": "
               << args["schema"].as<std::string>() << '\n';
     return kRuntimeError;
   }
@@ -317,14 +316,7 @@ int main(int argc, char** argv) {
       && parsed->operation() == fbrequest::Operation::Delete
       && edited.error().code == fbrequest::ErrorCode::NotStored;
   if (!edited && !keepInput) {
-    const auto& error = edited.error();
-    std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
-              << error.message;
-    if (error.position) std::cerr << " at byte " << *error.position;
-    if (!error.path.empty()) std::cerr << " (" << error.path << ")";
-    for (auto index : error.operations)
-      std::cerr << " in operation[" << index << "]";
-    std::cerr << '\n';
+    std::cerr << "fbrequest: " << fbrequest::toString(edited.error()) << '\n';
     return kRuntimeError;
   }
   if (keepInput && inPlace) return EXIT_SUCCESS;
