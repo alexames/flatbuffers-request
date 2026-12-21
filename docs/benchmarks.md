@@ -5,7 +5,7 @@ Use a separate build directory for measurements. Enabling
 into the library for `DocumentBenchmark`. Installing that configuration
 would carry the counter into consumers. Disable install rules in this
 build and use the default `FBREQUEST_BUILD_BENCHMARKS=OFF` for distribution.
-The allocation tracker is linked only into `PatchBenchmark`.
+Only `PatchBenchmark` and `SubtreeBenchmark` link the allocation tracker.
 
 ## Patch benchmark
 
@@ -25,6 +25,59 @@ at index zero. Each phase has a warm-up, a separate memory sample and
 20 timed iterations. Parsing includes creating and destroying the owned
 request. Application uses a pre-parsed request and trusted root and
 includes constructing, finishing and destroying a destination builder.
+
+## Ordered subtree edits
+
+Build the `SubtreeBenchmark` target in the same configuration and run it
+three times. Each row measures 20 applications of pre-parsed requests
+after a correctness check and a separate allocation sample. Time includes
+producing and destroying owned output. All allocations, including output,
+use the ordinary heap counter. Compare the three strategies within a row
+group. The shared input is a small group beside a byte vector of the
+specified size.
+
+- Sequential checked edits supply the expected result.
+- The current executor receives one scoped patch.
+- The prototype copies the group into its own builder, applies a local
+  patch, then writes the finished table back once. The group is known to
+  be present in this fixture. Timing includes extraction and building the
+  replacement request. A general implementation would also need to find
+  eligible subtrees and translate paths.
+
+The benchmark checks verified output in a common traversal order and
+compares output size with the sequential result for both pooling modes.
+It writes one string four times, replaces two distinct child tables,
+alternates deletion and indexed writes, and switches a union A to B to A.
+The last two cases depend on the order of operations.
+
+Windows x64 MSVC Release, median of three run means in microseconds,
+pooling disabled. Peaks count requested bytes live simultaneously.
+
+| Sibling | Work | Sequential | Current | Grouped | Current peak | Grouped peak |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 64 B | Repeated | 6.51 | 6.12 | 7.63 | 2,104 | 3,116 |
+| 4 KiB | Repeated | 7.38 | 6.60 | 7.15 | 16,416 | 11,659 |
+| 4 KiB | Disjoint | 3.45 | 3.83 | 5.28 | 16,396 | 11,671 |
+| 1 MiB | Repeated | 2,933 | 2,952 | 756 | 4,194,336 | 2,622,859 |
+| 1 MiB | Disjoint | 1,557 | 1,852 | 804 | 4,194,316 | 2,622,871 |
+| 1 MiB | Shift | 2,977 | 2,597 | 737 | 4,194,328 | 2,622,835 |
+| 1 MiB | Union | 2,216 | 2,292 | 795 | 4,194,352 | 2,622,943 |
+
+The current patch executor beat grouping on time for both smaller
+sizes in every scenario. At 1 MiB, grouping saved repeated copies.
+Pooling retained the same direction, with repeated writes at 2,763
+versus 787 microseconds for the large case. These samples bracket a
+crossover for this fixture. They do not establish a universal threshold.
+
+**Keep the current executor.** A missing delete followed by growing an
+integer vector to ten elements under a 39-byte limit correctly reports
+`ResourceLimit` at child 1, `items[9]`, for both patch strategies. Growth
+at 40 bytes succeeds. But with `maxVectorBytes` zero, a string write
+succeeds in the current executor while writing the group back charges
+the unchanged integer vector and fails. A production optimization would
+need to carry the original growth ledger through the group, preserve
+failure precedence, and defer document-wide checks until completion.
+It must also account for the enclosing path and live intermediates.
 
 ## Memory counters
 

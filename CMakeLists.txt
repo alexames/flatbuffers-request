@@ -148,6 +148,18 @@ if(FBREQUEST_BUILD_BENCHMARKS)
               flatbuffers::flatbuffers
   )
   cpp_binary(
+      TARGET SubtreeBenchmark
+      SOURCE_DIR "tools"
+      SOURCES
+          "SubtreeBenchmark.cpp"
+          "BenchmarkMemory.cpp"
+          "BenchmarkMemory.hpp"
+      DEPENDENCIES
+          PRIVATE
+              FlatbuffersRequest
+              flatbuffers::flatbuffers
+  )
+  cpp_binary(
       TARGET PatchBenchmark
       SOURCE_DIR "tools"
       SOURCES

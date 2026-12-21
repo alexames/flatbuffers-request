@@ -5,7 +5,7 @@
 #include <iterator>
 #include <new>
 
-// Linked only into PatchBenchmark. Track ordinary C++ heap allocations
+// Linked only into allocation benchmarks. Track ordinary C++ heap allocations
 // without instrumenting the library or allocating from inside the probe.
 namespace {
 struct Block {
