@@ -162,39 +162,18 @@ int main(int argc, char** argv) {
     return kRuntimeError;
   }
 
-  // Verify the input against the schema before touching it.
-  if (!fbrequest::verifyBuffer(schema, *input)) {
-    std::cerr << "fbrequest: input is not a valid flatbuffer for the schema\n";
+  const auto edited = fbrequest::edit(*schema, *input, request);
+  if (!edited) {
+    const auto& error = edited.error();
+    std::cerr << "fbrequest: " << error.message;
+    if (error.position) std::cerr << " at byte " << *error.position;
+    if (!error.path.empty()) std::cerr << " (" << error.path << ")";
+    for (auto index : error.operations)
+      std::cerr << " in operation[" << index << "]";
+    std::cerr << '\n';
     return kRuntimeError;
   }
-
-  // Parse and apply the request.
-  const auto parsed = fbrequest::parseFlatbufferRequest(schema, request);
-  if (!parsed) {
-    std::cerr << "fbrequest: malformed request: " << request << '\n';
-    return kRuntimeError;
-  }
-
-  flatbuffers::FlatBufferBuilder fbb;
-  const auto applied = fbrequest::tryApplyRequest(
-      fbb, schema, flatbuffers::GetAnyRoot(input->data()),
-      flatbuffers::GetRoot<serialized::Request>(parsed->data()));
-  switch (applied.outcome) {
-    case fbrequest::ApplyOutcome::Applied:
-      break;
-    case fbrequest::ApplyOutcome::NotStored:
-      std::cerr << "fbrequest: the input does not store what the request "
-                   "deletes: "
-                << request << '\n';
-      return kRuntimeError;
-    case fbrequest::ApplyOutcome::Refused:
-      std::cerr << "fbrequest: the request cannot be applied: " << request
-                << '\n';
-      return kRuntimeError;
-  }
-  fbrequest::finishBuffer(fbb, *schema, applied.root);
-  const Bytes result(fbb.GetBufferPointer(),
-                     fbb.GetBufferPointer() + fbb.GetSize());
+  const auto& result = *edited;
 
   // Write the result: in place, to a file, or to stdout.
   if (inPlace) {
