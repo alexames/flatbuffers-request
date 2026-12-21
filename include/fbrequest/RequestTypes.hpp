@@ -40,6 +40,8 @@ class RequestView {
 };
 
 // Own the verified bytes. A moved-from request may be assigned or destroyed.
+// Name and check the optional or expected owner before borrowing. Its
+// operator-> exposes an lvalue even when the wrapper is temporary.
 class Request {
  public:
   [[nodiscard]] static std::optional<Request> fromBytes(ByteBuffer bytes);
