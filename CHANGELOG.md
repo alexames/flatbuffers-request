@@ -18,6 +18,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   single text request with `--request-file` or a bound envelope with
   `--replay ID`. Stdin remains available for the document.
 
+- `Limits::external()` provides opt-in budgets for small external edits.
+  See [diagnostics and budgets](docs/api.md#diagnostics-and-budgets).
+
 ### Removed
 
 - Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,

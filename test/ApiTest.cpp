@@ -346,6 +346,74 @@ TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
   EXPECT_EQ(copyBuffer(schema, {}).error().code, ErrorCode::InvalidSource);
 }
 
+TEST(EditLimits, ExternalPresetBoundaries) {
+  static_assert(std::is_aggregate_v<Limits>);
+  constexpr auto limits = Limits::external();
+  static_assert(
+      limits.maxRequestBytes == 65536 && limits.maxOutputBytes == 4194304
+      && limits.maxVectorBytes == 1048576 && limits.maxOperations == 64
+      && limits.maxPatchDepth == 8 && limits.maxPathDepth == 32);
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table Root { x:int; v:[ubyte]; child:Root; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto limited = [](const auto& result) {
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+  };
+  std::string text = "put x 1";
+  text.resize(limits.maxRequestBytes, ' ');
+  EXPECT_TRUE(parse(schema, text, limits));
+  limited(parse(schema, text + " ", limits));
+
+  std::string patch = "patch {put x 1";
+  for (size_t i = 2; i < limits.maxOperations; ++i) patch += ";put x 1";
+  EXPECT_TRUE(parse(schema, patch + "}", limits));
+  limited(parse(schema, patch + ";put x 1}", limits));
+  text = "put x 1";
+  for (size_t i = 0; i < limits.maxPatchDepth; ++i)
+    text = "patch {" + text + "}";
+  EXPECT_TRUE(parse(schema, text, limits));
+  limited(parse(schema, "patch {" + text + "}", limits));
+  std::string path = "x";
+  for (size_t i = 1; i < limits.maxPathDepth; ++i) path = "child." + path;
+  EXPECT_TRUE(parse(schema, "put " + path + " 1", limits));
+  limited(parse(schema, "put child." + path + " 1", limits));
+
+  const auto source = [](size_t size) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto bytes = b.CreateVector(std::vector<uint8_t>(size));
+    auto start = b.StartTable();
+    b.AddOffset(6, bytes);
+    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+    return ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+  };
+  EditOptions options{.limits = limits};
+  auto small = source(4);
+  ASSERT_TRUE(edit(schema, small, "put v[1048575] 1", options));
+  limited(edit(schema, small, "put v[1048576] 1", options));
+  // A copied vector consumes only the finished output allowance. Calibrate
+  // the table overhead at the same alignment as the full-size output.
+  auto sample = edit(schema, small, "put x 1", options);
+  ASSERT_TRUE(sample);
+  auto large = source(limits.maxOutputBytes - (sample->size() - 4));
+  auto exact = edit(schema, large, "put x 1", options);
+  ASSERT_TRUE(exact);
+  ASSERT_EQ(exact->size(), limits.maxOutputBytes);
+  --options.limits.maxOutputBytes;
+  limited(edit(schema, large, "put x 1", options));
+
+  auto wire = parse(schema, "put x 1");
+  ASSERT_TRUE(wire);
+  options.limits.maxRequestBytes = wire->bytes().size();
+  EXPECT_TRUE(edit(schema, small, wire->view(), options));
+  --options.limits.maxRequestBytes;
+  limited(edit(schema, small, wire->view(), options));
+  limited(parse(schema, "put x 1", options.limits));
+}
+
 TEST(EditLimits, EnforcesTextReplayAndOutputBudgets) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; v:[int]; } root_type Root;"));

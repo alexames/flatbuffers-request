@@ -486,9 +486,33 @@ because the element is missing, the indices are [1, 0] and the path is
 `nums[2]`. A later refusal takes precedence over an earlier missing delete.
 The patch remains atomic.
 
-Limits
-governs request size, patch depth, operation count, path length, growth
-and accepted output size. See [budget accounting](design.md#edit-budgets).
+`Limits::external()` is an opt-in starting point for small edits from
+external callers. Tune it to the largest document and edit you expect.
+`Limits{}` retains the larger default allowances.
+
+```cpp
+auto limits = fbrequest::Limits::external();
+limits.maxOperations = 16;
+fbrequest::EditOptions options{.limits = limits};
+auto result = fbrequest::edit(schema, input, text, options);
+```
+
+| Allowance | Preset | When checked |
+| --- | ---: | --- |
+| `maxRequestBytes` | 64 KiB each | Text before copying, wire after serialization and before checked replay |
+| `maxOperations` | 64 | Includes patch containers, during parsing and before checked execution |
+| `maxPatchDepth` | 8 | Nested patches, during parsing and before checked execution |
+| `maxPathDepth` | 32 | Composed wire offsets after serialization and before checked execution |
+| `maxVectorBytes` | 1 MiB | Element storage per new, replaced or grown vector before rebuilding that put |
+| `maxOutputBytes` | 4 MiB | Cumulative new vector storage during execution and finished size after building |
+
+Small requests can still cause substantial copying or vector growth.
+The preset leaves room for existing document data alongside new vectors.
+Limit source and envelope sizes before loading them. Pass the limits to
+`parse` when parsing separately, and pass options again on replay.
+Low-level `tryApplyRequest` bypasses this policy.
+See [budget accounting](design.md#edit-budgets) and
+[measured memory use](benchmarks.md#checked-edit-limits) for scratch costs.
 
 An empty schema identity passed to `bindSchema` or `readBound` gives
 `InvalidArgument`. A different identity gives `SchemaMismatch`. A verified
