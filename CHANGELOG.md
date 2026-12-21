@@ -22,6 +22,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and update two-element structured bindings to bind all three fields
   or access members by name.
 
+- `PatchBuilder::append` now accepts deep put paths at construction, like
+  `put` and the parser. At application, `tryApplyRequest` returns `Refused`
+  without writing if the path exceeds the verifier limit of 64 tables
+  including the root. Checked edits report `ResourceLimit`.
+
 - Borrowed results from `get`, `split`, `tokenize`, `RequestView::fromBytes`
   and `readBound` now reject temporary owning containers. For example,
   save `auto bytes = loadBytes();` before calling `get(path, bytes)`.
