@@ -1,0 +1,21 @@
+#pragma once
+
+#include "flatbuffers/idl.h"
+#include "flatbuffers/reflection.h"
+
+namespace fbrequest::detail {
+// FlatBuffers sorts vectors of keyed objects while parsing JSON. Request
+// indices address the supplied order, including temporary inversions. Disable
+// sorting only on the parser's private schema. The checked editor still uses
+// the original reflection metadata to enforce key order on the final result.
+inline bool prepareTableParser(flatbuffers::Parser& parser,
+                               const reflection::Schema& schema,
+                               const reflection::Object& root) {
+  if (!parser.Deserialize(&schema) || !parser.SetRootType(root.name()->c_str()))
+    return false;
+  for (auto* object : parser.structs_.vec) {
+    object->has_key = false;
+  }
+  return true;
+}
+}  // namespace fbrequest::detail
