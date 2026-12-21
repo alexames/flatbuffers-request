@@ -80,8 +80,8 @@ static bool otherElementsCopyFaithfully(const reflection::Schema* schema,
   }
   if (type->element() == reflection::Union) {
     const auto* vector = getFieldVT(table, fieldDef);
-    const auto* types =
-        getFieldVI<uint8_t>(table, getUnionTypeField(tableDef, fieldDef));
+    const auto* types = getFieldVI<uint8_t>(
+        table, layout::discriminantField(tableDef, fieldDef));
     if (vector == nullptr and types == nullptr) {
       return true;
     }
@@ -141,8 +141,8 @@ static ApplyOutcome classifyDeleteInVector(const reflection::Schema* schema,
   }
   if (elementType == reflection::Union) {
     const auto* vector = getFieldVT(table, fieldDef);
-    const auto* types =
-        getFieldVI<uint8_t>(table, getUnionTypeField(tableDef, fieldDef));
+    const auto* types = getFieldVI<uint8_t>(
+        table, layout::discriminantField(tableDef, fieldDef));
     const auto held = vector != nullptr and types != nullptr
                       and index < std::min(vector->size(), types->size());
     if (deeper.empty()) {
@@ -425,8 +425,8 @@ static ApplyOutcome classifyPutInVector(
       return ApplyOutcome::Refused;
     }
     const auto* vector = getFieldVT(table, fieldDef);
-    const auto* types =
-        getFieldVI<uint8_t>(table, getUnionTypeField(tableDef, fieldDef));
+    const auto* types = getFieldVI<uint8_t>(
+        table, layout::discriminantField(tableDef, fieldDef));
     if (index > (vector ? vector->size() : 0U)
         and firstTableMember(schema, fieldDef) == 0)
       return ApplyOutcome::Refused;
