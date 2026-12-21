@@ -61,6 +61,31 @@ Read the selector itself to inspect the actual tag. Only table alternatives
 support writes through a selector, so keep individual struct-member
 widgets read-only.
 
+## Typed reads and navigation
+
+The installed editor's `readScore` checks the result of `get` before
+interpreting its variant. For this signed integer widget, the four
+outcomes require different actions.
+
+| Outcome | Widget behavior |
+| --- | --- |
+| Stored number | Display the value and enable reset. |
+| Reachable default | Display the number with reset disabled. |
+| Missing parent | Disable editing. An optional scalar can also lack a value, so check the parent separately for that schema. |
+| Wrong alternative or foreign path | Report a type or schema error. |
+
+For a known enum field, follow `field().type()->index()` into the
+schema's enum definitions and look up the ordinal by value. A sparse
+ordinal need not equal its position. The example uses an unsigned
+byte enum and checks the width before converting to the lookup key.
+An editor that permits unnamed ordinals can display the number itself.
+
+Keep the parent path when descending into a row. Append the member
+name, check ancestry, and reuse that parent for the breadcrumb and the
+patch scope. Use the document's schema and pass the resolved child to
+the builder so schema identity is checked. Passing only a path's text
+would lose its original schema identity.
+
 ## Lifetime and API decision
 
 The schema owns names and definitions. A path owns its spelling and
@@ -73,3 +98,12 @@ Keep enumeration and duplicate selection as editor policies. A generic
 library lookup would need an ordering guarantee, a key type and a
 duplicate policy. The example implements the linear scan without adding
 another public result type.
+
+Keep the score adapter local. A generic scalar getter would still need
+to expose storage and absence, while numeric conversion and handling
+unknown ordinals depend on widget policy. Existing descriptors and
+`std::get_if` cover exact reads. Retaining a navigation stack avoids
+having to define whether the parent of a selected union member is its
+union or the owning object. A resolved patch scope could avoid parsing
+the parent's text again. The example pays this cost once per patch.
+Defer a new constructor until repeated scope resolution is measurable.
