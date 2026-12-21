@@ -45,6 +45,41 @@ New behaviour needs tests; bug fixes need a reproducing test. The suite lives in
 parameterized `(initial, request, expected)` triples — adding a case is usually
 a one-line `TestArgs(...)`.
 
+### Cross-compiling with vcpkg
+
+The source manifest and example port both declare Targets for the **target**
+triplet. Its CMake modules run on the host, but `find_package(Targets CONFIG)`
+looks under the target's package prefix. With Targets 0.15.0, changing just
+that dependency to `"host": true` made configuration fail to find
+`TargetsConfig.cmake` in the cross-build below.
+
+Python and `flatc` must run on the
+host. For a source build, put Python 3 on PATH or set `TARGETS_PYTHON` to the
+interpreter path. The port acquires Python through vcpkg.
+
+To reproduce the tested x64 Windows host and x86 Windows target, run this
+in a PowerShell session configured for the MSVC x86 compiler and Ninja.
+
+```powershell
+cmake -G Ninja -S . -B build-x86 `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_HOST_TRIPLET=x64-windows -DVCPKG_TARGET_TRIPLET=x86-windows `
+  -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_BUILD_TOOLS=OFF `
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-x86
+```
+
+For the example port, use `--host-triplet x64-windows --triplet x86-windows`
+with a consumer manifest and the same registry configuration. When testing
+an unreleased checkout as an overlay, replace the release download block in
+a temporary copy of the portfile with `set(SOURCE_PATH "C:/path/to/checkout")`.
+The checked-in release hash is a placeholder.
+
+In both builds, check `Targets_DIR` and `TARGETS_PYTHON` in the project's
+`CMakeCache.txt` and the schema generation command in `build.ninja`. Targets
+should resolve under `x86-windows/share/targets` and the schema compiler
+under `x64-windows/tools/flatbuffers`.
+
 ## Style
 
 - Format with `clang-format` 19.1.5 (`.clang-format` is checked in) before
