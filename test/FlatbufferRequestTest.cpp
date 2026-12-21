@@ -3687,10 +3687,8 @@ TEST(PathResolution, ComparesResolvedIndicesAndChecksParents) {
   EXPECT_FALSE(resolvePath(schema, "items[1].unknown"));
 }
 
-TEST(StringPooling, WholeVectorElementPatchAndCopyAgree) {
-  std::string bfbs;
-  ASSERT_TRUE(flatbuffers::LoadFile("test_schema.bfbs", true, &bfbs));
-  const auto& schema = *reflection::GetSchema(bfbs.data());
+TEST_F(BufferRequestTest, WholeVectorElementPatchAndCopyAgreeOnPooling) {
+  const auto& schema = *schema_;
   flatbuffers::FlatBufferBuilder source;
   source.Finish(CreateTestSchema(source));
   const std::span<const uint8_t> input(source.GetBufferPointer(),
