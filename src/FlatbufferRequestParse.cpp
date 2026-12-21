@@ -397,6 +397,10 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
   if (not requestString->starts_with("}")) {
     do {
       skipWhitespace(*requestString);
+      // A verb has no path yet. Keep the scope for separator diagnostics,
+      // but leave the child's context intact on failure.
+      std::string scope;
+      scope.swap(context.error.path);
       context.error.operations.push_back(types.size());
       context.at(*requestString, fbrequest::ErrorCode::UnknownOperation,
                  "expected put, patch or delete");
@@ -410,6 +414,7 @@ std::optional<Offset<Patch>> parseFlatbufferPatch(
         return std::nullopt;
       }
       context.error.operations.pop_back();
+      context.error.path.swap(scope);
       skipWhitespace(*requestString);
       context.at(*requestString, fbrequest::ErrorCode::InvalidRequest,
                  "expected a semicolon or closing brace");
