@@ -74,12 +74,15 @@ scratch builder. Swap buffers only on success.
 
 ### Untrusted documents and requests
 
-The default `Limits{}` only applies FlatBuffers' 2 GiB size ceilings. A
-small document can reference one subtree many times, so even `put x 1`
-can expand it into a far larger copy. For documents or requests you do
-not control, pass `Limits::external()`, or set `maxOutputBytes` or
-`maxBuilderBytes` yourself, on every `parse`, `edit`, `editInto` and
-`copyBuffer` call:
+The default `Limits{}` leaves construction capacity unrestricted, and its
+request caps are sized for trusted input. A small document can reference
+one subtree many times, so even `put x 1` can expand it into a far larger
+copy. For documents or requests you do not control, pass
+`Limits::external()` to every `parse`, `edit`, `editInto` and `copyBuffer`
+call. To tune it, bound both halves: the request caps (`maxRequestBytes`,
+`maxOperations`, `maxPathDepth`, `maxPatchDepth`) apply when parsing and
+replaying, and the construction caps (`maxOutputBytes`, `maxVectorBytes`,
+`maxBuilderBytes`) apply when editing and copying.
 
 ~~~cpp
 const auto limits = fbrequest::Limits::external();
@@ -93,7 +96,9 @@ auto result =
 ~~~
 
 An edit that would exceed a cap fails with `ResourceLimit` instead of
-growing without bound. The CLI equivalent is `--external-limits`. See
+growing without bound. These limits do not cover the source document or
+the parser's own memory: cap the bytes you read before calling in. The CLI
+equivalent is `--external-limits`. See
 [diagnostics and budgets](docs/api.md#diagnostics-and-budgets) for each cap.
 
 ### Programmatic requests
