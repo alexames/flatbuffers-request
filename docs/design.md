@@ -365,8 +365,31 @@ Separately, the internal cumulative growth guard reserves at most half of
 FlatBuffers' addressable space for the builder, live patch intermediates and
 estimated vector growth along the path. This conservative guard includes
 padding costs and whole-vector string or table payloads. It can return
-`Refused`. Neither public byte limit is a total heap or scratch cap.
-The final output byte check runs after finishing.
+`Refused`. The exact output byte check runs after finishing.
+
+Checked edits and copies share one `maxBuilderBytes` allowance per call.
+It covers FlatBuffers backing capacity and field and vector offset arrays.
+The allocator checks each block before growth, including both blocks during
+resize and all retained patch intermediates. Releasing a block restores its
+allowance. Repeated references consume space each time they are copied.
+Pooled strings can reuse a body, though the builder may temporarily write
+another copy while looking for a match. A refusal gives `ResourceLimit`.
+
+By default, lowering `maxOutputBytes` activates a capacity limit of eight
+times the output cap with a 4 KiB floor. This leaves room for simultaneous
+patch buffers, geometric growth and the initial 1 KiB builder blocks.
+Set `maxBuilderBytes` explicitly to override this policy, including zero
+to prohibit allocation. A shrinking edit can drop a field larger than
+either cap. A patch that first copies that field may need a larger capacity
+limit. The default `Limits{}` leaves construction capacity unrestricted.
+
+With a capacity limit, `editInto` builds privately and copies verified
+bytes to the caller's builder on success. Its allocator and retained
+capacity stay under caller control. Final destination storage (including
+an owned result), input, parser and verifier allocations, aligned payloads,
+struct images, string pool indexes and other bookkeeping are outside this
+budget. Bound input sizes and concurrency separately. Use an isolated
+worker if you require a hard process memory ceiling.
 
 ## Layout
 

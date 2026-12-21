@@ -126,25 +126,25 @@ int main() {
           return true;
         });
         if (scenario != "nested" && scenario != "sequential") continue;
-        for (bool reject : {false, true}) {
+        for (std::string_view phase :
+             {"checked", "late-limit", "builder-limit"}) {
           fbrequest::EditOptions options{.limits =
                                              fbrequest::Limits::external()};
-          if (reject) options.limits.maxOutputBytes = destinationBytes - 1;
-          measure(
-              size, scenario, count, reject ? "late-limit" : "checked", [&] {
-                benchmark::Destination allocator;
-                flatbuffers::FlatBufferBuilder output(1024, &allocator);
-                auto result = fbrequest::editInto(
-                    output, schema,
-                    {source.GetBufferPointer(), source.GetSize()},
-                    request->view(), options);
-                destinationBytes = output.GetSize();
-                if (!reject) return result.has_value();
-                return !result
-                       && result.error().code
-                              == fbrequest::ErrorCode::ResourceLimit
-                       && destinationBytes == options.limits.maxOutputBytes + 1;
-              });
+          if (phase == "late-limit")
+            options.limits.maxOutputBytes = destinationBytes - 1;
+          if (phase == "builder-limit") options.limits.maxBuilderBytes = 2048;
+          measure(size, scenario, count, phase, [&] {
+            benchmark::Destination allocator;
+            flatbuffers::FlatBufferBuilder output(1024, &allocator);
+            auto result = fbrequest::editInto(
+                output, schema, {source.GetBufferPointer(), source.GetSize()},
+                request->view(), options);
+            destinationBytes = output.GetSize();
+            if (phase == "checked") return result.has_value();
+            return !result
+                   && result.error().code == fbrequest::ErrorCode::ResourceLimit
+                   && destinationBytes == 0;
+          });
         }
       }
     }

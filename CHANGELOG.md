@@ -30,7 +30,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Limits::external()` provides opt-in budgets for small external edits.
   See [diagnostics and budgets](docs/api.md#diagnostics-and-budgets).
   The CLI supports `--external-limits` and separate file, document,
-  request and binary output caps. `describe` accepts request limits.
+  request, builder and binary output caps. `describe` accepts request limits.
+  Checked edits and the new `copyBuffer` overloads accept `maxBuilderBytes`
+  for live builder capacity and offset arrays. A reduced `maxOutputBytes`
+  activates an automatic [construction budget](docs/design.md#edit-budgets).
 
 ### Removed
 

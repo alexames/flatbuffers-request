@@ -221,7 +221,7 @@ class TableText {
 ByteBuffer normalized(const reflection::Schema& schema,
                       const reflection::Object& def, const uint8_t* bytes) {
   FlatBufferBuilder b;
-  auto offset = copyTableDeep(b, &schema, &def, GetAnyRoot(bytes), false);
+  auto offset = copyTableDeep(b, &schema, &def, GetAnyRoot(bytes), {false});
   b.Finish(Offset<Table>(offset));
   return {b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()};
 }

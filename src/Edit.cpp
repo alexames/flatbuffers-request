@@ -63,24 +63,11 @@ void trackChanges(const reflection::Schema& schema,
 }
 }  // namespace
 
-std::expected<DocumentView, Error> editInto(
-    flatbuffers::FlatBufferBuilder& destination,
-    const reflection::Schema& schema, std::span<const uint8_t> source,
-    RequestView request, EditOptions options) {
-  auto view = DocumentView::fromBytes(schema, source);
-  if (!view) return std::unexpected(std::move(view.error()));
-  return editInto(destination, *view, request, options);
-}
-
-std::expected<DocumentView, Error> editInto(
+static std::expected<void, Error> buildEdit(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
-    RequestView request, EditOptions options) {
+    RequestView request, EditOptions options, BuilderBudget* storage) try {
   const auto& schema = view.schema();
   const auto source = view.bytes();
-  if (destination.GetSize()
-      && destination.GetCurrentBufferPointer() == source.data())
-    return std::unexpected(Error{ErrorCode::InvalidArgument,
-                                 "source and destination must be independent"});
   if (auto check = checkRequestLimits(schema, request, options.limits); !check)
     return std::unexpected(std::move(check.error()));
   destination.Clear();
@@ -92,7 +79,7 @@ std::expected<DocumentView, Error> editInto(
   auto applied = tryApplyRequestGrowingWithin(
       destination, &schema, flatbuffers::GetAnyRoot(source.data()),
       &request.serialized(), options.useStringPooling, kLargestGrownVectorBytes,
-      &failure, &limit);
+      &failure, &limit, storage);
   if (applied.outcome != ApplyOutcome::Applied || usage.exceeded) {
     if (!failure) failure = detail::applicationError(applied.outcome);
     if (usage.pastEnd) {
@@ -128,6 +115,44 @@ std::expected<DocumentView, Error> editInto(
     return std::unexpected(
         Error{ErrorCode::Refused,
               "changed vector keys must be in nondecreasing order"});
+  return {};
+} catch (BuilderBudget::Exceeded& failure) {
+  Error error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"};
+  error.operations = std::move(failure.operations);
+  detail::locateError(view.schema(), request, error);
+  return std::unexpected(std::move(error));
+}
+
+std::expected<DocumentView, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination,
+    const reflection::Schema& schema, std::span<const uint8_t> source,
+    RequestView request, EditOptions options) {
+  auto view = DocumentView::fromBytes(schema, source);
+  if (!view) return std::unexpected(std::move(view.error()));
+  return editInto(destination, *view, request, options);
+}
+
+std::expected<DocumentView, Error> editInto(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView view,
+    RequestView request, EditOptions options) {
+  const auto& schema = view.schema();
+  const auto source = view.bytes();
+  if (destination.GetSize()
+      && destination.GetCurrentBufferPointer() == source.data())
+    return std::unexpected(Error{ErrorCode::InvalidArgument,
+                                 "source and destination must be independent"});
+  // A caller's builder may have an arbitrary allocator and retained capacity.
+  // Publish a bounded build only after the completed bytes pass verification.
+  BuilderBudget storage(options.limits);
+  flatbuffers::FlatBufferBuilder staged(1024, storage.active());
+  auto& builder = storage.active() ? staged : destination;
+  auto result = buildEdit(builder, view, request, options, storage.active());
+  if (!result) return std::unexpected(std::move(result.error()));
+  if (storage.active()) {
+    destination.Clear();
+    destination.TrackMinAlign(staged.GetBufferMinAlignment());
+    destination.PushFlatBuffer(staged.GetBufferPointer(), staged.GetSize());
+  }
   return DocumentView(schema,
                       {destination.GetBufferPointer(), destination.GetSize()});
 }
@@ -143,10 +168,12 @@ std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,
 
 std::expected<ByteBuffer, Error> edit(DocumentView source, RequestView request,
                                       EditOptions options) {
-  flatbuffers::FlatBufferBuilder dest;
-  auto result = editInto(dest, source, request, options);
+  BuilderBudget storage(options.limits);
+  flatbuffers::FlatBufferBuilder dest(1024, storage.active());
+  auto result = buildEdit(dest, source, request, options, storage.active());
   if (!result) return std::unexpected(std::move(result.error()));
-  return ByteBuffer(result->bytes().begin(), result->bytes().end());
+  return ByteBuffer(dest.GetBufferPointer(),
+                    dest.GetBufferPointer() + dest.GetSize());
 }
 
 std::expected<ByteBuffer, Error> edit(DocumentView source,

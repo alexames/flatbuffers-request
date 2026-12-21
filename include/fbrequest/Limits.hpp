@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include "flatbuffers/base.h"
 
@@ -16,9 +17,14 @@ struct Limits {
   // Element bytes per new, replaced or grown vector, including vectors in
   // table payloads. Offset targets and patch scratch are separate.
   uint64_t maxVectorBytes = FLATBUFFERS_MAX_BUFFER_SIZE / 2;
+  // Peak live construction capacity across checked edit/copy builders,
+  // patch intermediates and offset arrays. With a reduced output limit,
+  // nullopt selects eight times that limit (at least 4 KiB). Otherwise
+  // nullopt leaves capacity unrestricted. An explicit zero allows no growth.
+  std::optional<std::size_t> maxBuilderBytes{};
 
   // Starting point for small externally supplied edits. The source,
-  // parser allocations and temporary builders need independent budgets.
+  // parser allocations and other non-builder storage need separate budgets.
   [[nodiscard]] static constexpr Limits external() noexcept {
     return {.maxRequestBytes = 64 * 1024,
             .maxOutputBytes = 4 * 1024 * 1024,

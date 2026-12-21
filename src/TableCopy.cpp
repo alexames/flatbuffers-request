@@ -45,15 +45,14 @@ size_t widestAlignment(const reflection::Schema* schema) {
 }
 
 uoffset_t copyString(FlatBufferBuilder& fbb, const String* str,
-                     bool useStringPooling) {
+                     BuildOptions build) {
   const auto view = std::string_view(str->c_str(), str->size());
-  return useStringPooling ? fbb.CreateSharedString(view).o
-                          : fbb.CreateString(view).o;
+  return build.pool ? fbb.CreateSharedString(view).o : fbb.CreateString(view).o;
 }
 
 uoffset_t copyVector(FlatBufferBuilder& fbb, const reflection::Schema* schema,
                      const reflection::Object* objectDef, const Table* table,
-                     const reflection::Field* fieldDef, bool useStringPooling) {
+                     const reflection::Field* fieldDef, BuildOptions build) {
   const auto* type = fieldDef->type();
   const auto* vector = storedVector(table, fieldDef);
   if (vector == nullptr) {
@@ -76,19 +75,18 @@ uoffset_t copyVector(FlatBufferBuilder& fbb, const reflection::Schema* schema,
     return fbb.EndVector(length);
   }
   const auto* offsets = reinterpret_cast<const Vector<Offset<Table>>*>(vector);
-  auto elements = std::vector<Offset<void>>(offsets->size());
+  auto elements = OffsetVector<Offset<void>>(offsets->size(), build.budget);
   switch (type->element()) {
     case reflection::String:
       for (uoffset_t i = 0; i < offsets->size(); i++) {
-        elements[i] =
-            copyString(fbb, reinterpret_cast<const String*>(offsets->Get(i)),
-                       useStringPooling);
+        elements[i] = copyString(
+            fbb, reinterpret_cast<const String*>(offsets->Get(i)), build);
       }
       break;
     case reflection::Obj:
       for (uoffset_t i = 0; i < offsets->size(); i++) {
         elements[i] = copyTableDeep(fbb, schema, objectOf(schema, type),
-                                    offsets->Get(i), useStringPooling);
+                                    offsets->Get(i), build);
       }
       break;
     case reflection::Union: {
@@ -105,7 +103,7 @@ uoffset_t copyVector(FlatBufferBuilder& fbb, const reflection::Schema* schema,
           (types != nullptr) ? std::min(offsets->size(), types->size()) : 0);
       for (uoffset_t i = 0; i < elements.size(); i++) {
         elements[i] = copyUnionValue(fbb, schema, type->index(), types->Get(i),
-                                     offsets->Get(i), useStringPooling);
+                                     offsets->Get(i), build);
         if (elements[i].IsNull()) {
           elements[i] = fbb.EndTable(fbb.StartTable());
         }
@@ -335,13 +333,13 @@ bool copiesFaithfully(const reflection::Schema* schema,
 uoffset_t copyUnionValue(FlatBufferBuilder& fbb,
                          const reflection::Schema* schema, int32_t enumIndex,
                          uint32_t member, const void* value,
-                         bool useStringPooling) {
+                         BuildOptions build) {
   const auto* memberType = unionMemberType(schema, enumIndex, member);
   if (memberType == nullptr) {
     return 0;
   }
   if (memberType->base_type() == reflection::String) {
-    return copyString(fbb, static_cast<const String*>(value), useStringPooling);
+    return copyString(fbb, static_cast<const String*>(value), build);
   }
   const auto* memberDef = objectOf(schema, memberType);
   if (memberDef->is_struct()) {
@@ -351,14 +349,14 @@ uoffset_t copyUnionValue(FlatBufferBuilder& fbb,
     return fbb.GetSize();
   }
   return copyTableDeep(fbb, schema, memberDef, static_cast<const Table*>(value),
-                       useStringPooling);
+                       build);
 }
 
 uoffset_t copyFieldOffset(FlatBufferBuilder& fbb,
                           const reflection::Schema* schema,
                           const reflection::Object* objectDef,
                           const Table* table, const reflection::Field* fieldDef,
-                          bool useStringPooling) {
+                          BuildOptions build) {
   if (table == nullptr or not table->CheckField(fieldDef->offset())
       or not isOffsetField(schema, fieldDef)) {
     return 0;
@@ -366,11 +364,11 @@ uoffset_t copyFieldOffset(FlatBufferBuilder& fbb,
   const auto* type = fieldDef->type();
   switch (type->base_type()) {
     case reflection::String:
-      return copyString(fbb, storedString(table, fieldDef), useStringPooling);
+      return copyString(fbb, storedString(table, fieldDef), build);
     case reflection::Obj:
       return copyTableDeep(fbb, schema, objectOf(schema, type),
                            table->GetPointer<const Table*>(fieldDef->offset()),
-                           useStringPooling);
+                           build);
     case reflection::Union: {
       const auto* typeFieldDef = discriminantField(objectDef, fieldDef);
       if (typeFieldDef == nullptr) {
@@ -379,12 +377,11 @@ uoffset_t copyFieldOffset(FlatBufferBuilder& fbb,
       return copyUnionValue(fbb, schema, type->index(),
                             table->GetField<uint8_t>(typeFieldDef->offset(), 0),
                             table->GetPointer<const void*>(fieldDef->offset()),
-                            useStringPooling);
+                            build);
     }
     case reflection::Vector:
     case reflection::Vector64:
-      return copyVector(fbb, schema, objectDef, table, fieldDef,
-                        useStringPooling);
+      return copyVector(fbb, schema, objectDef, table, fieldDef, build);
     default:
       return 0;
   }
@@ -418,15 +415,15 @@ void addFieldOffset(FlatBufferBuilder& fbb, const reflection::Field* fieldDef,
 uoffset_t copyTableDeep(FlatBufferBuilder& fbb,
                         const reflection::Schema* schema,
                         const reflection::Object* objectDef, const Table* table,
-                        bool useStringPooling) {
+                        BuildOptions build) {
   if (table == nullptr) {
     return 0;
   }
   const auto* fields = objectDef->fields();
-  auto offsets = std::vector<uoffset_t>(fields->size());
+  auto offsets = OffsetVector<uoffset_t>(fields->size(), build.budget);
   for (uoffset_t i = 0; i < fields->size(); i++) {
-    offsets[i] = copyFieldOffset(fbb, schema, objectDef, table, fields->Get(i),
-                                 useStringPooling);
+    offsets[i] =
+        copyFieldOffset(fbb, schema, objectDef, table, fields->Get(i), build);
   }
   const auto start = fbb.StartTable();
   for (uoffset_t i = 0; i < fields->size(); i++) {

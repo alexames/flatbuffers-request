@@ -110,6 +110,7 @@ cpp_library(
             Describe.cpp
             Edit.cpp
             ElementIndex.hpp
+            BuilderBudget.hpp
             ApplyInternal.hpp
             ApplyPut.cpp
             Plan.cpp
