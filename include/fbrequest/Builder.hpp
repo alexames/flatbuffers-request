@@ -2,8 +2,11 @@
 #include <concepts>
 #include <expected>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -33,9 +36,41 @@ class Value {
   Value(const char* value) : Value(std::string_view(value)) {}
   Value(std::nullptr_t) = delete;
 
+  // A span replaces an entire scalar or string vector. Copy the elements,
+  // including the characters of string views, before returning.
+  template <class T, size_t N>
+    requires(std::integral<T> || std::floating_point<T>
+             || std::same_as<std::remove_cv_t<T>, std::string>
+             || std::same_as<std::remove_cv_t<T>, std::string_view>)
+  Value(std::span<T, N> values) : data_(copyElements(values)) {}
+
+  // One finished table buffer. The destination schema is checked at put.
+  [[nodiscard]] static Value table(std::span<const uint8_t> bytes) {
+    return Value(ByteBuffer(bytes.begin(), bytes.end()));
+  }
+
  private:
   friend struct detail::ValueEncoder;
-  std::variant<bool, int64_t, uint64_t, double, std::string> data_;
+  explicit Value(ByteBuffer table) : data_(std::move(table)) {}
+
+  template <class T, size_t N>
+  static auto copyElements(std::span<T, N> values) {
+    if constexpr (std::same_as<std::remove_cv_t<T>, bool>)
+      return std::vector<bool>(values.begin(), values.end());
+    else if constexpr (std::signed_integral<T>)
+      return std::vector<int64_t>(values.begin(), values.end());
+    else if constexpr (std::unsigned_integral<T>)
+      return std::vector<uint64_t>(values.begin(), values.end());
+    else if constexpr (std::floating_point<T>)
+      return std::vector<double>(values.begin(), values.end());
+    else
+      return std::vector<std::string>(values.begin(), values.end());
+  }
+
+  std::variant<bool, int64_t, uint64_t, double, std::string, std::vector<bool>,
+               std::vector<int64_t>, std::vector<uint64_t>, std::vector<double>,
+               std::vector<std::string>, ByteBuffer>
+      data_;
 };
 
 [[nodiscard]] std::expected<Request, Error> put(

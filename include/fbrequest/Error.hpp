@@ -65,4 +65,8 @@ struct Error {
   std::string path{};
   std::vector<std::size_t> operations{};
 };
+
+// Human-readable diagnostic without a program prefix or trailing newline.
+// Use Error's fields directly for control flow.
+[[nodiscard]] std::string toString(const Error& error);
 }  // namespace fbrequest

@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
+- `toString(const Error&)` formats checked errors with the same context
+  and operation indices as the CLI.
+
 - Retain a verified request with `Request(view)`. The CLI accepts a
   single text request with `--request-file` or a bound envelope with
   `--replay ID`. Stdin remains available for the document.
@@ -24,6 +27,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Typed `put` operations now accept scalar and string spans for whole
+  vectors and `Value::table` for a finished replacement table.
+
 - `tokenize` now separates words on tabs, CR and LF as well as spaces.
   A patch opening brace begins the value even when adjacent to a word.
   Editor integrations can use `valueOffset` to preserve the exact suffix.
@@ -36,6 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
   fidelity diagnostics.
+
+- A malformed FlexBuffers payload in a replayed put can now return
+  `InvalidValue` from checked edits. Callers handling `Refused` should
+  handle this code too. Low-level `tryApplyRequest` still returns `Refused`.
 
 - The CLI now replaces an in-place file after successfully closing a
   temporary sibling. A symlink destination for `--in-place` or an
