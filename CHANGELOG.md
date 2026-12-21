@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
+  reuse root-relative paths in scoped patches.
+
 - `toString(const Error&)` formats checked errors with the same context
   and operation indices as the CLI.
 
@@ -30,6 +33,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tokenize` now separates words on tabs, CR and LF as well as spaces.
   A patch opening brace begins the value even when adjacent to a word.
   Editor integrations can use `valueOffset` to preserve the exact suffix.
+
+- Targeting the builder's own scope by string, as in
+  `PatchBuilder(s, "a").remove("")`, still returns `InvalidPath`. The message
+  changed from "invalid edit path" to "edit must target a descendant of the
+  patch scope".
 
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
