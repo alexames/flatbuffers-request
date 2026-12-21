@@ -52,6 +52,7 @@ cpp_library(
             fbrequest/Path.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
+            fbrequest/Tokens.hpp
         PRIVATE
             Builder.cpp
             Edit.cpp

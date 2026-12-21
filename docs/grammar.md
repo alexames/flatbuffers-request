@@ -41,6 +41,14 @@ library itself. A value
 of the wrong kind is refused rather than coerced, so an enum takes its
 ORDINAL and not its name: a name would read as 0.
 
+## Editing incomplete text
+
+The standalone fbrequest/Tokens.hpp header provides constexpr tokenize.
+It separates the first two space-delimited words and preserves the exact
+value suffix and its starting byte index. Tabs remain part of a word.
+This intentionally accepts incomplete input so editors can rewrite values
+without disturbing surrounding formatting. Never use it for validation.
+
 ## Inspecting text
 
 The schema-free split function borrows the operation, path and value from a
