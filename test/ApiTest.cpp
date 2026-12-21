@@ -6,6 +6,26 @@
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 using namespace fbrequest;
+TEST(Replay, VerifiesSchemaIdentityBeforeExposingOriginalBytes) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
+  parser.Serialize();
+  auto request = fbrequest::parse(
+      *reflection::GetSchema(parser.builder_.GetBufferPointer()), "put x 1");
+  ASSERT_TRUE(request);
+  auto envelope = bindSchema(request->view(), "example/1");
+  ASSERT_TRUE(envelope);
+  auto replay = readBound(*envelope, "example/1");
+  ASSERT_TRUE(replay);
+  EXPECT_TRUE(std::ranges::equal(replay->bytes(), request->bytes()));
+  EXPECT_EQ(readBound(*envelope, "example/2").error().code,
+            ErrorCode::SchemaMismatch);
+  EXPECT_FALSE(readBound(request->bytes(), "example/1"));
+  EXPECT_TRUE(RequestView::fromBytes(request->bytes()));
+  envelope->resize(7);
+  EXPECT_FALSE(readBound(*envelope, "example/1"));
+}
+
 TEST(RequestGrammar, RequiresTokenBoundariesAndRootTable) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; xs:[int]; }"));

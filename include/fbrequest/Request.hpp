@@ -1,10 +1,13 @@
 #pragma once
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "fbrequest/Error.hpp"
 #include "fbrequest/FlatbufferRequest_generated.h"
 
 namespace fbrequest {
@@ -52,4 +55,12 @@ class Request {
   explicit Request(ByteBuffer bytes) : bytes_(std::move(bytes)) {}
   ByteBuffer bytes_;
 };
+// Bind a caller-chosen, versioned schema identifier to a serialized request.
+// The envelope uses the FBRQ identifier. readBound borrows the envelope bytes.
+[[nodiscard]] std::expected<ByteBuffer, Error> bindSchema(
+    RequestView request, std::string_view schemaId);
+[[nodiscard]] std::expected<RequestView, Error> readBound(
+    std::span<const uint8_t> bytes, std::string_view expectedSchemaId);
+std::expected<RequestView, Error> readBound(ByteBuffer&&,
+                                            std::string_view) = delete;
 }  // namespace fbrequest
