@@ -153,8 +153,9 @@ The replacement preserves stored defaults and removes previous fields
 omitted from the new table. Use a scoped patch for partial edits.
 
 Struct maps currently update selected members, while replacing a whole
-vector of structs requires complete images. A future typed struct API
-needs distinct operations for those two cases. Use a parsed request for
+vector of structs requires complete images. Combine typed member writes
+with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
+Use a parsed request for
 struct maps, fixed arrays or whole table and struct lists.
 
 ## Inspect and format a request
