@@ -31,6 +31,29 @@ class InsertTest : public ::testing::Test {
   ByteBuffer input;
 };
 
+TEST_F(InsertTest, MissingValuesPointToTheEndOrPatchDelimiter) {
+  for (std::string_view text : {"insert i32_vector[0]", "put i32_vector[0]  ",
+                                "patch {insert i32_vector[0]}",
+                                "patch {put i32_vector[0] ; delete i32}"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(*schema, text);
+    ASSERT_FALSE(request);
+    const auto& error = request.error();
+    EXPECT_EQ(error.code, ErrorCode::InvalidValue);
+    EXPECT_EQ(error.message, "missing value");
+    EXPECT_EQ(error.path, "i32_vector[0]");
+    const auto delimiter = text.find_first_of(";}");
+    EXPECT_EQ(error.position, std::min(delimiter, text.size()));
+    if (delimiter != text.npos)
+      EXPECT_EQ(error.operations, std::vector<size_t>{0});
+  }
+  for (auto text : {"put unknown", "insert i32", "insert i32_vector[0]4"}) {
+    auto request = parse(*schema, text);
+    ASSERT_FALSE(request);
+    EXPECT_EQ(request.error().code, ErrorCode::InvalidPath);
+  }
+}
+
 TEST_F(InsertTest, MatchesVectorModelAtEachBoundary) {
   for (size_t index = 0; index <= 3; ++index) {
     auto name = "i32_vector[" + std::to_string(index) + "]";

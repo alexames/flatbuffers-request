@@ -147,13 +147,20 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
                                        Operation operation) {
   auto path =
       parseEditPath(*schema, startObject, *requestString, operation, context);
-  if (!path || requestString->find_first_of(" \t\r\n") != 0)
+  if (!path) return std::nullopt;
+  const auto before = requestString->size();
+  skipWhitespace(*requestString);
+  if (requestString->empty() || requestString->starts_with(';')
+      || requestString->starts_with('}')) {
+    context.at(*requestString, fbrequest::ErrorCode::InvalidValue,
+               "missing value");
     return std::nullopt;
+  }
+  if (requestString->size() == before) return std::nullopt;
   auto offsets = fbb.CreateVector(path->offsets);
   const auto* type = path->field->type();
   const auto* typeObject = path->object;
   const bool elementInVector = path->element;
-  skipWhitespace(*requestString);
   context.at(*requestString, fbrequest::ErrorCode::InvalidValue,
              "value does not match the field type or range");
   assert(not elementInVector or type->base_type() == reflection::Vector

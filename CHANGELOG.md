@@ -34,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- With a valid target, `put` and `insert` now report `InvalidValue` for
+  a missing value and point to the end of input or the patch delimiter.
+  A bare `put` target previously reported `InvalidPath`.
+
 - Typed `put` operations now accept scalar and string spans for whole
   vectors and `Value::table` for a finished replacement table.
 
