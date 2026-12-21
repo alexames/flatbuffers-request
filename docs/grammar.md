@@ -19,7 +19,9 @@ value       = json-scalar | json-string | json-object | json-array ;
 `field-name` and `union-member` are identifiers from the target schema. `index`
 is a non-negative decimal integer that fits 32 bits; a sign, a bracket that does
 not hold a whole index, and an index into something that is not a vector or an
-array are refused. Nothing may follow the operation but whitespace.
+array are refused. Put and delete require whitespace before the path, and put requires
+whitespace between its path and value, even after a closing bracket.
+Embedded NULs are invalid. Nothing may follow the operation but whitespace.
 
 `value` is parsed as JSON against the field's type:
 tables, union members and vectors of tables go through the FlatBuffers JSON

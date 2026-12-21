@@ -29,6 +29,13 @@
 Splitting parse from apply means a request can be serialized, logged, sent over
 a wire, or replayed — apply is a pure function of `(schema, source, request)`.
 
+## Serialized storage
+
+Request::fromBytes owns a verified request and accepts a moved byte vector.
+RequestView::fromBytes borrows aligned storage. Keep those bytes unchanged
+and alive while using the view. Both check the wire envelope and operation
+tag. Application checks the paths and payloads against the chosen schema.
+
 ## Reporting what was written
 
 Apply resolves a request's path against the schema and the source, and checks
@@ -242,10 +249,3 @@ test/matchers/       schema-aware FlatBuffer/Flexbuffer equality matchers
 The build uses the [`targets`](https://github.com/alexames/targets) CMake helper
 library (`flatbuffer_cpp_library`, `cpp_library`, `cpp_test`), matching the
 Composer engine it was extracted from.
-
-## Serialized storage
-
-Request::fromBytes owns a verified request and accepts a moved byte vector.
-RequestView::fromBytes borrows aligned storage. Keep those bytes unchanged
-and alive while using the view. Both check the wire envelope and operation
-tag. Application checks the paths and payloads against the chosen schema.
