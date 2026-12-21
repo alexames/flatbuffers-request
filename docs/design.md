@@ -86,6 +86,60 @@ expected identifier and returns a view into the original storage. Raw and
 bound readers are distinct. This detects accidental mismatches and does not
 authenticate the sender. Keep existing raw logs with their original schema.
 
+## Selecting a document root
+
+Keep one declared root table per binary reflection schema. Defer a runtime
+root override. A path and a verified document currently identify their
+root by schema instance. Changing only the root used by the editor would
+let a path verified for one table write a different field at the same
+vtable offset. Two tables can even have identical layouts.
+
+For applications with multiple standalone tables, share the definitions
+and give each document type a small schema file.
+
+```fbs
+// types.fbs
+namespace app;
+table Player { score:int; }
+table Game { turn:int; }
+```
+
+```fbs
+// player.fbs
+include "types.fbs";
+root_type app.Player;
+file_identifier "PLAY";
+```
+
+```fbs
+// game.fbs
+include "types.fbs";
+root_type app.Game;
+file_identifier "GAME";
+```
+
+Run `flatc -b --schema player.fbs game.fbs`. Load the appropriate
+`.bfbs` with `SchemaBuffer::fromBytes`. A rootless collection of definitions
+cannot serve as a document schema. Use the same instance for parsing,
+path resolution, inspection, patch construction, verification, editing and
+copying. A patch scope selects a nested value within that document.
+
+Choose the schema from trusted application context. Structural verification
+alone cannot distinguish these two examples. When the input format requires
+a file identifier, check it separately before editing. Finishing an edit or
+buffer copy emits the declared identifier. Give each root its own versioned
+replay identity, such as `app.Player/1` and `app.Game/1`. Raw offset
+requests cannot detect the wrong root.
+
+Reconsider a runtime selector if applications must consume a single
+rootless artifact. It would need a shared context binding the schema,
+root and output identifier across all the operations above. Resolve the
+root by qualified name in that schema, reject unknown tables, structs
+and foreign descriptors, and compare paths and verified views by both
+schema and root. An alternate root would require an explicit identifier
+policy and a separate replay identity. Existing schema-only calls would
+continue to use the declared root.
+
 ## Why offset paths, not field names
 
 The parsed `Request` records numeric vtable offsets rather than field names, so
