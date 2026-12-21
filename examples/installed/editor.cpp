@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -10,6 +11,23 @@
 
 namespace {
 using namespace fbrequest;
+
+// Preserve read failures. For this widget a reachable default has a
+// value, a missing parent has none and a different scalar kind is an error.
+struct Score {
+  bool stored;
+  std::optional<int64_t> value;
+};
+std::expected<Score, Error> readScore(DocumentView doc, const Path& path) {
+  auto field = doc.get(path);
+  if (!field) return std::unexpected(field.error());
+  if (auto number = std::get_if<int64_t>(&field->value))
+    return Score{field->stored, *number};
+  if (std::holds_alternative<std::monostate>(field->value))
+    return Score{false, {}};
+  return std::unexpected(
+      Error{ErrorCode::InvalidValue, "score requires a signed integer"});
+}
 
 // A small editor for the schema below. Invalid paths or absent parents
 // disable the widget. A reachable object may have no stored fields.
@@ -68,7 +86,8 @@ std::optional<std::vector<uint32_t>> matchingRows(DocumentView document,
 int main() {
   flatbuffers::Parser parser;
   if (!parser.Parse(R"(
-    table Row { id:int (key); score:int = 5; }
+    enum Rank:ubyte { Basic, Premium = 4 }
+    table Row { id:int (key); score:int = 5; rank:Rank = Premium; }
     table Panel { rows:[Row]; child:Panel; }
     root_type Panel;
   )"))
@@ -112,20 +131,50 @@ int main() {
   if (!row) return 7;
   auto fields = storedFields(*document, *row);
   if (!fields || *fields != std::vector<std::string_view>{"id"}) return 8;
-  auto score = document->get("rows[0].score");
-  if (!score || score->stored || std::get<int64_t>(score->value) != 5) return 9;
+  auto scorePath = row->append("score");
+  auto rank = row->append("rank");
+  auto unreachable = missing->append("[0].score");
+  if (!scorePath || !rank || !unreachable) return 9;
+  auto score = readScore(*document, *scorePath);
+  auto absent = readScore(*document, *unreachable);
+  auto wrong = readScore(*document, *rank);
+  if (!score || score->stored || score->value != 5 || !absent || absent->value
+      || wrong || wrong.error().code != ErrorCode::InvalidValue)
+    return 14;
+
+  // For this unsigned enum the descriptor index belongs to the schema
+  // and the ordinal is a value, not a position in the list of names.
+  auto index = rank->field().type()->index();
+  auto value = document->get(*rank);
+  if (index < 0 || !value) return 15;
+  auto ordinal = std::get_if<uint64_t>(&value->value);
+  auto definition =
+      schema.enums()->Get(static_cast<flatbuffers::uoffset_t>(index));
+  if (!ordinal || *ordinal > UINT8_MAX) return 16;
+  auto member =
+      definition->values()->LookupByKey(static_cast<int64_t>(*ordinal));
+  if (!member || member->name()->string_view() != "Premium") return 17;
+
+  const auto* data = parser.builder_.GetBufferPointer();
+  ByteBuffer copy(data, data + parser.builder_.GetSize());
+  auto foreign =
+      resolvePath(*reflection::GetSchema(copy.data()), scorePath->text());
+  if (!foreign) return 18;
+  auto mismatch = readScore(*document, *foreign);
+  if (mismatch || mismatch.error().code != ErrorCode::SchemaMismatch) return 19;
 
   // Only edit an unambiguous selection. Use the original verified view.
-  auto selected =
-      path->append("[" + std::to_string(defaults->front()) + "].score");
-  if (!selected) return 10;
-  auto update = put(*selected, 7);
+  auto parent = path->append("[" + std::to_string(defaults->front()) + "]");
+  if (!parent) return 10;
+  auto selected = parent->append("score");
+  if (!selected || !selected->isDescendantOf(*parent)) return 20;
+  auto update = PatchBuilder(document->schema(), parent->text())
+                    .put(*selected, 7)
+                    .finish();
   if (!update) return 11;
   flatbuffers::FlatBufferBuilder scratch;
   auto edited = editInto(scratch, *document, update->view());
   if (!edited) return 12;
-  auto changed = edited->get(*selected);
-  return changed && changed->stored && std::get<int64_t>(changed->value) == 7
-             ? 0
-             : 13;
+  auto changed = readScore(*edited, *selected);
+  return changed && changed->stored && changed->value == 7 ? 0 : 13;
 }
