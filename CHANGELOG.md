@@ -39,9 +39,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   This also affects scalar reads. Keep a named `Path` when borrowing its
   text or offsets.
 
-- `Builder.hpp` no longer imports the global `serialized` namespace.
-  Switch to `fbrequest::wire`.
-
 ## [0.6.0] - 2026-12-20
 
 ### Added

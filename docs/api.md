@@ -56,8 +56,23 @@ that source. Use `edit` to perform both checks.
 
 Use `EditOptions` for string pooling and edit limits. Individual copy and
 low-level builder calls take a single pooling flag, defaulting to false.
-An `expected` result carries a diagnostic when the caller can act on
-different errors. For wrapper diagnostics, pass an explicit `ErrorCode`
+
+### Choosing a result type
+
+- Predicates such as `verifyBuffer` return `bool`.
+- Probes return `std::optional<T>` when the caller only needs a usable
+  result or absence. This includes `resolvePath`, `Path::append`, `split`,
+  `RequestView::fromBytes` and `Request::fromBytes`.
+- Checked operations such as `edit`, `get` and `copyBuffer` return
+  `std::expected<T, Error>` when failures call for different actions.
+- Builder operations use FlatBuffers offsets or an application outcome.
+  Both `tryCopyTable` overloads return a null offset if the caller cannot
+  attach the result to a parent. The span overload verifies input first
+  and keeps that same builder contract. To distinguish malformed input
+  from a fidelity refusal, call `DocumentView::fromBytes` first and pass
+  the verified view to `tryCopyTable`, or use `copyBuffer` for an owned copy.
+
+For wrapper diagnostics, pass an explicit `ErrorCode`
 and an owned message, for example
 `Error{ErrorCode::InvalidArgument, std::string("Unknown field ") + name}`
 where `name` is a string. Use `std::optional<Error>` for no failure.
@@ -73,7 +88,7 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
   For schema identity diagnostics use a bound envelope and `readBound`.
 - `copyBuffer` returns `InvalidSchema` for a missing table root,
   `InvalidSource` for invalid bytes and `Refused` for a layout that cannot
-  be copied faithfully. Low-level `tryCopyTable` returns a null offset on failure.
+  be copied faithfully.
 
 ## Typed values
 
