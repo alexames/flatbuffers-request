@@ -139,7 +139,8 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
     std::string_view* path, const reflection::Type** outType,
     const reflection::Object** outObject, bool* outElementInVector,
     const reflection::Object* startObject = nullptr, bool writing = false,
-    bool* outInsideStruct = nullptr) {
+    bool* outInsideStruct = nullptr,
+    const reflection::Field** lastField = nullptr) {
   *outType = nullptr;
   // Paths inside a patch's nested operations are relative to the patched
   // subobject rather than the root table.
@@ -176,6 +177,7 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
     if (isUnionDiscriminator(*field)) {
       return std::nullopt;
     }
+    if (lastField) *lastField = *field;
     offsets.push_back(field->offset());
 
     auto type = *outType = field->type();
@@ -636,4 +638,32 @@ std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
   auto request = parse(*schema, text);
   if (!request) return std::nullopt;
   return std::move(*request).release();
+}
+
+std::optional<fbrequest::Path> fbrequest::resolvePath(
+    const reflection::Schema& schema, std::string_view text) {
+  if (!schema.root_table() || schema.root_table()->is_struct() || text.empty()
+      || text.find_first_of(" \t\r\n") != std::string_view::npos)
+    return std::nullopt;
+  Path result;
+  result.schema_ = &schema;
+  result.text_ = text;
+  const reflection::Type* type = nullptr;
+  FlatBufferBuilder builder;
+  auto path = parseFlatbufferOffsetPath(
+      builder, &schema, &text, &type, &result.object_, &result.element_,
+      nullptr, false, nullptr, &result.field_);
+  if (!path || !text.empty()) return std::nullopt;
+  const auto* vector = flatbuffers::GetTemporaryPointer(builder, *path);
+  result.offsets_.assign(vector->begin(), vector->end());
+  return result;
+}
+
+std::optional<fbrequest::Path> fbrequest::Path::append(
+    std::string_view relative) const {
+  if (relative.empty()) return std::nullopt;
+  auto combined = text_;
+  if (!relative.starts_with("[")) combined += '.';
+  combined.append(relative);
+  return resolvePath(*schema_, combined);
 }
