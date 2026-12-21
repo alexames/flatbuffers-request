@@ -105,6 +105,30 @@ static bool planStoredScalars(const reflection::Schema* schema,
   return true;
 }
 
+// Scalar fields and elements of scalar vectors are emitted in the same
+// field order as a deep copy. Union tags, on the other hand, are written
+// alongside their payload by the edit builders and separately by a copy.
+// Keep the normalizing copy for these and for composite replacements.
+static bool directFinalPath(const reflection::Object* root,
+                            std::span<const uint32_t> path) {
+  if (path.empty() || path.size() > 2) return false;
+  const auto* field = fieldAtOffset(root, path.front());
+  if (!field || field->offset64()) return false;
+  const auto* type = field->type();
+  if (path.size() == 1 ? !IsScalar(type->base_type())
+                       : (type->base_type() != reflection::Vector
+                          || !IsScalar(type->element())))
+    return false;
+  for (const auto* candidate : *root->fields())
+    if (isDiscriminator(candidate)) return false;
+  return true;
+}
+
+struct FinalWrite {
+  FlatBufferBuilder& builder;
+  uoffset_t root = 0;
+};
+
 // Applies each operation in `updates` (prefixing its offsets with `prefix`) to
 // the running table, leaving the accumulated flatbuffer in `result`. The first
 // operation reads `sourceTable`; each subsequent one reads the previous
@@ -114,8 +138,9 @@ static bool planStoredScalars(const reflection::Schema* schema,
 // would edit. An operation that is NotStored builds nothing and leaves the
 // running table as it was, and the rest are still checked, so that a later
 // Refused one is not reported as NotStored; the list then answers NotStored.
-// `result` is meaningful only for Applied, and is left empty where no
-// operation built anything.
+// Only the outer list may write the last operation directly into final.
+// Otherwise result holds the last successful intermediate, even when a
+// missing delete requires a parent to continue checking for refusals.
 //
 // Charge the live patch intermediates to the cumulative growth guard.
 // The per-vector cap remains unchanged across siblings and nested patches.
@@ -125,7 +150,7 @@ static ApplyOutcome applyOperationList(
     const Vector<fbrequest::wire::Operation>* updateTypes,
     const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
     GrowthBudget budget, flatbuffers::DetachedBuffer& result,
-    std::vector<size_t>* failed) {
+    std::vector<size_t>* failed, FinalWrite* final = nullptr) {
   const auto* rootDef = schema->root_table();
 
   // An empty update list names no edit. It answers a standalone copy of the
@@ -152,6 +177,10 @@ static ApplyOutcome applyOperationList(
   };
   for (uoffset_t i = 0; i < updates->size(); i++) {
     const auto* operation = updates->Get(i);
+    // After classifying the last child there can be no later failure.
+    // A previous missing delete still forbids touching the caller's builder.
+    const bool commit =
+        final && i + 1 == updates->size() && outcome == ApplyOutcome::Applied;
     // Keep the first missing delete unless a later refusal takes precedence.
     const auto record = [&](ApplyOutcome status,
                             std::vector<size_t> child = {}) {
@@ -202,6 +231,11 @@ static ApplyOutcome applyOperationList(
           std::memcpy(result.data() + offset, bytes.data(), GetTypeSize(type));
           break;
         }
+        if (commit && directFinalPath(rootDef, path)) {
+          final->root = applyRequestPut(final->builder, schema, rootDef, source,
+                                        payload, path, useStringPooling);
+          return ApplyOutcome::Applied;
+        }
         FlatBufferBuilder builder;
         builder.Finish(
             Offset<Table>(applyRequestPut(builder, schema, rootDef, source,
@@ -224,6 +258,11 @@ static ApplyOutcome applyOperationList(
         if (deleteOutcome == ApplyOutcome::NotStored) {
           outcome = ApplyOutcome::NotStored;
           break;
+        }
+        if (commit && directFinalPath(rootDef, path)) {
+          final->root = applyRequestDelete(final->builder, schema, rootDef,
+                                           source, path, useStringPooling);
+          return ApplyOutcome::Applied;
         }
         FlatBufferBuilder builder;
         builder.Finish(Offset<Table>(applyRequestDelete(
@@ -315,13 +354,17 @@ fbrequest::ApplyResult applyRequestPatch(
                                 useStringPooling, budget, failed))
     return *batch;
   auto result = flatbuffers::DetachedBuffer{};
+  FinalWrite final{fbb};
   const auto outcome = applyOperationList(
       schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
-      patch->updates_type(), updates, useStringPooling, budget, result, failed);
+      patch->updates_type(), updates, useStringPooling, budget, result, failed,
+      &final);
   if (outcome != ApplyOutcome::Applied) {
     return {0, outcome};
   }
+
+  if (final.root) return {final.root, ApplyOutcome::Applied};
 
   // Fold the accumulated result into the caller's builder.
   return {

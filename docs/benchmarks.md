@@ -92,6 +92,46 @@ Repeated writes to one target and sequential deletes stay on the ordered
 path. Their allocation counts and bytes are unchanged. Timings include
 normal run-to-run variation.
 
+## Final writes in ordered patches
+
+The last scalar write or deletion at the root, or an edit of one scalar
+vector element there, can build directly into the caller's destination.
+This requires successful classification of every operation, including
+the last one. An earlier missing delete prevents publication. Nested
+lists, composite final values and roots with union discriminators keep
+the final deep copy to preserve field order and pooling. Stored sibling
+batches keep their private intermediate through the final copy.
+
+For the baseline, build commit `496589e` with the same options as above.
+It includes the counters before enabling direct final writes. The
+`scratch_written` column counts the finished size of each newly built
+intermediate once. `output_written` counts the finished destination size.
+Their sum measures serialized document bytes written. It excludes builder
+reallocation copies, in-place scalar stores, and reads. The scratch counter
+is compiled into the library only in benchmark builds.
+
+These are medians of three runs on the same Windows x64 Release setup.
+Peak is combined live allocation bytes. Overlap writes the same scalar
+repeatedly. Sequential deletes repeatedly remove element zero.
+
+| Vector | Scenario | Edits | Written before | Written after | Peak before | Peak after | Before us | After us |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 KiB | overlap | 1 | 8336 | 4168 | 11288 | 6160 | 1.48 | 1.04 |
+| 4 KiB | overlap | 4 | 20840 | 16672 | 11288 | 11280 | 5.42 | 4.23 |
+| 4 KiB | sequential | 1 | 8328 | 4164 | 11288 | 6156 | 1.37 | 0.94 |
+| 4 KiB | sequential | 4 | 20812 | 16652 | 11288 | 11276 | 4.38 | 3.88 |
+| 1 MiB | overlap | 1 | 2097296 | 1048648 | 2100248 | 1050640 | 476.96 | 237.18 |
+| 1 MiB | overlap | 4 | 5243240 | 4194592 | 2100248 | 2100240 | 1108.87 | 949.11 |
+| 1 MiB | sequential | 1 | 2097288 | 1048644 | 2100248 | 1050636 | 443.95 | 240.88 |
+| 1 MiB | sequential | 4 | 5243212 | 4194572 | 2100248 | 2100236 | 1223.13 | 1012.69 |
+
+One-child patches avoid the entire intermediate. Longer lists save one
+full document write but still keep consecutive intermediate buffers alive
+together, so their peak changes little. Reusing scratch capacity could
+reduce allocations further, but would still require separate live storage
+for the current input and next result. Sharing subtrees across buffers
+would require changing the self-contained output representation.
+
 ## Historical baseline
 
 The original fixture below had no child table and tracked only the
