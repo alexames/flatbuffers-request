@@ -70,3 +70,8 @@ a one-line `TestArgs(...)`.
 This library deliberately depends on FlatBuffers reflection internals; see
 [docs/design.md](docs/design.md) before proposing changes that touch the
 apply/parse core, and note the FlatBuffers-version coupling described there.
+
+The RequestProperties suite replays a fixed sequence of scalar updates through
+the typed builder, text parser and serialized request view. Compare results
+with the generated schema verifier and sequential edits. Keep the seed fixed
+so failures can be reproduced in the sanitizer job.
