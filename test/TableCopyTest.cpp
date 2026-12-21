@@ -54,6 +54,7 @@ constexpr auto kSchema = R"fbs(
     nested: [ubyte] (nested_flatbuffer: "Leaf");
     leaves: [Leaf];
     wides32: [Wide] (offset64);
+    counts: [uint] (vector64);
   }
 
   table Root {
@@ -615,6 +616,43 @@ TEST_F(TableCopyTest, ChecksSourceAlignmentBeforeAccessingStoredFields) {
     SCOPED_TRACE(shapeName(shape));
     check(source(std::array{shape}, {}, {}), true);
   }
+}
+
+TEST_F(TableCopyTest, ReadsVector64ElementsWithoutPermittingWrites) {
+  const auto input = buffer("Root", R"({"holder":{"counts":[0,42],
+      "wides64":[{"a":13,"b":14}]}})");
+  const auto vector = resolvePath(*schema_, "holder.counts");
+  ASSERT_TRUE(vector);
+  EXPECT_EQ(vector->type(), reflection::Vector64);
+  const auto element = vector->append("[1]");
+  ASSERT_TRUE(element);
+  EXPECT_EQ(element, resolvePath(*schema_, "holder.counts[1]"));
+  EXPECT_TRUE(element->isElement());
+  EXPECT_EQ(element->type(), reflection::UInt);
+  auto value = get(*element, input);
+  ASSERT_TRUE(value && value->stored);
+  EXPECT_EQ(std::get<uint64_t>(value->value), 42U);
+  EXPECT_EQ(exists(*schema_, input, "holder.counts[0]"), true);
+
+  auto member = get(*schema_, input, "holder.wides64[0].b");
+  ASSERT_TRUE(member && member->stored);
+  EXPECT_EQ(std::get<int64_t>(member->value), 14);
+  auto missing = buffer("Root", R"({"holder":{}})");
+  EXPECT_EQ(exists(*element, missing), false);
+  for (auto suffix : {"[2]", "[4294967295]"}) {
+    auto outside = vector->append(suffix);
+    ASSERT_TRUE(outside);
+    EXPECT_EQ(exists(*outside, input), false);
+    auto absent = get(*outside, input);
+    ASSERT_TRUE(absent);
+    EXPECT_FALSE(absent->stored);
+  }
+  EXPECT_FALSE(vector->append("[4294967296]"));
+  EXPECT_FALSE(parse(*schema_, "put holder.counts[0] 3"));
+  EXPECT_FALSE(parse(*schema_, "delete holder.counts[0]"));
+  EXPECT_FALSE(parse(*schema_, "put holder.counts [1,2]"));
+  EXPECT_FALSE(put(*schema_, "holder.wides64[0].a", 3));
+  EXPECT_FALSE(fbrequest::remove(*schema_, "holder.counts[0]"));
 }
 
 TEST_F(TableCopyTest, KeepsEveryFieldARequestDoesNotEdit) {

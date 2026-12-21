@@ -163,6 +163,7 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
     auto type = *outType = field->type();
     switch (type->base_type()) {
       case reflection::Array:
+      case reflection::Vector64:
       case reflection::Vector: {
         if (advanceOver(*path, "[")) {
           // Getting a path to a specific element in the vector. A bracket
