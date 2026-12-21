@@ -14,10 +14,12 @@
 namespace fbrequest {
 class Value {
  public:
-  Value(bool value) : data_(value) {}
+  template <std::same_as<bool> T>
+  Value(T value) : data_(value) {}
   template <std::signed_integral T>
   Value(T value) : data_(static_cast<int64_t>(value)) {}
   template <std::unsigned_integral T>
+    requires(!std::same_as<T, bool>)
   Value(T value) : data_(static_cast<uint64_t>(value)) {}
   template <std::floating_point T>
   Value(T value) : data_(static_cast<double>(value)) {}

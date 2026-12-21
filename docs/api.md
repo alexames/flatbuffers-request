@@ -20,6 +20,19 @@ CMAKE_PREFIX_PATH pointing at the installation and FlatBuffers.
 | Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
 | Schema, source span and text path | get, exists | ReadResult or presence flag, or Error |
 
+## Typed values
+
+Both `put` and `PatchBuilder::put` accept actual booleans, numbers and
+narrow strings. A non-null `const char*` is a null-terminated string.
+Use `std::string_view` for a specific length. Other pointers, including
+wide and `char8_t` string literals, cannot implicitly become booleans.
+
+Individual character values, including `char`, signed and unsigned
+characters, `wchar_t` and the Unicode character types, retain their
+integral code unit value. This keeps byte-sized integers usable on
+platforms where they alias character types. Use `"a"` for a string and
+`'a'` for a numeric code unit.
+
 ## Lifetime and validation
 
 Verify an external reflection schema with reflection::VerifySchemaBuffer

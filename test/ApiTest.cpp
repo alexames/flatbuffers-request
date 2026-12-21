@@ -236,6 +236,64 @@ TEST(RequiredFields, RejectsAbsentDeletedAndSynthesizedFields) {
   }
 }
 
+namespace {
+template <typename T>
+concept SingleValue = requires(const reflection::Schema& schema, T value) {
+  put(schema, "field", value);
+};
+template <typename T>
+concept PatchValue =
+    requires(PatchBuilder& patch, T value) { patch.put("field", value); };
+
+template <typename T>
+constexpr bool rejectedValue =
+    !std::is_constructible_v<Value, T> && !SingleValue<T> && !PatchValue<T>;
+
+static_assert(rejectedValue<int*>);
+static_assert(rejectedValue<void*>);
+static_assert(rejectedValue<decltype(L"false")>);
+static_assert(rejectedValue<decltype(u8"x")>);
+static_assert(rejectedValue<decltype(u"x")>);
+static_assert(rejectedValue<decltype(U"x")>);
+static_assert(rejectedValue<std::nullptr_t>);
+static_assert(SingleValue<bool> && PatchValue<bool>);
+static_assert(SingleValue<const char*> && PatchValue<const char*>);
+static_assert(SingleValue<int8_t> && PatchValue<uint8_t>);
+}  // namespace
+
+TEST(TypedRequests, DistinguishesBooleansStringsAndCharacterCodes) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table Root { flag:bool; text:string; code:int; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  EXPECT_FALSE(put(schema, "flag", "false"));
+  EXPECT_FALSE(PatchBuilder(schema).put("flag", "false").finish());
+  auto single = put(schema, "flag", true);
+  ASSERT_TRUE(single);
+  auto first = edit(schema, input, single->view());
+  ASSERT_TRUE(first);
+  EXPECT_TRUE(std::get<bool>(get(schema, *first, "flag")->value));
+  auto patch = PatchBuilder(schema)
+                   .put("flag", false)
+                   .put("text", "false")
+                   .put("code", 'a')
+                   .finish();
+  ASSERT_TRUE(patch);
+  auto result = edit(schema, *first, patch->view());
+  ASSERT_TRUE(result);
+  EXPECT_FALSE(std::get<bool>(get(schema, *result, "flag")->value));
+  EXPECT_EQ(std::get<std::string_view>(get(schema, *result, "text")->value),
+            "false");
+  EXPECT_EQ(std::get<int64_t>(get(schema, *result, "code")->value),
+            int64_t{'a'});
+}
+
 TEST(TypedRequests, ConstructsAndAppliesScopedOperationsWithoutText) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
