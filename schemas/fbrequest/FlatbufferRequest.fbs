@@ -1,9 +1,9 @@
 // Schema for serialized FlatbufferRequest operations (put / patch / delete / insert).
 //
-// A Request wraps a single Operation. Put stores a payload plus the
-// reflection offset path to the target field; Patch carries a nested list of
-// operations applied relative to a subobject; Delete removes the field or
-// vector element identified by its offset path.
+// A Request wraps a single Operation. Put and Insert store a payload and
+// a reflection offset path. Insert adds an element at the given index.
+// Patch carries operations relative to a subobject. Delete removes the
+// field or vector element identified by its offset path.
 //
 // A put's payload is a flatbuffer whose root is the table it writes, for a
 // table, a union member or an element of a vector of tables; a flexbuffer

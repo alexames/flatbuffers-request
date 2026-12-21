@@ -435,6 +435,7 @@ TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
   for (
       auto text :
       {R"(patch {patch child {put value 18446744073709551615; put text "a\x00\xFF\n\"\\"}; delete list[00]})",
+       R"(patch {put child.value 0xF; insert list[0] {text:"added"}})",
        R"(put pt {x:3,y:1.2345678901234567})",
        R"(put pick.Child {value:3,text:"hello"})",
        R"(put flags [true,false,1])", R"(put list [{value:1},{text:"two"}])",
@@ -452,6 +453,12 @@ TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
     auto formatted = description->format();
     SCOPED_TRACE(formatted);
     EXPECT_LT(formatted.size(), 200u);
+    if (formatted.starts_with("patch {put child.value")) {
+      ASSERT_EQ(description->children.size(), 2u);
+      EXPECT_EQ(description->children[1].operation, Operation::Insert);
+      EXPECT_NE(description->children[1].value.find("added"),
+                std::string::npos);
+    }
     if (formatted.starts_with("patch {patch")) {
       ASSERT_EQ(description->children.size(), 2u);
       EXPECT_EQ(description->children[0].path, "child");
