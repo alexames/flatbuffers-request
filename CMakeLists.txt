@@ -124,6 +124,11 @@ endif()
 # ---------------------------------------------------------------------------
 if(FBREQUEST_BUILD_TESTS)
   enable_testing()
+  if(CMAKE_VERSION VERSION_EQUAL "3.31.0")
+    message(WARNING "CMake 3.31.0 can register GoogleTests more than once. "
+                    "Use a patched release such as 3.31.10 or run the "
+                    "test executable directly. See CONTRIBUTING.md.")
+  endif()
 
   set(FBREQUEST_BFBS_DIR "${PROJECT_BINARY_DIR}/flatbuffers")
 
