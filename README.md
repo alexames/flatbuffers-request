@@ -61,7 +61,7 @@ void bump_health(const reflection::Schema* schema,
       flatbuffers::GetAnyRoot(current.data()),
       flatbuffers::GetRoot<serialized::Request>(request->data()));
   if (applied.outcome != fbrequest::ApplyOutcome::Applied) return;
-  fbb.Finish(applied.root);
+  fbrequest::finishBuffer(fbb, *schema, applied.root);
 
   // fbb.GetBufferPointer() / fbb.GetSize() now hold the updated buffer.
 }
@@ -74,6 +74,7 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 | `parseFlatbufferRequest(schema, text)` | Parse request text into a serialized `Request` buffer (`std::nullopt` if malformed). |
 | `tryApplyRequest(fbb, schema, source, request)` | Apply a parsed request to `source`, building the result into `fbb` only where every operation makes the edit it names. Answers `Applied`, `NotStored` (a delete of something the buffer does not store) or `Refused`. |
 | `applyRequest(fbb, schema, source, request)` | As `tryApplyRequest`, answering only the root: null where nothing was built. |
+| `finishBuffer(fbb, schema, root)` | Finish a successful edit with the identifier declared by the schema, even for an untagged input. |
 | `copyTable(fbb, schema, ptr, pool)` | Deep-copy a table by reflection (the primitive `applyRequest` builds on). |
 | `verifyBuffer(schema, buffer)` | Verify a buffer against a schema, reading 64-bit offsets, struct and string union members and union values as FlatBuffers' reflection `Verify` does not. |
 
