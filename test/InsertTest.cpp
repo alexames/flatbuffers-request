@@ -134,6 +134,22 @@ TEST_F(InsertTest, PreservesGeneratedLookupsAlignmentAndPooling) {
                    "patch {insert by_id[0] {id:4}; put by_id[0].id 1}"));
 }
 
+TEST_F(InsertTest, InsertFirstKeepsShiftedIndicesInOrder) {
+  const std::string first = "insert i32_vector[0] 7";
+  auto shifted = edit(*schema, input, first);
+  ASSERT_TRUE(shifted);
+  for (auto next : {"put i32_vector[1] 11", "delete i32_vector[1]"}) {
+    auto sequential = edit(*schema, *shifted, next);
+    auto patch = edit(*schema, input, "patch {" + first + "; " + next + "}");
+    ASSERT_TRUE(sequential && patch);
+    const auto* expected = GetTestSchema(sequential->data())->i32_vector();
+    const auto* actual = GetTestSchema(patch->data())->i32_vector();
+    ASSERT_TRUE(expected && actual);
+    EXPECT_TRUE(std::equal(expected->begin(), expected->end(), actual->begin(),
+                           actual->end()));
+  }
+}
+
 TEST_F(InsertTest, PreservesOrderAndChecksLimitsBeforeCommitting) {
   auto request = PatchBuilder(*schema)
                      .insert("i32_vector[1]", 20)
