@@ -9,15 +9,22 @@ Requires a C++23 compiler, CMake ≥ 3.21, and vcpkg (with `VCPKG_ROOT` set).
 ```bash
 cmake --preset default
 cmake --build build
+cmake --build build --target targets_audit
 ctest --test-dir build --output-on-failure
 ```
+
+Targets 0.15 checks declared inputs and dependencies. Register new source
+and header files on their owning rule. Public headers and generated schema
+headers install from those declarations. The audit also runs in CI.
+Use `FBREQUEST_BUILD_TESTS=OFF` or `BUILD_TESTING=OFF` to omit tests.
+The library, command-line tool and test suite share a C++23 default.
 
 **Run the asserting build too, and run its binary directly.** Much of this
 library's contract with FlatBuffers is enforced by `assert`, which a Release
 build compiles out -- a request that trips one passes the Release suite and
-aborts in a consumer's debug build. With a multi-config generator, test
-discovery records the exe path of whichever configuration was built last, so
-`ctest -C Debug` can silently re-run the Release binary and report green:
+aborts in a consumer's debug build. GoogleTest discovery defaults to
+`PRE_TEST`. Select the configuration with `ctest -C Debug` on a multi-config
+generator or run the matching binary directly.
 
 ```bash
 cmake --build build --config Debug
