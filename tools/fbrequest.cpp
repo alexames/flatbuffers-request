@@ -74,7 +74,11 @@ std::optional<Budgets> budgets(const cxxopts::ParseResult& args) {
   return result;
 }
 
-std::optional<Bytes> readStream(std::istream& in, size_t limit) {
+// Report failures to the caller, which prints them once and can keep a
+// request file's limit failure distinct from an unreadable file.
+using ReadResult = std::expected<Bytes, fbrequest::Error>;
+
+ReadResult readStream(std::istream& in, size_t limit) {
   Bytes buf;
   std::array<char, 8192> chunk;
   for (;;) {
@@ -82,23 +86,28 @@ std::optional<Bytes> readStream(std::istream& in, size_t limit) {
     in.read(chunk.data(),
             static_cast<std::streamsize>(std::min(left + 1, chunk.size())));
     const auto n = static_cast<size_t>(in.gcount());
-    if (n > left) {
-      std::cerr << "fbrequest: ResourceLimit: input exceeds byte limit\n";
-      return {};
-    }
-    if (in.bad() || (in.fail() && !in.eof())) return {};
+    if (n > left)
+      return std::unexpected(fbrequest::Error{
+          fbrequest::ErrorCode::ResourceLimit, "input exceeds byte limit"});
+    if (in.bad() || (in.fail() && !in.eof()))
+      return std::unexpected(fbrequest::Error{
+          fbrequest::ErrorCode::InvalidArgument, "failed to read input"});
     buf.insert(buf.end(), chunk.data(), chunk.data() + n);
     if (in.eof()) return buf;
   }
 }
 
-std::optional<Bytes> readFile(const std::string& path, size_t limit) {
+ReadResult readFile(const std::string& path, size_t limit) {
   std::ifstream stream(path, std::ios::binary);
-  if (!stream) {
-    std::cerr << "fbrequest: cannot open input file: " << path << '\n';
-    return std::nullopt;
-  }
-  return readStream(stream, limit);
+  ReadResult result = std::unexpected(fbrequest::Error{
+      fbrequest::ErrorCode::InvalidArgument, "cannot open input file"});
+  if (stream) result = readStream(stream, limit);
+  if (!result) result.error().path = path;
+  return result;
+}
+
+void report(const fbrequest::Error& error) {
+  std::cerr << "fbrequest: " << fbrequest::toString(error) << '\n';
 }
 
 std::expected<fbrequest::Request, fbrequest::Error> loadRequest(
@@ -110,11 +119,10 @@ std::expected<fbrequest::Request, fbrequest::Error> loadRequest(
   const auto bytes = readFile(
       argument, textFile ? std::min(budget.file, budget.limits.maxRequestBytes)
                          : budget.file);
-  if (!bytes || bytes->empty()) {
-    return std::unexpected(
-        fbrequest::Error{fbrequest::ErrorCode::InvalidRequest,
-                         "empty or unreadable request file"});
-  }
+  if (!bytes) return std::unexpected(std::move(bytes.error()));
+  if (bytes->empty())
+    return std::unexpected(fbrequest::Error{
+        fbrequest::ErrorCode::InvalidRequest, "empty request file"});
   if (replayId) {
     auto view = fbrequest::readBound(*bytes, *replayId);
     if (!view) return std::unexpected(view.error());
@@ -355,6 +363,7 @@ int main(int argc, char** argv) {
   const auto schemaPath = args["schema"].as<std::string>();
   auto schemaBytes = readFile(schemaPath, budget->file);
   if (!schemaBytes) {
+    report(schemaBytes.error());
     return kRuntimeError;
   }
   const auto owner =
@@ -368,17 +377,19 @@ int main(int argc, char** argv) {
   // Request-only modes never read a document, even from stdin.
   std::optional<Bytes> input;
   if (!requestOnly) {
+    ReadResult read;
     if (haveInputFile) {
-      input = readFile(args["input"].as<std::string>(),
-                       std::min(budget->file, budget->document));
+      read = readFile(args["input"].as<std::string>(),
+                      std::min(budget->file, budget->document));
     } else {
       setBinaryStdio();
-      input = readStream(std::cin, budget->document);
+      read = readStream(std::cin, budget->document);
     }
-    if (!input) {
-      std::cerr << "fbrequest: failed to read input\n";
+    if (!read) {
+      report(read.error());
       return kRuntimeError;
     }
+    input = std::move(*read);
     if (get || exists) return inspect(owner->schema(), *input, request, exists);
   }
 
