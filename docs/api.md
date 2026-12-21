@@ -168,6 +168,8 @@ identity and compares numeric offsets, including indices and union
 selectors. For a builder scoped to `items[1]`, resolve `items[1].n` once
 and pass `*path` to `put` or `remove`. A sibling or the scope itself
 gives `InvalidPath`. Errors preserve the spelling supplied by the caller.
+For example, a failed write to that field reports `n` for `put("n", value)`
+and `items[1].n` for `put(*path, value)`.
 The finished request owns its data and does not retain the `Path`.
 
 Appended
