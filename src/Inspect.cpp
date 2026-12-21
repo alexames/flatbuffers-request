@@ -128,15 +128,6 @@ ReadResult walk(const Path& path, const uint8_t* address) {
   return {true, Object{object}};
 }
 
-std::expected<Path, Error> readPath(const reflection::Schema& schema,
-                                    std::string_view name) {
-  if (auto error = detail::rootError(schema))
-    return std::unexpected(std::move(*error));
-  if (auto path = resolvePath(schema, name)) return std::move(*path);
-  Error error{ErrorCode::InvalidPath, "unknown path"};
-  error.path = name;
-  return std::unexpected(std::move(error));
-}
 std::expected<bool, Error> presence(std::expected<ReadResult, Error> result) {
   if (!result) return std::unexpected(std::move(result.error()));
   return result->stored;
@@ -160,7 +151,7 @@ std::expected<ReadResult, Error> DocumentView::get(const Path& path) const {
 }
 std::expected<ReadResult, Error> DocumentView::get(
     std::string_view name) const {
-  auto path = readPath(schema(), name);
+  auto path = resolvePathChecked(schema(), name);
   if (!path) return std::unexpected(std::move(path.error()));
   return get(*path);
 }
@@ -180,7 +171,7 @@ std::expected<ReadResult, Error> get(const Path& path,
 std::expected<ReadResult, Error> get(const reflection::Schema& schema,
                                      std::span<const uint8_t> source,
                                      std::string_view name) {
-  auto path = readPath(schema, name);
+  auto path = resolvePathChecked(schema, name);
   if (!path) return std::unexpected(std::move(path.error()));
   return get(*path, source);
 }

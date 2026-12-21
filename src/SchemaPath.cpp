@@ -13,19 +13,29 @@ std::string_view name(std::string_view& text) {
 }
 }  // namespace
 
-std::optional<SchemaPath> resolveSteps(const reflection::Schema& schema,
-                                       const reflection::Object& scope,
-                                       std::string_view& text) {
+std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
+                                              const reflection::Object& scope,
+                                              std::string_view& text) {
+  const auto input = text;
+  auto invalid = [&](std::string_view segment,
+                     const char* message = "invalid path segment") {
+    const auto start = input.size() - segment.size();
+    const auto end = segment.find_first_of(". \t\r\n{;}", 0);
+    Error error{ErrorCode::InvalidPath, message, start};
+    error.path = input.substr(0, start + std::min(segment.size(), end));
+    return std::unexpected(std::move(error));
+  };
   SchemaPath result;
   result.object = &scope;
   do {
-    if (!result.object) return std::nullopt;
+    if (!result.object) return invalid(text);
+    const auto fieldStart = text;
     result.insideStruct |= result.object->is_struct();
     const auto key = name(text);
-    if (key.empty() || key.contains('\0')) return std::nullopt;
+    if (key.empty() || key.contains('\0')) return invalid(fieldStart);
     const auto* field =
         result.object->fields()->LookupByKey(std::string(key).c_str());
-    if (!field || layout::isDiscriminant(field)) return std::nullopt;
+    if (!field || layout::isDiscriminant(field)) return invalid(fieldStart);
     result.field = field;
     result.element = false;
     result.selected = nullptr;
@@ -36,21 +46,24 @@ std::optional<SchemaPath> resolveSteps(const reflection::Schema& schema,
     auto kind = type->base_type();
     if (kind == reflection::Vector || kind == reflection::Vector64
         || kind == reflection::Array) {
+      const auto indexStart = text;
       if (!advanceOver(text, "[")) {
         if (type->element() == reflection::Obj)
           result.object = layout::objectOf(&schema, type);
-        if (text.starts_with(".")) return std::nullopt;
+        if (text.starts_with("."))
+          return invalid(text, "sequence field requires an index");
         break;
       }
       const auto index = advanceOverIndex(text);
       if (!index || !advanceOver(text, "]")
           || (kind == reflection::Array && *index >= type->fixed_length()))
-        return std::nullopt;
+        return invalid(indexStart);
       result.element = true;
       result.offsets.push_back(*index);
       kind = type->element();
     }
     if (kind == reflection::Union && advanceOver(text, ".")) {
+      const auto selectorStart = text;
       const auto selector = name(text);
       for (auto* member : *schema.enums()->Get(type->index())->values()) {
         if (selector == member->name()->string_view()) {
@@ -58,17 +71,17 @@ std::optional<SchemaPath> resolveSteps(const reflection::Schema& schema,
           break;
         }
       }
-      if (!result.selected) return std::nullopt;
+      if (!result.selected) return invalid(selectorStart);
       const auto tag = static_cast<uint32_t>(result.selected->value());
       type = layout::unionMemberType(&schema, type->index(), tag);
-      if (!type) return std::nullopt;
+      if (!type) return invalid(selectorStart);
       result.offsets.push_back(tag);
       kind = type->base_type();
     }
     if (kind == reflection::Obj)
       result.object = layout::objectOf(&schema, type);
   } while (advanceOver(text, "."));
-  if (text.starts_with("[")) return std::nullopt;
+  if (text.starts_with("[")) return invalid(text);
   return result;
 }
 
@@ -178,11 +191,24 @@ std::expected<const reflection::Object*, Error> validatePath(
 
 std::optional<fbrequest::Path> fbrequest::resolvePath(
     const reflection::Schema& schema, std::string_view text) {
-  if (!schema.root_table() || schema.root_table()->is_struct())
-    return std::nullopt;
+  auto result = resolvePathChecked(schema, text);
+  if (!result) return std::nullopt;
+  return std::move(*result);
+}
+
+std::expected<fbrequest::Path, fbrequest::Error> fbrequest::resolvePathChecked(
+    const reflection::Schema& schema, std::string_view text) {
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
   auto remaining = text;
   auto path = detail::resolveSteps(schema, *schema.root_table(), remaining);
-  if (!path || !remaining.empty()) return std::nullopt;
+  if (!path) return std::unexpected(std::move(path.error()));
+  if (!remaining.empty()) {
+    Error error{ErrorCode::InvalidPath, "unexpected text after path",
+                text.size() - remaining.size()};
+    error.path = text;
+    return std::unexpected(std::move(error));
+  }
   Path result;
   result.schema_ = &schema;
   result.text_ = text;
