@@ -134,6 +134,7 @@ if(FBREQUEST_BUILD_TESTS)
       SOURCES
           # Share only the declaration for the growth-limit test.
           src/RequestApply.hpp
+          test/ApiTest.cpp
           test/FlatbufferRequestTest.cpp
           test/TableCopyTest.cpp
           test/matchers/FlatbufferMatcher.cpp

@@ -5,6 +5,7 @@
 
 #include "ElementIndex.hpp"
 #include "PayloadValue.hpp"
+#include "RequestApply.hpp"
 #include "StringScan.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/flatbuffers.h"
@@ -33,6 +34,8 @@ namespace {
 
 struct ParseContext {
   const char* begin;
+  const fbrequest::Limits& limits;
+  size_t operations = 0;
   fbrequest::Error error{fbrequest::ErrorCode::InvalidRequest,
                          "invalid request"};
   void at(std::string_view rest, fbrequest::ErrorCode code,
@@ -497,6 +500,14 @@ std::optional<Offset<void>> parseFlatbufferOperation(
     FlatBufferBuilder& fbb, std::string_view* requestString,
     Operation operation, const reflection::Schema* schema,
     ParseContext& context, const reflection::Object* startObject) {
+  if (++context.operations > context.limits.maxOperations
+      || (operation == Operation::Patch
+          && context.error.operations.size()
+                 >= std::min<size_t>(60, context.limits.maxPatchDepth))) {
+    context.at(*requestString, fbrequest::ErrorCode::ResourceLimit,
+               "operation count or nesting limit exceeded");
+    return std::nullopt;
+  }
   auto path = *requestString;
   path.remove_prefix(std::min(path.find_first_not_of(" \t\r\n"), path.size()));
   path = path.substr(0, path.find_first_of(" \t\r\n{;}"));
@@ -588,7 +599,11 @@ std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
 }
 
 std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
-    const reflection::Schema& schema, std::string_view requestString) {
+    const reflection::Schema& schema, std::string_view requestString,
+    const Limits& limits) {
+  if (requestString.size() > limits.maxRequestBytes)
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, "request text exceeds byte limit"});
   if (!schema.root_table() || schema.root_table()->is_struct())
     return std::unexpected(
         Error{ErrorCode::InvalidSchema, "schema needs a root table"});
@@ -598,7 +613,7 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   // terminator, which a view does not promise; this copy supplies one.
   const auto terminated = std::string{requestString};
   requestString = terminated;
-  ParseContext context{terminated.data()};
+  ParseContext context{terminated.data(), limits};
   auto operation = parseFlatbufferOperationEnum(&requestString);
   if (not operation) {
     return std::unexpected(
@@ -625,10 +640,16 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   auto* buffer = fbb.GetBufferPointer();
   auto size = fbb.GetSize();
 
+  if (size > limits.maxRequestBytes)
+    return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                 "serialized request exceeds byte limit"});
   auto result = Request::fromBytes(ByteBuffer(buffer, buffer + size));
   if (!result)
     return std::unexpected(
         Error{ErrorCode::InvalidRequest, "invalid request envelope"});
+  if (!withinLimits(result->view(), limits))
+    return std::unexpected(Error{ErrorCode::ResourceLimit,
+                                 "request exceeds operation or path limits"});
   return std::move(*result);
 }
 

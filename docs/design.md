@@ -236,6 +236,16 @@ An element of such a vector, and a `vector64` written whole or by element, are
 refused: the rebuilds of a vector read and write their elements through
 32-bit accessors.
 
+## Edit budgets
+
+Limits caps input text and wire bytes independently. The operation count
+includes patch containers. Depth counts enclosing patch containers and
+the full offset path counts indices and member tags as well as fields.
+The checked edit API caps grown vectors before allocation using the smaller
+of the vector and output budgets. A vector-growth refusal uses Refused.
+The final output byte check runs after finishing. It limits accepted results,
+not total heap use or scratch memory. Text parsing caps nesting at 60.
+
 ## Layout
 
 ```
