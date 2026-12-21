@@ -19,6 +19,9 @@ struct ReadResult {
   std::variant<std::monostate, bool, int64_t, uint64_t, double,
                std::string_view, Sequence, Object>
       value{};
+  // Schema descriptor for the actual tag at a union endpoint, including
+  // NONE. Null for other endpoints and unreachable unions.
+  const reflection::EnumVal* activeMember = nullptr;
 };
 [[nodiscard]] std::expected<ReadResult, Error> get(
     const Path& path, std::span<const uint8_t> source);

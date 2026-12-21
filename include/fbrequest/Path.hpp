@@ -23,6 +23,16 @@ class Path {
     const auto* t = field_->type();
     return element_ ? t->element() : t->base_type();
   }
+  // A selector at the endpoint (u.A or us[0].A). type() continues to
+  // describe the declared union. The descriptor borrows the schema.
+  [[nodiscard]] const reflection::EnumVal* selectedMember() const {
+    if (type() != reflection::Union || !object_ || offsets_.empty())
+      return nullptr;
+    return schema_->enums()
+        ->Get(field_->type()->index())
+        ->values()
+        ->LookupByKey(offsets_.back());
+  }
   [[nodiscard]] std::string_view text() const { return text_; }
   [[nodiscard]] std::span<const uint32_t> offsets() const { return offsets_; }
   [[nodiscard]] bool operator==(const Path& other) const {

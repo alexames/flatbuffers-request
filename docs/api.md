@@ -92,6 +92,26 @@ length or monostate. Strings borrow the source. An omitted scalar can carry
 its declared default while stored is false. A missing ancestor or element
 has no effective scalar value. exists reports physical storage.
 
+### Union identity
+
+For `u.Second`, `Path::field()` describes `u`, `type()` is `Union`, and
+`object()` describes the selected table. `selectedMember()` identifies
+the exact enum entry for `Second`, even if another alternative uses that
+table. Its `union_type()` describes the selected type. For `us[0].Second`,
+the field is the vector and the type is its union element type. The selector
+is null for an unqualified union or a path ending deeper in a member.
+
+Read `u` or `us[0]` to discover the actual alternative without naming one.
+`ReadResult::activeMember` points to its enum entry, including `NONE` for
+a reachable empty union. A selector mismatch reports the actual entry
+with `stored == false`. A missing ancestor, an out-of-range index or a
+non-union endpoint has a null active member. Both descriptors borrow the
+schema. String values separately borrow the source buffer. When upgrading,
+recompile callers and update two-element structured bindings of `ReadResult`
+to include the new member or use named fields.
+
+### Copies
+
 copyBuffer returns a finished faithful copy. tryCopyTable builds an unfinished
 root in the supplied builder. Both refuse layouts that would lose data.
 The legacy copyTable accepts trusted bytes, can be lossy and finishes the builder.

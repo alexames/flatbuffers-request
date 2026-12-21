@@ -64,7 +64,7 @@ ReadResult walk(const Path& path, const uint8_t* address) {
     address = table ? table->GetAddressOf(field->offset())
                     : address + field->offset();
     if (IsScalar(kind)) return scalar(kind, *field, address);
-    if (!address) return {};
+    if (!address && kind != reflection::Union) return {};
     uint32_t tag = 0;
     if (kind == reflection::Vector || kind == reflection::Vector64
         || kind == reflection::Array) {
@@ -90,29 +90,37 @@ ReadResult walk(const Path& path, const uint8_t* address) {
                   ->GetPointer<const flatbuffers::Vector<uint8_t>*>(
                       tags->offset())
                   ->Get(index);
-        if (!tag) return {};
       }
-      if (!hasInlineElements(schema, type))
+      if (!hasInlineElements(schema, type)
+          && (kind != reflection::Union || tag))
         address += ReadScalar<uint32_t>(address);
     } else if (kind == reflection::String) {
       address = reinterpret_cast<const uint8_t*>(storedString(table, field));
     } else if (kind == reflection::Union) {
       tag = table->GetField<uint8_t>(discriminantField(object, field)->offset(),
                                      0);
-      if (!tag) return {};
-      address += ReadScalar<uint32_t>(address);
+      if (address && tag) address += ReadScalar<uint32_t>(address);
     } else if (kind == reflection::Obj
                && !objectOf(schema, type)->is_struct()) {
       address += ReadScalar<uint32_t>(address);
     }
     if (kind == reflection::Union) {
-      if (!steps.empty()) {
-        if (steps.front() != tag) return {};
-        steps = steps.subspan(1);
+      const auto* member =
+          schema->enums()->Get(type->index())->values()->LookupByKey(tag);
+      const bool matches = steps.empty() || steps.front() == tag;
+      if (!steps.empty()) steps = steps.subspan(1);
+      // An absent or mismatched ancestor has no reachable endpoint.
+      if (!matches || !address || !tag || !member) {
+        return {false, {}, steps.empty() ? member : nullptr};
       }
-      type = unionMemberType(schema, type->index(), tag);
-      if (!type) return {};
+      type = member->union_type();
       kind = type->base_type();
+      if (steps.empty()) {
+        if (kind == reflection::String)
+          return {true, reinterpret_cast<const String*>(address)->string_view(),
+                  member};
+        return {true, Object{objectOf(schema, type)}, member};
+      }
     }
     if (kind == reflection::String)
       return {true, reinterpret_cast<const String*>(address)->string_view()};
