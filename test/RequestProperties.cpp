@@ -493,7 +493,7 @@ TEST(RequestProperties, RejectsInvalidAndUnspellableWireValues) {
   }
 }
 
-TEST(RequestProperties, RefusesToLoseExplicitDefaultsInTableJson) {
+TEST(RequestProperties, RetainsExplicitDefaultsInTableJson) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
       "table Child { n:int; } table Root { child:Child; } root_type Root;"));
@@ -516,10 +516,8 @@ TEST(RequestProperties, RefusesToLoseExplicitDefaultsInTableJson) {
   auto patch = PatchBuilder(schema).append(*request).finish();
   ASSERT_TRUE(patch);
   auto result = describe(schema, patch->view());
-  ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
-  EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
-  EXPECT_EQ(result.error().path, "child");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->format(), R"(patch {put child {"n":0}})");
 }
 
 TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {

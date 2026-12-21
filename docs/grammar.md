@@ -82,6 +82,11 @@ unsupported. Use a numeric mask instead. Union discriminators can name a member,
 `{number_type:"Integer",number:{value:3}}`. Other values are encoded
 directly as FlexBuffers.
 
+Table JSON stores explicitly supplied scalars, including ordinary default
+values and negative zero. Omitted scalars remain absent. This applies to
+nested objects, table lists and inserted tables. See the [API guide](api.md#scalar-defaults)
+for a reflection schema limitation affecting large unsigned defaults.
+
 In table JSON, supply `nested_flatbuffer` and `flexbuffer` fields as arrays
 of bytes representing an already serialized document. For example,
 `put box {flex:[1,4,1]}` stores a FlexBuffers integer. `describe` emits

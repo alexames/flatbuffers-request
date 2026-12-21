@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 
 #include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -30,6 +31,100 @@ class InsertTest : public ::testing::Test {
   const reflection::Schema* schema = nullptr;
   ByteBuffer input;
 };
+
+TEST_F(InsertTest, PreservesExplicitTableScalarsThroughReplay) {
+  const std::string json =
+      "{tiny:0,tinyf:0,fz:-0.0,ordinary:7,high:0,maximum:0}";
+  for (const auto& text :
+       {"put defaults " + json, "put default_list [" + json + "]",
+        "insert default_list[0] " + json,
+        "put object {defaults:" + json + "}"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(*schema, text);
+    ASSERT_TRUE(request) << request.error().message;
+    auto description = describe(*schema, request->view());
+    ASSERT_TRUE(description) << description.error().message;
+    auto result = edit(*schema, input, request->view());
+    ASSERT_TRUE(result) << result.error().message;
+    auto replay = edit(*schema, input, description->format());
+    ASSERT_TRUE(replay);
+    EXPECT_EQ(*replay, *result);
+    const auto* root = GetTestSchema(result->data());
+    const bool nested = text.starts_with("put object");
+    const bool list = text.find("default_list") != std::string::npos;
+    const std::string prefix = nested ? "object.defaults."
+                               : list ? "default_list[0]."
+                                      : "defaults.";
+    if (nested) ASSERT_NE(root->object(), nullptr);
+    if (list) ASSERT_NE(root->default_list(), nullptr);
+    const auto* box = nested ? root->object()->defaults()
+                      : list ? root->default_list()->Get(0)
+                             : root->defaults();
+    ASSERT_NE(box, nullptr);
+    EXPECT_EQ(box->tiny(), 0);
+    EXPECT_EQ(box->tinyf(), 0);
+    EXPECT_EQ(box->fz(), 0);
+    EXPECT_TRUE(std::signbit(box->fz()));
+    EXPECT_EQ(box->ordinary(), 7);
+    EXPECT_EQ(box->high(), 0u);
+    EXPECT_EQ(box->maximum(), 0u);
+    for (std::string_view name :
+         {"tiny", "tinyf", "fz", "ordinary", "high", "maximum"}) {
+      auto field = get(*schema, *result, prefix + std::string(name));
+      ASSERT_TRUE(field);
+      EXPECT_TRUE(field->stored) << name;
+      if (name == "high" || name == "maximum")
+        EXPECT_EQ(std::get<uint64_t>(field->value), 0u);
+      else if (name == "ordinary")
+        EXPECT_EQ(std::get<int64_t>(field->value), 7);
+      else {
+        auto value = std::get<double>(field->value);
+        EXPECT_EQ(value, 0);
+        EXPECT_EQ(std::signbit(value), name == "fz");
+      }
+    }
+  }
+}
+
+TEST_F(InsertTest, ExplicitUnsignedDefaultsAgreeWithGeneratedReaders) {
+  auto result = edit(
+      *schema, input,
+      "put defaults {high:9223372036854775808,maximum:18446744073709551615}");
+  ASSERT_TRUE(result);
+  const auto* box = GetTestSchema(result->data())->defaults();
+  ASSERT_NE(box, nullptr);
+  EXPECT_EQ(box->high(), uint64_t{1} << 63);
+  EXPECT_EQ(box->maximum(), UINT64_MAX);
+  auto high = get(*schema, *result, "defaults.high");
+  auto maximum = get(*schema, *result, "defaults.maximum");
+  ASSERT_TRUE(high && maximum);
+  EXPECT_TRUE(high->stored);
+  EXPECT_TRUE(maximum->stored);
+  EXPECT_EQ(std::get<uint64_t>(high->value), box->high());
+  EXPECT_EQ(std::get<uint64_t>(maximum->value), box->maximum());
+}
+
+TEST_F(InsertTest, OmittedScalarsUseDefaultsFromTheirRespectiveSchemas) {
+  auto result = edit(*schema, input, "put defaults {}");
+  ASSERT_TRUE(result);
+  const auto* box = GetTestSchema(result->data())->defaults();
+  ASSERT_NE(box, nullptr);
+  EXPECT_EQ(box->high(), uint64_t{1} << 63);
+  EXPECT_EQ(box->maximum(), UINT64_MAX);
+  EXPECT_EQ(box->ordinary(), 7);
+  for (auto name : {"high", "maximum", "ordinary", "tiny", "tinyf", "fz"}) {
+    auto path = resolvePath(*schema, std::string("defaults.") + name);
+    ASSERT_TRUE(path);
+    auto field = get(*path, *result);
+    ASSERT_TRUE(field);
+    EXPECT_FALSE(field->stored) << name;
+    if (path->field().type()->base_type() == reflection::ULong) {
+      // Some flatc versions lose unsigned defaults above INT64_MAX in BFBS.
+      EXPECT_EQ(std::get<uint64_t>(field->value),
+                static_cast<uint64_t>(path->field().default_integer()));
+    }
+  }
+}
 
 TEST_F(InsertTest, MissingValuesPointToTheEndOrPatchDelimiter) {
   for (std::string_view text : {"insert i32_vector[0]", "put i32_vector[0]  ",

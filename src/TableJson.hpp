@@ -15,6 +15,9 @@ inline bool prepareTableParser(flatbuffers::Parser& parser,
                                const reflection::Object& root) {
   if (!parser.Deserialize(&schema) || !parser.SetRootType(root.name()->c_str()))
     return false;
+  // Reconstructed schema defaults can lose precision. Even exact equality
+  // would conflate the two signs of zero. Keep every supplied scalar.
+  parser.builder_.ForceDefaults(true);
   for (auto* object : parser.structs_.vec) {
     object->has_key = false;
     // Preserve byte vectors verbatim. Otherwise the JSON parser may

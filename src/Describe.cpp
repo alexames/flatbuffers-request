@@ -215,7 +215,7 @@ class TableText {
   }
 };
 
-// JSON parsing can drop explicitly stored defaults. Compare copies
+// Compare stored fields and values after a JSON round trip. Use copies
 // in a common field order, independent of vtable and string sharing.
 ByteBuffer normalized(const reflection::Schema& schema,
                       const reflection::Object& def, const uint8_t* bytes) {
