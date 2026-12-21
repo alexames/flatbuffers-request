@@ -38,9 +38,11 @@ given keys [1, 2], writing an element at index 4 with key 9 would leave
 Edits never reorder elements to repair keys. Each patch operation sees the
 indices left by earlier operations, including shifts after deletion. A patch
 can temporarily break ordering if it restores it before completion. An
-existing unsorted sequence can be repaired or left unchanged at the same
-field path, vector indices and union members. This permits unrelated edits
-and changes to non-key data. Structural verification, copying and low-level
+existing unsorted sequence can be repaired, left unchanged or shortened
+by keeping a subsequence in its original order. Comparisons use the same
+field path, vector indices and union members. For a single element
+deletion, nested vectors that shift with their parent are also preserved.
+This permits unrelated edits and changes to non-key data. Structural verification, copying and low-level
 builder APIs leave ordering to the caller.
 
 ## Syntax

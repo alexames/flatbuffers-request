@@ -19,8 +19,9 @@ struct Verification {
   // The table at the same field/index/union member in the verified input.
   const Table* source = nullptr;
 
-  Verification withSource(const Table* table) const {
-    return {verifier, schema, limit, output, table};
+  bool unchanged = false;
+  Verification withSource(const Table* table, bool preserved = false) const {
+    return {verifier, schema, limit, output, table, unchanged || preserved};
   }
 };
 
@@ -43,7 +44,7 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 // offset, is the member `member` declares.
 bool verifyUnionValue(const Verification& check, int32_t enumIndex,
                       uint32_t member, const uint8_t* value) {
-  const auto& [verifier, schema, limit, output, source] = check;
+  const auto& [verifier, schema, limit, output, source, unchanged] = check;
   if (member == 0) {
     // As FlatBuffers' own verifier, which reads nothing stored under NONE.
     // copiesFaithfully refuses to copy one.
@@ -125,18 +126,21 @@ bool keysOrdered(const reflection::Object* object, const uint8_t* vector,
       if (std::holds_alternative<std::monostate>(key) || (i && key < previous)
           || (real && std::isnan(*real))
           || (text && text->find('\0') != std::string_view::npos)) {
-        // Existing producer-defined order is legal. Only compare with the
-        // source when the output would otherwise be refused.
-        if (!original || vectorLength(original, wideLength) != count)
-          return false;
+        // Removing elements cannot introduce an inversion. Accept the
+        // original sequence or any subsequence, without sorting the input.
+        if (!original) return false;
+        const auto length = vectorLength(original, wideLength);
+        uint64_t next = 0;
         for (uint64_t j = 0; j < count; ++j) {
-          auto old = read(element(original, j));
-          auto now = read(element(vector, j));
-          if (old == now) continue;
-          if (!std::holds_alternative<double>(old)
-              || !std::isnan(std::get<double>(old))
-              || !std::isnan(std::get<double>(now)))
-            return false;
+          const auto now = read(element(vector, j));
+          for (;;) {
+            if (next == length) return false;
+            const auto old = read(element(original, next++));
+            if (now == old) break;
+            const auto* a = std::get_if<double>(&now);
+            const auto* b = std::get_if<double>(&old);
+            if (a && b && std::isnan(*a) && std::isnan(*b)) break;
+          }
         }
         return true;
       }
@@ -149,7 +153,7 @@ bool keysOrdered(const reflection::Object* object, const uint8_t* vector,
 bool verifyVector(const Verification& check,
                   const reflection::Object* objectDef, const Table* table,
                   const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit, output, source] = check;
+  const auto& [verifier, schema, limit, output, source, unchanged] = check;
   const auto* type = fieldDef->type();
   const auto* vector = storedVector(table, fieldDef);
   const auto wideLength = hasWideLength(fieldDef);
@@ -176,7 +180,7 @@ bool verifyVector(const Verification& check,
     if (!aligned(vector + header, alignment)
         || !verifier.VerifyFieldStruct(vector, header, 0, alignment))
       return false;
-    if (output && type->element() == reflection::Obj) {
+    if (output && !unchanged && type->element() == reflection::Obj) {
       const auto stride = elementSize(schema, type);
       if (!keysOrdered(objectOf(schema, type), vector, original, wideLength,
                        [&](const uint8_t* base, uint64_t i) {
@@ -194,6 +198,11 @@ bool verifyVector(const Verification& check,
   const auto* offsets = reinterpret_cast<const Vector<Offset<Table>>*>(vector);
   const auto* oldOffsets =
       reinterpret_cast<const Vector<Offset<Table>>*>(original);
+  // If a lone deletion shortened this vector, every surviving child is
+  // copied unchanged, including descendants shifted to a different index.
+  // Continue structural and complexity checks for the entire subtree.
+  const bool shortened = output && output->singleDelete && oldOffsets
+                         && count < oldOffsets->size();
   const auto oldElement = [&](uoffset_t i) {
     return oldOffsets && i < oldOffsets->size() ? oldOffsets->Get(i) : nullptr;
   };
@@ -208,12 +217,12 @@ bool verifyVector(const Verification& check,
       return true;
     case reflection::Obj:
       for (uoffset_t i = 0; i < offsets->size(); i++) {
-        if (not verifyObject(check.withSource(oldElement(i)),
+        if (not verifyObject(check.withSource(oldElement(i), shortened),
                              objectOf(schema, type), offsets->Get(i))) {
           return false;
         }
       }
-      if (output
+      if (output && !unchanged
           && !keysOrdered(objectOf(schema, type), vector, original, false,
                           [](const uint8_t* base, uint64_t i) {
                             const auto* entries =
@@ -248,8 +257,8 @@ bool verifyVector(const Verification& check,
         const bool same = oldTypes && i < oldTypes->size()
                           && oldTypes->Get(i) == types->Get(i);
         if (not verifyUnionValue(
-                check.withSource(same ? oldElement(i) : nullptr), type->index(),
-                types->Get(i),
+                check.withSource(same ? oldElement(i) : nullptr, shortened),
+                type->index(), types->Get(i),
                 reinterpret_cast<const uint8_t*>(offsets->Get(i)))) {
           return false;
         }
@@ -263,7 +272,7 @@ bool verifyVector(const Verification& check,
 
 bool verifyField(const Verification& check, const reflection::Object* objectDef,
                  const Table* table, const reflection::Field* fieldDef) {
-  const auto& [verifier, schema, limit, output, source] = check;
+  const auto& [verifier, schema, limit, output, source, unchanged] = check;
   const auto* type = fieldDef->type();
   const auto baseType = type->base_type();
   const auto field = fieldDef->offset();
@@ -325,7 +334,7 @@ bool verifyField(const Verification& check, const reflection::Object* objectDef,
 
 bool verifyObject(const Verification& check,
                   const reflection::Object* objectDef, const Table* table) {
-  const auto& [verifier, schema, limit, output, source] = check;
+  const auto& [verifier, schema, limit, output, source, unchanged] = check;
   if (output) {
     ++output->depth;
     ++output->tables;

@@ -62,6 +62,19 @@ std::expected<void, Error> checkOperation(Operation type, const void* op,
   }
   return {};
 }
+// Called after shape validation. Wrapping one deletion in patch scopes
+// preserves the same element-shift guarantee as a top-level delete.
+bool singleDeletion(RequestView request) {
+  auto type = request.operation();
+  auto* operation = request.serialized().operation();
+  while (type == Operation::Patch) {
+    const auto* patch = static_cast<const wire::Patch*>(operation);
+    if (patch->updates()->size() != 1) return false;
+    type = patch->updates_type()->Get(0);
+    operation = patch->updates()->Get(0);
+  }
+  return type == Operation::Delete;
+}
 }  // namespace
 
 std::expected<void, Error> checkRequestLimits(RequestView request,
@@ -112,7 +125,8 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
-  OutputChecks output{flatbuffers::GetAnyRoot(source.data())};
+  OutputChecks output{flatbuffers::GetAnyRoot(source.data()),
+                      singleDeletion(request)};
   if (!verifyTableStructure(
           &schema, schema.root_table(),
           {destination.GetBufferPointer(), destination.GetSize()}, {},
