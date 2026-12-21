@@ -138,6 +138,7 @@ if(FBREQUEST_BUILD_TOOLS)
       SOURCE_DIR "tools"
       SOURCES
           "fbrequest.cpp"
+          "ReplaceFile.hpp"
       DEPENDENCIES
           PRIVATE
               FlatbuffersRequest
@@ -171,11 +172,16 @@ if(FBREQUEST_BUILD_TESTS)
           "${FBREQUEST_BFBS_DIR}"
   )
 
+  if(FBREQUEST_BUILD_TOOLS)
+    set(FBREQUEST_CLI_TEST_SOURCES tools/ReplaceFile.hpp test/ReplaceFileTest.cpp)
+  endif()
+
   cpp_test(
       TARGET FlatbufferRequestTest
       SOURCES
           # Share only the declaration for the growth-limit test.
           src/RequestApply.hpp
+          ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp
           test/KeyOrderTest.cpp

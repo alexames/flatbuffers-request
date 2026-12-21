@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "ReplaceFile.hpp"
 #include "cxxopts.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 
@@ -186,13 +188,27 @@ int main(int argc, char** argv) {
   const auto& result = keepInput ? *input : *edited;
 
   // Write the result: in place, to a file, or to stdout.
-  if (inPlace) {
-    return writeFile(args["input"].as<std::string>(), result) ? EXIT_SUCCESS
-                                                              : kRuntimeError;
-  }
-  if (haveOutput) {
-    return writeFile(args["output"].as<std::string>(), result) ? EXIT_SUCCESS
-                                                               : kRuntimeError;
+  if (inPlace || haveOutput) {
+    const auto path = args[inPlace ? "input" : "output"].as<std::string>();
+    std::error_code error;
+    const bool replace = inPlace
+                         || (haveInputFile
+                             && std::filesystem::equivalent(
+                                 args["input"].as<std::string>(), path, error));
+    if (error && error != std::errc::no_such_file_or_directory) {
+      std::cerr << "fbrequest: cannot check output file: " << error.message()
+                << '\n';
+      return kRuntimeError;
+    }
+    if (replace) {
+      if (auto failure = fbrequest::cli::replaceInPlace(path, result)) {
+        std::cerr << "fbrequest: cannot replace " << path << ": "
+                  << failure.message() << '\n';
+        return kRuntimeError;
+      }
+      return EXIT_SUCCESS;
+    }
+    return writeFile(path, result) ? EXIT_SUCCESS : kRuntimeError;
   }
   setBinaryStdio();
   if (!writeStream(std::cout, result)) {
