@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "fbrequest/Error.hpp"
+#include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
 
@@ -38,6 +39,11 @@ class Value {
     const Value& value);
 [[nodiscard]] std::expected<Request, Error> remove(
     const reflection::Schema& schema, std::string_view path);
+
+// Reuse a resolved path and its borrowed schema. The request owns its bytes.
+[[nodiscard]] std::expected<Request, Error> put(const Path& path,
+                                                const Value& value);
+[[nodiscard]] std::expected<Request, Error> remove(const Path& path);
 
 // Operations resolve relative to scope. A construction failure poisons the
 // entire patch. finish reports the first error instead of silently omitting it.

@@ -415,6 +415,45 @@ TEST(RequestTokensTest, KeepsExactSuffixAndPartialInput) {
   EXPECT_FALSE(fbrequest::split("put x"));
 }
 
+TEST(OperationPaths, ResolvedWritesMatchTextAndKeepValidation) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    struct Point { coords:[int:2]; }
+    table Child { n:int; }
+    union Choice { Child }
+    table Root { n:int; point:Point; item:Choice; xs:[int] (required); }
+    root_type Root;
+  )"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto compare = [](const auto& text, const auto& resolved) {
+    ASSERT_EQ(text.has_value(), resolved.has_value());
+    if (text) {
+      EXPECT_TRUE(std::ranges::equal(text->bytes(), resolved->bytes()));
+    } else {
+      EXPECT_EQ(text.error().code, resolved.error().code);
+      EXPECT_EQ(text.error().path, resolved.error().path);
+    }
+  };
+  for (auto name : {"n", "point.coords[1]", "item.Child.n", "xs[01]",
+                    "xs[4294967295]", "xs"}) {
+    SCOPED_TRACE(name);
+    const auto path = resolvePath(schema, name);
+    ASSERT_TRUE(path);
+    for (int value : {3, 4})
+      compare(put(schema, name, value), put(*path, value));
+    compare(fbrequest::remove(schema, name), fbrequest::remove(*path));
+  }
+  const auto required = resolvePath(schema, "xs");
+  ASSERT_TRUE(required);
+  EXPECT_EQ(fbrequest::remove(*required).error().code,
+            ErrorCode::RequiredField);
+  const auto far = required->append("[4294967295]");
+  ASSERT_TRUE(far);
+  EXPECT_EQ(put(*far, 1).error().code, ErrorCode::InvalidPath);
+}
+
 TEST(OperationPaths, ChecksWriteReachabilityWithoutRestrictingReads) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

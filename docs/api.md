@@ -22,6 +22,13 @@ CMAKE_PREFIX_PATH pointing at the installation and FlatBuffers.
 
 ## Typed values
 
+For repeated typed writes, resolve once and use `put(*path, value)` or
+`remove(*path)` after checking the result of `resolvePath`. These overloads
+reuse the offsets and the exact schema instance borrowed by the path.
+Keep that schema alive and unchanged through construction. Each write
+still validates the operation and value. The resulting request owns its
+bytes and requires a compatible schema for replay.
+
 Both `put` and `PatchBuilder::put` accept actual booleans, numbers and
 narrow strings. A non-null `const char*` is a null-terminated string.
 Use `std::string_view` for a specific length. Other pointers, including
