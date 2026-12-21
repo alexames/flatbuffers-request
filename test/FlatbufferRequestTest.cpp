@@ -25,6 +25,26 @@
 using namespace ::matcher_test;
 using namespace fbrequest;
 
+TEST(FileIdentifiers, FinishAndCopyUseTheSchemaIdentifier) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      R"(table Demo { x:int; } root_type Demo; file_identifier "DEMO";)"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder builder;
+  auto start = builder.StartTable();
+  finishBuffer(
+      builder, schema,
+      flatbuffers::Offset<const flatbuffers::Table*>(builder.EndTable(start)));
+  EXPECT_TRUE(
+      flatbuffers::BufferHasIdentifier(builder.GetBufferPointer(), "DEMO"));
+  flatbuffers::FlatBufferBuilder copy;
+  copyTable(copy, &schema, builder.GetBufferPointer(), false);
+  EXPECT_TRUE(
+      flatbuffers::BufferHasIdentifier(copy.GetBufferPointer(), "DEMO"));
+}
+
 struct TestArgs {
   TestArgs(std::string _initial, std::string _request, std::string _final,
            bool /*_debug*/ = false)

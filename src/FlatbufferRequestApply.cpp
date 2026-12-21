@@ -50,13 +50,22 @@ static uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
                                     std::span<const uint32_t> path,
                                     bool useStringPooling);
 
+void fbrequest::finishBuffer(FlatBufferBuilder& builder,
+                             const reflection::Schema& schema,
+                             Offset<const Table*> root) {
+  const auto* id = schema.file_ident();
+  builder.Finish(root, id && id->size() == flatbuffers::kFileIdentifierLength
+                           ? id->c_str()
+                           : nullptr);
+}
+
 flatbuffers::Offset<const flatbuffers::Table*> fbrequest::copyTable(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const uint8_t* ptr, bool useStringPooling) {
   const auto table = Offset<const Table*>(
       copyTableDeep(fbb, schema, schema->root_table(),
                     flatbuffers::GetAnyRoot(ptr), useStringPooling));
-  fbb.Finish(table);
+  finishBuffer(fbb, *schema, table);
   return table;
 }
 
