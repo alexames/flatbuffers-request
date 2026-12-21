@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -27,7 +28,7 @@ struct SchemaPath {
 
 // Consume the path prefix, leaving request delimiters for the caller.
 // Write permissions are checked separately by validatePath.
-std::optional<SchemaPath> resolveSteps(const reflection::Schema& schema,
-                                       const reflection::Object& scope,
-                                       std::string_view& text);
+std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
+                                              const reflection::Object& scope,
+                                              std::string_view& text);
 }  // namespace fbrequest::detail

@@ -127,6 +127,19 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
   `InvalidSource` for invalid bytes and `Refused` for a layout that cannot
   be copied faithfully.
 
+### Diagnose a path
+
+Keep `resolvePath` for an optional probe. Use `resolvePathChecked`
+to distinguish an invalid schema from an unresolved segment. For
+`list[2].unknown.n`, the error path is `list[2].unknown` and the
+zero-based byte position is 8. A malformed index points to its opening
+bracket. Resolution does not require a stored value.
+
+Checked string reads and writes use the same lookup. A scoped builder
+reports the child's relative spelling and position. In a parsed patch
+the path is still local to the operation and the byte position is
+relative to the complete request. Existing probes keep their signatures.
+
 ## Typed values
 
 For repeated typed writes, resolve once and use `put(*path, value)` or

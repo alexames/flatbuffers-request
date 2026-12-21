@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `resolvePathChecked` reports the first failing segment and its byte
+  offset. The optional `resolvePath` probe remains available.
+
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
@@ -37,6 +40,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Limits` now has a dedicated `fbrequest/Limits.hpp` header. Both
   `Parse.hpp` and `Edit.hpp` include it. Include `Parse.hpp` directly
   if you relied on `Edit.hpp` to declare `parse` or `split`.
+
+- Invalid string paths in checked reads and writes now report a shorter
+  failing prefix and a segment-specific message. Use `Error::code` for
+  control flow.
 
 - With a valid target, `put` and `insert` now report `InvalidValue` for
   a missing value and point to the end of input or the patch delimiter.

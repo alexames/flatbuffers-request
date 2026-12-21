@@ -1,12 +1,14 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "fbrequest/Error.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
@@ -43,8 +45,8 @@ class Path {
   [[nodiscard]] std::optional<Path> append(std::string_view relative) const;
 
  private:
-  friend std::optional<Path> resolvePath(const reflection::Schema&,
-                                         std::string_view);
+  friend std::expected<Path, Error> resolvePathChecked(
+      const reflection::Schema&, std::string_view);
   Path() = default;
   const reflection::Schema* schema_{};
   const reflection::Field* field_{};
@@ -55,6 +57,10 @@ class Path {
   std::string text_;
   std::vector<uint32_t> offsets_;
 };
+// Includes the failing segment in Error::path and its starting byte in
+// position.
+[[nodiscard]] std::expected<Path, Error> resolvePathChecked(
+    const reflection::Schema& schema, std::string_view text);
 [[nodiscard]] std::optional<Path> resolvePath(const reflection::Schema& schema,
                                               std::string_view text);
 }  // namespace fbrequest
