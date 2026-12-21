@@ -165,7 +165,8 @@ int main(int argc, char** argv) {
   const auto edited = fbrequest::edit(*schema, *input, request);
   if (!edited) {
     const auto& error = edited.error();
-    std::cerr << "fbrequest: " << error.message;
+    std::cerr << "fbrequest: " << fbrequest::toString(error.code) << ": "
+              << error.message;
     if (error.position) std::cerr << " at byte " << *error.position;
     if (!error.path.empty()) std::cerr << " (" << error.path << ")";
     for (auto index : error.operations)

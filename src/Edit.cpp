@@ -77,14 +77,18 @@ bool singleDeletion(RequestView request) {
 }
 }  // namespace
 
-std::expected<void, Error> checkRequestLimits(RequestView request,
+std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
+                                              RequestView request,
                                               const Limits& limits) {
   if (request.bytes().size() > limits.maxRequestBytes)
     return std::unexpected(Error{ErrorCode::ResourceLimit,
                                  "serialized request exceeds byte limit"});
   auto remaining = limits.maxOperations;
-  return checkOperation(request.operation(), request.serialized().operation(),
-                        limits, 0, limits.maxPathDepth, remaining);
+  auto check =
+      checkOperation(request.operation(), request.serialized().operation(),
+                     limits, 0, limits.maxPathDepth, remaining);
+  if (!check) detail::locateError(schema, request, check.error());
+  return check;
 }
 
 std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
@@ -97,7 +101,7 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   if (!verifyBuffer(&schema, source))
     return std::unexpected(Error{ErrorCode::InvalidSource,
                                  "source does not verify against the schema"});
-  if (auto check = checkRequestLimits(request, options.limits); !check)
+  if (auto check = checkRequestLimits(schema, request, options.limits); !check)
     return check;
   destination.Clear();
   std::optional<Error> failure;
@@ -109,18 +113,15 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
       destination, &schema, flatbuffers::GetAnyRoot(source.data()),
       &request.serialized(), options.useStringPooling, kLargestGrownVectorBytes,
       &failure, &limit);
-  if (usage.exceeded)
-    return std::unexpected(
-        Error{ErrorCode::ResourceLimit,
-              "vector storage exceeds configured byte limit"});
-  if (failure) return std::unexpected(std::move(*failure));
-  if (applied.outcome == ApplyOutcome::NotStored)
-    return std::unexpected(
-        Error{ErrorCode::NotStored,
-              "the input does not store what the request deletes"});
-  if (applied.outcome != ApplyOutcome::Applied)
-    return std::unexpected(
-        Error{ErrorCode::Refused, "the request cannot be applied faithfully"});
+  if (applied.outcome != ApplyOutcome::Applied || usage.exceeded) {
+    if (!failure) failure = detail::applicationError(applied.outcome);
+    if (usage.exceeded) {
+      failure->code = ErrorCode::ResourceLimit;
+      failure->message = "vector storage exceeds configured byte limit";
+    }
+    detail::locateError(schema, request, *failure);
+    return std::unexpected(std::move(*failure));
+  }
   finishBuffer(destination, schema, applied.root);
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(

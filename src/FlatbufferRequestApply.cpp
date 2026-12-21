@@ -58,10 +58,17 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
                               path, useStringPooling),
               ApplyOutcome::Applied};
     }
-    case Operation::Patch:
-      return applyRequestPatch(fbb, schema, sourceTable,
-                               request->operation_as_Patch(), useStringPooling,
-                               budget);
+    case Operation::Patch: {
+      std::vector<size_t> failed;
+      const auto applied = applyRequestPatch(
+          fbb, schema, sourceTable, request->operation_as_Patch(),
+          useStringPooling, budget, error ? &failed : nullptr);
+      if (error && applied.outcome != ApplyOutcome::Applied) {
+        *error = applicationError(applied.outcome);
+        (*error)->operations = std::move(failed);
+      }
+      return applied;
+    }
     case Operation::Delete: {
       const auto path =
           operationPath(request->operation_as_Delete()->offsets());

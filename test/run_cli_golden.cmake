@@ -38,3 +38,17 @@ if(NOT diff EQUAL 0)
   message(FATAL_ERROR
     "MODE=${MODE}: output '${out}' does not match golden '${GOLDEN}'")
 endif()
+
+# Failure diagnostics must retain the failing child and its local path.
+if(MODE STREQUAL "file")
+  execute_process(
+    COMMAND "${TOOL}" --schema "${SCHEMA}"
+            "patch {put i8 1; patch object {delete i32_vector[999]}}" "${INPUT}"
+    RESULT_VARIABLE rc
+    ERROR_VARIABLE message
+    OUTPUT_VARIABLE result)
+  if(NOT rc EQUAL 1 OR NOT result STREQUAL "" OR
+     NOT message MATCHES "NotStored.*i32_vector\\[999\\].*operation\\[1\\].*operation\\[0\\]")
+    message(FATAL_ERROR "Unexpected CLI error (${rc}) ${message}")
+  endif()
+endif()

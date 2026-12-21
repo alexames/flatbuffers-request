@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string_view>
 
 #include "fbrequest/Buffer.hpp"
 #include "flatbuffers/reflection.h"
@@ -42,6 +43,17 @@ enum class ApplyOutcome : uint8_t {
   // not copy it.
   Refused,
 };
+[[nodiscard]] constexpr std::string_view toString(ApplyOutcome value) noexcept {
+  switch (value) {
+    case ApplyOutcome::Applied:
+      return "Applied";
+    case ApplyOutcome::NotStored:
+      return "NotStored";
+    case ApplyOutcome::Refused:
+      return "Refused";
+  }
+  return "Unknown";
+}
 
 // The result of `tryApplyRequest`.
 struct ApplyResult {

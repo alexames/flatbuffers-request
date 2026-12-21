@@ -37,7 +37,8 @@ static ApplyOutcome applyOperationList(
     std::span<const uint32_t> prefix,
     const Vector<fbrequest::wire::Operation>* updateTypes,
     const Vector<flatbuffers::Offset<void>>* updates, bool useStringPooling,
-    GrowthBudget budget, flatbuffers::DetachedBuffer& result) {
+    GrowthBudget budget, flatbuffers::DetachedBuffer& result,
+    std::vector<size_t>* failed) {
   const auto* rootDef = schema->root_table();
 
   // An empty update list names no edit. It answers a standalone copy of the
@@ -62,14 +63,26 @@ static ApplyOutcome applyOperationList(
   };
   for (uoffset_t i = 0; i < updates->size(); i++) {
     const auto* operation = updates->Get(i);
+    // Keep the first missing delete unless a later refusal takes precedence.
+    const auto record = [&](ApplyOutcome status,
+                            std::vector<size_t> child = {}) {
+      if (!failed || status == ApplyOutcome::Applied
+          || (status == ApplyOutcome::NotStored
+              && outcome == ApplyOutcome::NotStored))
+        return;
+      child.insert(child.begin(), i);
+      *failed = std::move(child);
+    };
     switch (updateTypes->Get(i)) {
       case Operation::Patch: {
         const auto* subpatch = static_cast<const Patch*>(operation);
         auto nested = flatbuffers::DetachedBuffer{};
+        std::vector<size_t> child;
         const auto nestedOutcome = applyOperationList(
             schema, source, concatPath(prefix, subpatch->offsets()),
             subpatch->updates_type(), subpatch->updates(), useStringPooling,
-            budget.after(result.size()), nested);
+            budget.after(result.size()), nested, failed ? &child : nullptr);
+        record(nestedOutcome, std::move(child));
         if (nestedOutcome == ApplyOutcome::Refused) {
           return ApplyOutcome::Refused;
         }
@@ -89,6 +102,7 @@ static ApplyOutcome applyOperationList(
         if (classifyPut(schema, rootDef, source, payload, path,
                         budget.after(result.size()))
             != ApplyOutcome::Applied) {
+          record(ApplyOutcome::Refused);
           return ApplyOutcome::Refused;
         }
         FlatBufferBuilder builder;
@@ -103,6 +117,7 @@ static ApplyOutcome applyOperationList(
         const auto path = concatPath(prefix, del->offsets());
         const auto deleteOutcome =
             classifyDelete(schema, rootDef, source, path);
+        record(deleteOutcome);
         if (deleteOutcome == ApplyOutcome::Refused) {
           return ApplyOutcome::Refused;
         }
@@ -128,8 +143,8 @@ static ApplyOutcome applyOperationList(
 // nullopt leaves ordered, nested or overlapping edits to the general path.
 static std::optional<fbrequest::ApplyResult> batchScalars(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* source, const Patch* patch, bool pooling,
-    GrowthBudget budget) {
+    const Table* source, const Patch* patch, bool pooling, GrowthBudget budget,
+    std::vector<size_t>* failed) {
   const auto count = patch->updates()->size();
   if (patch->offsets()->size() != 0 || count < 2 || count > 32)
     return std::nullopt;
@@ -159,8 +174,10 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
     write.path = path;
     write.payload = alignPayload(operationPayload(put), write.storage);
     if (classifyPut(schema, root, source, write.payload, path, budget)
-        != ApplyOutcome::Applied)
+        != ApplyOutcome::Applied) {
+      if (failed) failed->assign(1, i);
       return fbrequest::ApplyResult{};
+    }
   }
   const auto& first = writes.front();
   auto offsets = applyRequestPut_GenerateOffsets(
@@ -179,12 +196,10 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
   return fbrequest::ApplyResult{fbb.EndTable(start), ApplyOutcome::Applied};
 }
 
-fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
-                                         const reflection::Schema* schema,
-                                         const Table* sourceTable,
-                                         const Patch* patch,
-                                         bool useStringPooling,
-                                         GrowthBudget budget) {
+fbrequest::ApplyResult applyRequestPatch(
+    FlatBufferBuilder& fbb, const reflection::Schema* schema,
+    const Table* sourceTable, const Patch* patch, bool useStringPooling,
+    GrowthBudget budget, std::vector<size_t>* failed) {
   const auto* rootDef = schema->root_table();
   const auto* updates = patch->updates();
   if (updates->size() == 0) {
@@ -197,13 +212,13 @@ fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
   }
 
   if (auto batch = batchScalars(fbb, schema, sourceTable, patch,
-                                useStringPooling, budget))
+                                useStringPooling, budget, failed))
     return *batch;
   auto result = flatbuffers::DetachedBuffer{};
   const auto outcome = applyOperationList(
       schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
-      patch->updates_type(), updates, useStringPooling, budget, result);
+      patch->updates_type(), updates, useStringPooling, budget, result, failed);
   if (outcome != ApplyOutcome::Applied) {
     return {0, outcome};
   }

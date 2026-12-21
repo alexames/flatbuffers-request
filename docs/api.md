@@ -138,9 +138,21 @@ Callers may treat a lone missing delete as an idempotent success.
 
 ## Diagnostics and budgets
 
-Use Error.code for control flow. Position is a byte offset, path is relative
-to its containing patch and operations holds child indices when parsing
-nested text. A source-dependent failure can lack a text location. Limits
+Use `Error::code` for control flow. `toString(ErrorCode)` and
+`toString(ApplyOutcome)` return stable enum names such as `NotStored`.
+The optional position is a byte offset into text. During parsing and
+application, `operations` holds zero-based child indices from the outermost
+patch and `path` is relative to the innermost patch. Application reconstructs
+names from wire offsets, so indices use decimal spelling and the original
+text location may be unavailable. Invalid offsets can give partial paths.
+Output-wide failures have no single child to blame.
+
+For example, if `patch {put x 1; patch child {delete nums[2]}}` fails
+because the element is missing, the indices are [1, 0] and the path is
+`nums[2]`. A later refusal takes precedence over an earlier missing delete.
+The patch remains atomic.
+
+Limits
 governs request size, patch depth, operation count, path length, growth
 and accepted output size. See [budget accounting](design.md#edit-budgets).
 
