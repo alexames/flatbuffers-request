@@ -55,7 +55,8 @@ TEST_F(InsertTest, MissingValuesPointToTheEndOrPatchDelimiter) {
 }
 
 TEST_F(InsertTest, RefusesOrphanedTagsBeforeBuildingUnionVectors) {
-  for (int count : {-1, 0, 2}) {
+  for (int count : {-1, 0, 1, 2}) {
+    SCOPED_TRACE(count);
     for (bool nested : {false, true}) {
       flatbuffers::FlatBufferBuilder b;
       flatbuffers::Offset<flatbuffers::Vector<matcher_test::Number>> tags;
@@ -73,9 +74,13 @@ TEST_F(InsertTest, RefusesOrphanedTagsBeforeBuildingUnionVectors) {
       b.Finish(root);
       const std::span<const uint8_t> source(b.GetBufferPointer(), b.GetSize());
       ASSERT_TRUE(verifyBuffer(*schema, source));
-      for (auto verb : {"put ", "insert "}) {
+      for (std::string_view action : {"put", "insert", "grow"}) {
+        if (action == "grow" && count <= 0) continue;
+        const std::string target = action == "grow"
+                                       ? "number_vector[3].Integer"
+                                       : "number_vector[0].Integer";
         const auto leaf =
-            std::string(verb) + "number_vector[0].Integer {value:9}";
+            (action == "insert" ? "insert " : "put ") + target + " {value:9}";
         auto request =
             parse(*schema, nested ? "patch object {" + leaf + "}" : leaf);
         ASSERT_TRUE(request);
@@ -91,7 +96,7 @@ TEST_F(InsertTest, RefusesOrphanedTagsBeforeBuildingUnionVectors) {
           EXPECT_EQ(dest.GetSize(), before);
           ASSERT_FALSE(checked);
           EXPECT_EQ(checked.error().code, ErrorCode::Refused);
-          EXPECT_EQ(checked.error().path, "number_vector[0].Integer");
+          EXPECT_EQ(checked.error().path, target);
           if (nested)
             EXPECT_EQ(checked.error().operations, std::vector<size_t>{0});
         } else {
