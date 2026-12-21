@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The CLI now prefixes edit failures on stderr with the error code
+  (`fbrequest: <Code>: <message>`) and includes available path and
+  patch operation details. Update scripts that parse these messages.
+
+- `ReadResult` adds `activeMember` as a third field. Rebuild consumers
+  and update two-element structured bindings to bind all three fields
+  or access members by name.
+
 - Borrowed results from `get`, `split`, `tokenize`, `RequestView::fromBytes`
   and `readBound` now reject temporary owning containers. For example,
   save `auto bytes = loadBytes();` before calling `get(path, bytes)`.

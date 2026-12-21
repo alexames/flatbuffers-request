@@ -688,6 +688,7 @@ void locateError(const reflection::Schema& schema, RequestView request,
   }
   if (!offsets) return;
   auto path = operationPath(offsets);
+  error.path.clear();
   constexpr size_t maxSteps = 256;
   (void)validatePath(&schema, scope, type,
                      path.first(std::min(path.size(), maxSteps)), nullptr,
