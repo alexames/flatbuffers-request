@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "fbrequest/Path.hpp"
 #include "fbrequest/Request.hpp"
 #include "flatbuffers/reflection.h"
 

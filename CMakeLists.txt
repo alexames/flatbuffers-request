@@ -47,6 +47,7 @@ cpp_library(
     HEADER_DIR "include"
     SOURCES
         PUBLIC
+            fbrequest/Path.hpp
             fbrequest/FlatbufferRequest.hpp
             fbrequest/Request.hpp
         PRIVATE
