@@ -179,12 +179,32 @@ TEST(RequestGrammar, SkipsWhitespaceInPatchesAndTableLists) {
   ASSERT_FALSE(failed);
   EXPECT_EQ(failed.error().code, ErrorCode::UnknownOperation);
   EXPECT_EQ(failed.error().position, unknown.find("move"));
+  EXPECT_TRUE(failed.error().path.empty());
   EXPECT_EQ(failed.error().operations, (std::vector<size_t>{1}));
   constexpr std::string_view separator = "patch {put x 1  \r\n delete x}";
   failed = parse(schema, separator);
   ASSERT_FALSE(failed);
   EXPECT_EQ(failed.error().code, ErrorCode::InvalidRequest);
   EXPECT_EQ(failed.error().position, separator.find("delete"));
+  EXPECT_TRUE(failed.error().path.empty());
+  EXPECT_TRUE(failed.error().operations.empty());
+
+  constexpr std::string_view missing = "patch {patch child {put x 1 ";
+  failed = parse(schema, missing);
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(failed.error().position, missing.size());
+  EXPECT_EQ(failed.error().path, "child");
+  EXPECT_EQ(failed.error().operations, (std::vector<size_t>{0}));
+
+  constexpr std::string_view nested =
+      "patch {put x 1; patch child {put x 2; put bad 3}}";
+  failed = parse(schema, nested);
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(failed.error().position, nested.find("bad"));
+  EXPECT_EQ(failed.error().path, "bad");
+  EXPECT_EQ(failed.error().operations, (std::vector<size_t>{1, 1}));
 }
 
 TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
