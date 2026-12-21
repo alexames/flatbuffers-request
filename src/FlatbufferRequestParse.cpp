@@ -57,7 +57,8 @@ bool parseFlatbufferOffsetPath_ParseUnionName(
     *outObject = nullptr;
     return not writing;
   }
-  const std::string_view unionName = path->substr(0, findAnyOf(*path, ".[ "));
+  const std::string_view unionName =
+      path->substr(0, findAnyOf(*path, ".[ \t\r\n;}"));
   if (unionName.empty()) {
     return false;
   }
@@ -133,7 +134,8 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
   *outObject = (startObject != nullptr) ? startObject : schema->root_table();
   *outElementInVector = false;
 
-  advanceOver(*path, " ");
+  path->remove_prefix(
+      std::min(path->find_first_not_of(" \t\r\n"), path->size()));
   if (path->empty()) {
     return std::nullopt;
   }
@@ -148,7 +150,7 @@ std::optional<Offset<Vector<uint32_t>>> parseFlatbufferOffsetPath(
       *outInsideStruct = true;
     }
 
-    const auto fieldName = path->substr(0, findAnyOf(*path, ".[ "));
+    const auto fieldName = path->substr(0, findAnyOf(*path, ".[ \t\r\n;}"));
     path->remove_prefix(fieldName.size());
     auto field =
         std::ranges::find_if(*(*outObject)->fields(), [&fieldName](auto field) {
@@ -348,7 +350,8 @@ std::optional<Offset<Put>> parseFlatbufferPut(
   auto offsets = parseFlatbufferOffsetPath(fbb, schema, requestString, &type,
                                            &typeObject, &elementInVector,
                                            startObject, /*writing=*/true);
-  if (not offsets) {
+  if (not offsets || requestString->empty()
+      || requestString->find_first_of(" \t\r\n") != 0) {
     return std::nullopt;
   }
   assert(not elementInVector or type->base_type() == reflection::Vector
@@ -501,16 +504,17 @@ std::optional<Offset<void>> parseFlatbufferOperation(
 
 std::optional<Operation> parseFlatbufferOperationEnum(
     std::string_view* requestString) {
-  if (advanceOver(*requestString, "put")) {  // NOLINT(bugprone-branch-clone)
-    return Operation::Put;
-  }
-  if (advanceOver(*requestString, "patch")) {
+  const auto end = requestString->find_first_of(" \t\r\n{");
+  if (end == std::string_view::npos) return std::nullopt;
+  const auto keyword = requestString->substr(0, end);
+  if (keyword == "patch") {
+    requestString->remove_prefix(end);
     return Operation::Patch;
-  } else if (advanceOver(*requestString, "delete")) {
-    return Operation::Delete;
-  } else {
-    return std::nullopt;
   }
+  if ((*requestString)[end] == '{' || (keyword != "put" && keyword != "delete"))
+    return std::nullopt;
+  requestString->remove_prefix(end);
+  return keyword == "put" ? Operation::Put : Operation::Delete;
 }
 
 }  // namespace
@@ -518,6 +522,9 @@ std::optional<Operation> parseFlatbufferOperationEnum(
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 std::optional<fbrequest::ByteBuffer> fbrequest::parseFlatbufferRequest(
     const reflection::Schema* schema, std::string_view requestString) {
+  if (!schema || !schema->root_table() || schema->root_table()->is_struct()
+      || requestString.find('\0') != std::string_view::npos)
+    return std::nullopt;
   // The flatbuffers JSON parser takes a C string and reads to its
   // terminator, which a view does not promise; this copy supplies one.
   const auto terminated = std::string{requestString};
