@@ -45,8 +45,8 @@ class Path {
   [[nodiscard]] std::optional<Path> append(std::string_view relative) const;
 
  private:
-  friend std::expected<Path, Error> resolvePathChecked(
-      const reflection::Schema&, std::string_view);
+  friend std::optional<Path> resolvePath(const reflection::Schema&,
+                                         std::string_view);
   Path() = default;
   const reflection::Schema* schema_{};
   const reflection::Field* field_{};
