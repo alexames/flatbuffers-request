@@ -1,11 +1,20 @@
-# Patch benchmark
+# Benchmarks
+
+Use a separate build directory for measurements. Enabling
+`FBREQUEST_BUILD_BENCHMARKS` compiles a thread-local verification counter
+into the library for `DocumentBenchmark`. Installing that configuration
+would carry the counter into consumers. Disable install rules in this
+build and use the default `FBREQUEST_BUILD_BENCHMARKS=OFF` for distribution.
+The allocation tracker is linked only into `PatchBenchmark`.
+
+## Patch benchmark
 
 Run the Release benchmark three times on the same machine. Supply the
 usual dependency prefix or toolchain when configuring CMake.
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFBREQUEST_BUILD_BENCHMARKS=ON -DFBREQUEST_BUILD_TOOLS=OFF -DFBREQUEST_BUILD_TESTS=OFF
-cmake --build build --target PatchBenchmark
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFBREQUEST_BUILD_BENCHMARKS=ON -DFBREQUEST_BUILD_TOOLS=OFF -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_INSTALL=OFF
+cmake --build build --target PatchBenchmark DocumentBenchmark
 for run in 1 2 3; do build/PatchBenchmark > "run-$run.csv"; done
 ```
 

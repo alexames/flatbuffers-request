@@ -28,7 +28,7 @@ project(FlatbuffersRequest
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-option(FBREQUEST_BUILD_BENCHMARKS "Build the patch benchmark" OFF)
+option(FBREQUEST_BUILD_BENCHMARKS "Build benchmarks and instrument library verification" OFF)
 option(FBREQUEST_BUILD_FUZZERS "Build FlatbuffersRequest fuzz targets" OFF)
 option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL})
 
