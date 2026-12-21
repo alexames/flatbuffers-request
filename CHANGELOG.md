@@ -22,6 +22,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `insert scores[1] 20`. Send [tag 4](docs/insertion.md) only to readers
   that support it. Existing requests remain readable.
 
+- `Limits::external()` provides opt-in budgets for small external edits.
+  See [diagnostics and budgets](docs/api.md#diagnostics-and-budgets).
+
 ### Removed
 
 - Removed `parseFlatbufferRequest`, `applyRequest`, `copyTable`, `Value::encode()`,

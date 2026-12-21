@@ -33,6 +33,17 @@ struct Limits {
   // Element bytes per new, replaced or grown vector, including vectors in
   // table payloads. Offset targets and patch scratch are separate.
   uint64_t maxVectorBytes = FLATBUFFERS_MAX_BUFFER_SIZE / 2;
+
+  // Starting point for small externally supplied edits. The source,
+  // parser allocations and temporary builders need independent budgets.
+  [[nodiscard]] static constexpr Limits external() noexcept {
+    return {.maxRequestBytes = 64 * 1024,
+            .maxOutputBytes = 4 * 1024 * 1024,
+            .maxOperations = 64,
+            .maxPathDepth = 32,
+            .maxPatchDepth = 8,
+            .maxVectorBytes = 1024 * 1024};
+  }
 };
 
 // Detailed parse errors use byte positions and zero-based nested operation

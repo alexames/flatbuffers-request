@@ -125,6 +125,27 @@ int main() {
           destinationBytes = output.GetSize();
           return true;
         });
+        if (scenario != "nested" && scenario != "sequential") continue;
+        for (bool reject : {false, true}) {
+          fbrequest::EditOptions options{.limits =
+                                             fbrequest::Limits::external()};
+          if (reject) options.limits.maxOutputBytes = destinationBytes - 1;
+          measure(
+              size, scenario, count, reject ? "late-limit" : "checked", [&] {
+                benchmark::Destination allocator;
+                flatbuffers::FlatBufferBuilder output(1024, &allocator);
+                auto result = fbrequest::editInto(
+                    output, schema,
+                    {source.GetBufferPointer(), source.GetSize()},
+                    request->view(), options);
+                destinationBytes = output.GetSize();
+                if (!reject) return result.has_value();
+                return !result
+                       && result.error().code
+                              == fbrequest::ErrorCode::ResourceLimit
+                       && destinationBytes == options.limits.maxOutputBytes + 1;
+              });
+        }
       }
     }
   }
