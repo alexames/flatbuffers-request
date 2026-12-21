@@ -1,5 +1,15 @@
 # Request language
 
+## Paths in C++
+
+resolvePath returns the original spelling and numeric offsets, final field,
+element type and reflected object where applicable. Paths borrow the schema.
+Compare paths within the same schema instance. Use append with a relative
+field name or bracketed index. Equality compares resolved offsets, so index
+01 equals index 1. Resolution checks the schema independently of stored data.
+
+## Syntax
+
 A request is a single top-level operation. The three operations are `put`,
 `patch`, and `delete`. Whitespace between tokens is insignificant.
 

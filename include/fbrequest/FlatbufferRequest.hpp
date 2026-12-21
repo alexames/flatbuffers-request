@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "fbrequest/FlatbufferRequest_generated.h"
+#include "fbrequest/Path.hpp"
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
