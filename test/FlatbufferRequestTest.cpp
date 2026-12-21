@@ -578,6 +578,8 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         // clang-format off
         // A single nested put on the root.
+        TestArgs(R"({"i8":4,"i32_vector":[1,2]})", R"(patch { put i8 0 ; put i16 7 ; put i32 3 })", R"({"i8":0,"i16":7,"i32":3,"i32_vector":[1,2]})"),
+        TestArgs(R"({})", R"(patch { put i8 3 ; put i8 5 })", R"({"i8":5})"),
         TestArgs(R"({})", R"(patch { put i8 99 })", R"({"i8": 99})"),
         // Multiple independent updates in one patch.
         TestArgs(R"({})", R"(patch { put i8 99 ; put i16 88 })", R"({"i8": 99, "i16": 88})"),
