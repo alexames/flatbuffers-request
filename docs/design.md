@@ -36,6 +36,14 @@ RequestView::fromBytes borrows aligned storage. Keep those bytes unchanged
 and alive while using the view. Both check the wire envelope and operation
 tag. Application checks the paths and payloads against the chosen schema.
 
+## Applying a request
+
+Plan.cpp checks operation shape, resolves stored values and classifies edits
+before the caller's builder is touched. ApplyPut.cpp and ApplyDelete.cpp
+write individual operations. ApplyPatch.cpp handles sequential execution
+and the independent scalar fast path. ApplyInternal.hpp is private to these
+implementations. The installed API remains in the fbrequest headers.
+
 ## Reporting what was written
 
 Apply resolves a request's path against the schema and the source, and checks
