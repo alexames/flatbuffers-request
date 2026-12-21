@@ -253,6 +253,9 @@ the exact enum entry for `Second`, even if another alternative uses that
 table. Its `union_type()` describes the selected type. For `us[0].Second`,
 the field is the vector and the type is its union element type. The selector
 is null for an unqualified union or a path ending deeper in a member.
+Paths can select table alternatives only. To read a string
+alternative, use the union path (`u` or `us[1]`) and inspect `activeMember`.
+A selector such as `u.Text` does not resolve for a string alternative.
 
 Read `u` or `us[0]` to discover the actual alternative without naming one.
 `ReadResult::activeMember` points to its enum entry, including `NONE` for
