@@ -58,11 +58,10 @@ TEST_F(KeyOrderTest, CheckedEditsPreserveGeneratedKeyLookup) {
 TEST_F(KeyOrderTest, CheckedEditsRefuseInvalidFinalKeyOrder) {
   const auto before = input;
   for (auto text :
-       {"put by_id[0].id 3", "put by_id[0] {id:2}", "put by_id[4] {id:9}",
+       {"put by_id[0].id 3", "put by_id[0] {id:3}", "put by_id[4] {id:9}",
         "delete by_id[1].id", "put by_id [{id:3},{id:1}]",
-        "put by_id [{id:4},{id:4}]", R"(put by_name[0].name "z")",
-        R"(put by_name [{name:"c"},{name:"b"}])", R"(put by_name[1].name "a")",
-        "put by_code[1].code 1", "patch {put i32 6; put by_id[1].id -1}"}) {
+        R"(put by_name[0].name "z")", R"(put by_name [{name:"c"},{name:"b"}])",
+        "put by_code[1].code 0", "patch {put i32 6; put by_id[1].id -1}"}) {
     SCOPED_TRACE(text);
     auto request = parse(*schema_, text);
     ASSERT_TRUE(request);
@@ -84,10 +83,43 @@ TEST_F(KeyOrderTest, CanRepairUnsortedInputWithoutImplicitSorting) {
   input.assign(raw.GetBufferPointer(), raw.GetBufferPointer() + raw.GetSize());
   ASSERT_TRUE(verifyBuffer(schema_, input));
   auto unchanged = edit(*schema_, input, "put i32 1");
-  ASSERT_FALSE(unchanged);
-  EXPECT_EQ(unchanged.error().code, ErrorCode::Refused);
+  ASSERT_TRUE(unchanged);
+  EXPECT_EQ(GetTestSchema(unchanged->data())->by_id()->Get(0)->id(), 4);
+  EXPECT_EQ(GetTestSchema(unchanged->data())->by_id()->Get(1)->id(), 2);
+  EXPECT_TRUE(edit(*schema_, input, "put by_id[0].value 6"));
+  EXPECT_FALSE(edit(*schema_, input, "put by_id[0].id 5"));
   auto repaired = edit(*schema_, input, "put by_id[1].id 5");
   ASSERT_TRUE(repaired);
   EXPECT_NE(GetTestSchema(repaired->data())->by_id()->LookupByKey(4), nullptr);
+}
+TEST_F(KeyOrderTest, AcceptsNondecreasingKeysAndPreservesDuplicates) {
+  auto duplicates = edit(*schema_, input, R"(patch {
+    put by_id [{id:4},{id:4}]; put by_name[1].name "a"; put by_code[1].code 1
+  })");
+  ASSERT_TRUE(duplicates);
+  auto updated = edit(*schema_, *duplicates, "put i32 1");
+  ASSERT_TRUE(updated);
+  const auto* root = GetTestSchema(updated->data());
+  ASSERT_EQ(root->by_id()->size(), 2U);
+  EXPECT_NE(root->by_id()->LookupByKey(4), nullptr);
+  EXPECT_NE(root->by_name()->LookupByKey("a"), nullptr);
+  EXPECT_NE(root->by_code()->LookupByKey(uint64_t{1}), nullptr);
+}
+TEST_F(KeyOrderTest, ComparesNestedKeysAtTheirOriginalLocation) {
+  const auto request = parse(*schema_, R"(patch {
+    put object.by_id [{id:3},{id:2}];
+    put object_vector[0].by_id [{id:5},{id:1}]
+  })");
+  ASSERT_TRUE(request);
+  flatbuffers::FlatBufferBuilder raw;
+  auto result =
+      tryApplyRequest(raw, schema_, flatbuffers::GetAnyRoot(input.data()),
+                      &request->serialized());
+  ASSERT_EQ(result.outcome, ApplyOutcome::Applied);
+  finishBuffer(raw, *schema_, result.root);
+  const std::span<const uint8_t> source(raw.GetBufferPointer(), raw.GetSize());
+  EXPECT_TRUE(edit(*schema_, source, "put object_vector[0].by_id[0].value 6"));
+  EXPECT_FALSE(edit(*schema_, source, "put object_vector[0].by_id[0].id 7"));
+  EXPECT_FALSE(edit(*schema_, source, "put object.by_id[0].id 5"));
 }
 }  // namespace

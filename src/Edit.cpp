@@ -112,7 +112,7 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
-  OutputChecks output;
+  OutputChecks output{flatbuffers::GetAnyRoot(source.data())};
   if (!verifyTableStructure(
           &schema, schema.root_table(),
           {destination.GetBufferPointer(), destination.GetSize()}, {},
@@ -125,7 +125,8 @@ std::expected<void, Error> editInto(flatbuffers::FlatBufferBuilder& destination,
   }
   if (output.unordered)
     return std::unexpected(
-        Error{ErrorCode::Refused, "vector keys must be strictly increasing"});
+        Error{ErrorCode::Refused,
+              "changed vector keys must be in nondecreasing order"});
   return {};
 }
 

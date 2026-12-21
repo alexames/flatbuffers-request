@@ -68,6 +68,7 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
 // Checked edits also track verifier complexity and key ordering during
 // the final structural walk. Input and payload verification omit this.
 struct OutputChecks {
+  const flatbuffers::Table* source;
   flatbuffers::uoffset_t depth = 0;
   flatbuffers::uoffset_t tables = 0;
   bool unordered = false;

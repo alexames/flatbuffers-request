@@ -20,20 +20,22 @@ field name or bracketed index. Equality compares resolved offsets, so index
 
 ## Keyed vectors
 
-`edit` and `editInto` require each vector of tables or structs with a
-`(key)` field to have strictly increasing keys in the finished document.
-This preserves generated `LookupByKey` searches. Duplicate keys, descending
-keys, floating-point NaNs and strings containing a NUL give `Refused`.
-Omitted scalar keys use their schema defaults, including in padding.
-For example, given keys [1, 2], writing an element at index 4 with key 9
-would leave [1, 2, 0, 0, 9] and fails.
+When a vector of tables or structs has a `(key)` field, `edit` and
+`editInto` require new or changed key sequences to be nondecreasing in
+the finished document. Equal keys are allowed. Generated `LookupByKey`
+may return any matching element. Descending keys, floating-point NaNs and
+strings containing a NUL give `Refused` for a changed sequence. Omitted
+scalar keys use their schema defaults, including in padding. For example,
+given keys [1, 2], writing an element at index 4 with key 9 would leave
+[1, 2, 0, 0, 9] and fails.
 
 Edits never reorder elements to repair keys. Each patch operation sees the
 indices left by earlier operations, including shifts after deletion. A patch
-can temporarily break ordering if it restores it before completion. This
-also lets a checked edit repair unsorted input. Unrelated edits that leave
-an invalid vector in place fail. Structural verification, copying and
-low-level builder APIs leave ordering to the caller.
+can temporarily break ordering if it restores it before completion. An
+existing unsorted sequence can be repaired or left unchanged at the same
+field path, vector indices and union members. This permits unrelated edits
+and changes to non-key data. Structural verification, copying and low-level
+builder APIs leave ordering to the caller.
 
 ## Syntax
 
