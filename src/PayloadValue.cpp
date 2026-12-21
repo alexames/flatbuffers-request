@@ -297,7 +297,8 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder) {
     if (name == "inf" or name == "infinity") {
       builder.Double(sign * std::numeric_limits<double>::infinity());
     } else if (name == "nan") {
-      builder.Double(std::numeric_limits<double>::quiet_NaN());
+      builder.Double(
+          std::copysign(std::numeric_limits<double>::quiet_NaN(), sign));
     } else {
       return false;
     }
