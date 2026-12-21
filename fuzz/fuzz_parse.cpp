@@ -79,6 +79,9 @@ bool pathFits(const flatbuffers::Vector<uint32_t>* offsets) {
 
 bool operationFits(fbrequest::wire::Operation type, const void* operation) {
   switch (type) {
+    case fbrequest::wire::Operation::Insert:
+      return pathFits(
+          static_cast<const fbrequest::wire::Insert*>(operation)->offsets());
     case fbrequest::wire::Operation::Put:
       return pathFits(
           static_cast<const fbrequest::wire::Put*>(operation)->offsets());
