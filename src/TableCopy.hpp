@@ -149,6 +149,12 @@ flatbuffers::uoffset_t copyFieldOffset(flatbuffers::FlatBufferBuilder& fbb,
                                        const reflection::Field* fieldDef,
                                        bool useStringPooling);
 
+// Write one stored scalar, discriminator or inline struct from wire bytes.
+// Tracking the field explicitly preserves presence even for schema defaults.
+void writeInlineField(flatbuffers::FlatBufferBuilder& fbb,
+                      const reflection::Schema* schema,
+                      const reflection::Field* field, const uint8_t* data);
+
 // Adds `offset` to the table being built as the field `fieldDef`, through a
 // 64-bit offset where the field is held through one. A null `offset` leaves
 // the field absent.

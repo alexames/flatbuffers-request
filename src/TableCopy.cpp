@@ -390,6 +390,22 @@ uoffset_t copyFieldOffset(FlatBufferBuilder& fbb,
   }
 }
 
+void writeInlineField(FlatBufferBuilder& fbb, const reflection::Schema* schema,
+                      const reflection::Field* fieldDef, const uint8_t* data) {
+  const auto* type = fieldDef->type();
+  const auto* structDef =
+      (type->base_type() == reflection::Obj) ? objectOf(schema, type) : nullptr;
+  const auto size = (structDef != nullptr)
+                        ? static_cast<size_t>(structDef->bytesize())
+                        : GetTypeSize(type->base_type());
+  const auto alignment = (structDef != nullptr)
+                             ? static_cast<size_t>(structDef->minalign())
+                             : size;
+  fbb.Align(alignment);
+  fbb.PushBytes(data, size);
+  fbb.TrackField(fieldDef->offset(), fbb.GetSize());
+}
+
 void addFieldOffset(FlatBufferBuilder& fbb, const reflection::Field* fieldDef,
                     uoffset_t offset) {
   if (isWideOffsetField(fieldDef)) {
@@ -422,19 +438,8 @@ uoffset_t copyTableDeep(FlatBufferBuilder& fbb,
       addFieldOffset(fbb, fieldDef, offsets[i]);
       continue;
     }
-    const auto* type = fieldDef->type();
-    const auto* structDef = (type->base_type() == reflection::Obj)
-                                ? objectOf(schema, type)
-                                : nullptr;
-    const auto size = (structDef != nullptr)
-                          ? static_cast<size_t>(structDef->bytesize())
-                          : GetTypeSize(type->base_type());
-    const auto alignment = (structDef != nullptr)
-                               ? static_cast<size_t>(structDef->minalign())
-                               : size;
-    fbb.Align(alignment);
-    fbb.PushBytes(table->GetStruct<const uint8_t*>(fieldDef->offset()), size);
-    fbb.TrackField(fieldDef->offset(), fbb.GetSize());
+    writeInlineField(fbb, schema, fieldDef,
+                     table->GetAddressOf(fieldDef->offset()));
   }
   return fbb.EndTable(start);
 }

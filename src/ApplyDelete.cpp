@@ -112,7 +112,7 @@ static uoffset_t deleteUnionVectorElement(
     const Table* sourceTable, size_t index,
     std::span<const uint32_t> deeperPath, bool useStringPooling) {
   const auto* vector = getFieldVT(sourceTable, fieldDef);
-  const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
+  const auto* unionTypeFieldDef = layout::discriminantField(tableDef, fieldDef);
   const auto* typeVector = getFieldVI<uint8_t>(sourceTable, unionTypeFieldDef);
   const auto existingSize = (vector != nullptr and typeVector != nullptr)
                                 ? std::min(vector->size(), typeVector->size())
@@ -268,7 +268,8 @@ static std::vector<uoffset_t> applyRequestDelete_GenerateOffsets(
     // A surviving union vector needs a matching type vector rebuilt too.
     if (offset != 0 and fieldDef->type()->base_type() == reflection::Vector
         and fieldDef->type()->element() == reflection::Union) {
-      const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
+      const auto* unionTypeFieldDef =
+          layout::discriminantField(tableDef, fieldDef);
       const bool inPath =
           not path.empty() and path.front() == fieldDef->offset();
       uoffset_t typeOffset = 0;
@@ -333,61 +334,13 @@ static void applyRequestDelete_BuildTableField(
   // A field the buffer does not store stays absent whatever the path asks of
   // it, which keeps this in step with the generate pass, and keeps a struct
   // from being copied out of bytes that are not there.
-  const bool present = inSource and not deletedWhole;
-
-  switch (baseType) {
-    case reflection::UType:
-      break;  // handled with the union field
-    case reflection::String:
-    case reflection::Vector:
-    case reflection::Vector64: {
-      if (present) {
-        if (fieldDef->type()->element() == reflection::UType) {
-          break;  // handled with the union field
-        }
-        if (fieldDef->type()->element() == reflection::Union) {
-          const auto* unionTypeFieldDef = getUnionTypeField(tableDef, fieldDef);
-          fbb.AddOffset(unionTypeFieldDef->offset(),
-                        Offset<void>(offsets[offsetIndex++]));
-        }
-        addFieldOffset(fbb, fieldDef, offsets[offsetIndex++]);
-      }
-      break;
-    }
-    case reflection::Obj: {
-      if (present) {
-        const auto* subDef = schema->objects()->Get(fieldDef->type()->index());
-        if (subDef->is_struct()) {
-          copyInline(fbb, fieldDef, sourceTable, subDef->minalign(),
-                     subDef->bytesize());
-        } else {
-          fbb.AddOffset(fieldDef->offset(),
-                        Offset<void>(offsets[offsetIndex++]));
-        }
-      }
-      break;
-    }
-    case reflection::Union: {
-      if (present) {
-        // The union survives unchanged, so its type enum comes from the source.
-        const auto* unionEnumFieldDef = getUnionTypeField(tableDef, fieldDef);
-        auto enumValue = GetFieldI<uint8_t>(*sourceTable, *unionEnumFieldDef);
-        auto size = GetTypeSize(unionEnumFieldDef->type()->base_type());
-        fbb.Align(size);
-        fbb.PushBytes(reinterpret_cast<uint8_t*>(&enumValue), size);
-        fbb.TrackField(unionEnumFieldDef->offset(), fbb.GetSize());
-        fbb.AddOffset(fieldDef->offset(), Offset<void>(offsets[offsetIndex++]));
-      }
-      break;
-    }
-    default: {  // scalars: inlined, present unless deleted
-      if (inSource and not inPath) {
-        auto size = GetTypeSize(baseType);
-        copyInline(fbb, fieldDef, sourceTable, size, size);
-      }
-      break;
-    }
-  }
+  if (!inSource || deletedWhole || layout::isDiscriminant(fieldDef)) return;
+  if (isOffsetField(schema, fieldDef))
+    writeEditOffset(fbb, schema, tableDef, fieldDef, sourceTable, offsets,
+                    offsetIndex);
+  else
+    writeInlineField(fbb, schema, fieldDef,
+                     sourceTable->GetAddressOf(fieldDef->offset()));
 }
 
 uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
