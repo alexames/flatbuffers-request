@@ -734,12 +734,12 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
         Error{ErrorCode::ResourceLimit, detail::kRequestBytes});
   // The input size is exact. Only charge bytes when creating new copies.
   auto remaining = limits;
-  return detail::chargeRequest(schema, request, remaining, 0);
+  return chargeRequest(schema, request, remaining, 0);
 }
 
-std::expected<void, Error> detail::chargeRequest(
-    const reflection::Schema& schema, RequestView request, Limits& remaining,
-    size_t enclosingPatches) {
+std::expected<void, Error> chargeRequest(const reflection::Schema& schema,
+                                         RequestView request, Limits& remaining,
+                                         size_t enclosingPatches) {
   OperationValidator validator{schema, ValidationPhase::Construction,
                                &remaining, enclosingPatches != 0};
   auto check =
