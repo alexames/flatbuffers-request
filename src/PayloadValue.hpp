@@ -1,9 +1,8 @@
 #pragma once
-#include <array>
 #include <cstdint>
 #include <span>
-#include <string_view>
 
+#include "PayloadNumber.hpp"
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/reflection.h"
 
@@ -14,29 +13,9 @@ inline bool isList(flexbuffers::Reference value) {
   return value.GetType() == flexbuffers::FBT_VECTOR;
 }
 
-// What a put's flexbuffer payload may hold, decided once for the parser, which
-// refuses a request whose payload does not fit, and for the apply, which
-// refuses a hand-built request the parser would not have produced. Internal
-// to the library; not part of the installed public headers.
-
-// Whether `value` is a value a scalar of `type` holds. A bool takes `true`,
-// `false`, 0 or 1. An integer type takes an integer within its range, never a
-// bool or a float. A float32 takes any integer, an infinity or NaN, or a
-// finite float it does not round to infinity; a float64 any number.
-bool scalarFits(flexbuffers::Reference value, reflection::BaseType type);
-
-// Convert at the destination width. AsFloat converts integers via double,
-// which loses information just beyond a float midpoint.
-inline float asFloat32(flexbuffers::Reference value) {
-  if (value.IsInt()) return static_cast<float>(value.AsInt64());
-  if (value.IsUInt()) return static_cast<float>(value.AsUInt64());
-  return value.AsFloat();
-}
-
-// The bytes of `value` as a scalar of `type`, in the first GetTypeSize(type)
-// of the array. `value` must fit (see scalarFits).
-std::array<uint8_t, 8> scalarBytes(flexbuffers::Reference value,
-                                   reflection::BaseType type);
+// Array prefixes and whole scalar vectors share these checks.
+bool scalarListFits(flexbuffers::Reference value,
+                    reflection::BaseType elementType, size_t maxLength);
 
 // Writes `value` into `image`, the bytes of a struct of `structDef`, at the
 // member `path` names: byte offsets into successively nested structs and, last,

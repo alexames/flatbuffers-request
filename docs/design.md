@@ -242,16 +242,17 @@ type, and apply writes its members by name into the image.
 
 ### Payload implementation
 
-The private payload code separates reading text from checking and storing
-a value. `PayloadText.cpp` scans strings, escapes, numbers, enum names and
-containers. It records table JSON tokens for `TableJson.cpp`, where the
-reflected table and its union tags determine the destination fields.
-The table parser retains its schema and builder across elements.
+`PayloadLexer.cpp` scans identifiers, escaped strings and numeric tokens
+without schema access. `PayloadText.cpp` parses maps and lists, tracks
+the selected field and passes numeric tokens and enum names to
+`PayloadNumber.cpp`. That unit also owns destination-width conversion,
+scalar range checks and stored bytes.
 
-`PayloadNumber.cpp` owns decimal conversion at the target width, scalar
-range checks and stored scalar bytes. `PayloadValue.cpp` uses those same
-rules for arrays, struct merges, complete images and vectors. These checks
-operate on decoded values so replay does not require a text conversion.
+`TableJson.cpp` checks table tokens after union tags determine the field
+types. The parser retains its schema and builder across elements.
+`PayloadValue.cpp` checks decoded values and lists. `StructPayload.cpp`
+validates members and writes partial or complete struct images using
+the same scalar rules. Replay requires no text conversion.
 The helper headers stay private to the library.
 
 ## Coupling to FlatBuffers internals

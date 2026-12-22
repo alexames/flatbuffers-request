@@ -313,7 +313,7 @@ bool writeText(TableParser& parser, const Path& path, Operation type,
     flexText(value, out, path.schema(), *path.field().type(), path.isElement());
     return true;
   }
-  if (value.GetType() != flexbuffers::FBT_VECTOR) return false;
+  if (!isList(value)) return false;
   const auto list = value.AsVector();
   out += '[';
   for (size_t i = 0; i < list.size(); ++i) {

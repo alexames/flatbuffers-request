@@ -11,16 +11,11 @@
 #ifdef __APPLE__
 #include <xlocale.h>
 #endif
-#include "PayloadValue.hpp"
+#include "PayloadLexer.hpp"
 #include "flatbuffers/util.h"
 
 namespace fbrequest::detail {
 namespace {
-// The smallest magnitude a double rounds to infinity as a float32: halfway
-// between the largest float32 and 2^128, a tie that rounds to the even
-// neighbour, which is 2^128.
-constexpr double kFloatRoundsToInfinity = 0x1.ffffffp127;
-
 // Whether a flexbuffer integer is a value `Integer` holds.
 template <typename Integer>
 bool integerFits(flexbuffers::Reference value) {
@@ -159,6 +154,101 @@ std::array<uint8_t, 8> scalarBytes(flexbuffers::Reference value,
       break;
   }
   return bytes;
+}
+
+bool takeNumber(std::string_view& text, flexbuffers::Builder& builder,
+                reflection::BaseType kind, bool tableJson) {
+  auto rest = text;
+  const auto token = takeNumeral(rest);
+  if (!token) return false;
+  const auto [spelling, hex, fractional] = *token;
+  const auto negative = spelling.starts_with("-");
+  const auto numeral =
+      spelling.substr(negative || spelling.starts_with("+") ? 1 : 0);
+  if (numeral == "inf" || numeral == "infinity" || numeral == "nan") {
+    const double value = numeral == "nan"
+                             ? std::numeric_limits<double>::quiet_NaN()
+                             : std::numeric_limits<double>::infinity();
+    builder.Double(std::copysign(value, negative ? -1.0 : 1.0));
+    text = rest;
+    return true;
+  }
+  const auto prefix = hex ? size_t{2} : size_t{0};
+  if (kind == reflection::Float || kind == reflection::Double) {
+    if (hex) return false;
+    std::optional<double> value;
+    if (kind == reflection::Float)
+      value = readFinite<float>(numeral);
+    else
+      value = readFinite<double>(numeral);
+    if (!value) return false;
+    builder.Double(negative ? -*value : *value);
+    text = rest;
+    return true;
+  }
+
+  auto magnitude = uint64_t{0};
+  const auto* digits = numeral.data() + prefix;
+  const auto parsed =
+      fractional ? std::from_chars_result{digits, std::errc::invalid_argument}
+                 : std::from_chars(digits, numeral.data() + numeral.size(),
+                                   magnitude, hex ? 16 : 10);
+  constexpr auto kSignedMagnitude =
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  if (parsed.ec == std::errc{}
+      and (not negative or magnitude <= kSignedMagnitude + 1)) {
+    if (negative) {
+      builder.Int(magnitude == kSignedMagnitude + 1
+                      ? std::numeric_limits<int64_t>::min()
+                      : -static_cast<int64_t>(magnitude));
+    } else if (magnitude > kSignedMagnitude) {
+      builder.UInt(magnitude);
+    } else {
+      builder.Int(static_cast<int64_t>(magnitude));
+    }
+  } else {
+    // A hex numeral is an integer or nothing.
+    if (hex) {
+      return false;
+    }
+    // Keep the original decimal in the private validation tokens. The
+    // table field's width determines whether a finite value overflows.
+    if (tableJson) {
+      const auto signedDigits = spelling;
+      const auto digits =
+          signedDigits.starts_with("+") ? signedDigits.substr(1) : signedDigits;
+      builder.Blob(reinterpret_cast<const uint8_t*>(digits.data()),
+                   digits.size());
+      text = rest;
+      return true;
+    }
+    const auto number = readFinite<double>(numeral);
+    if (not number) {
+      return false;
+    }
+    builder.Double(negative ? -*number : *number);
+  }
+  text = rest;
+  return true;
+}
+
+// Write the value of the member of `enumDef` spelled `name`, as table JSON
+// accepts one declared name. A bit_flags enum takes one flag at a time.
+bool takeEnumName(const reflection::Enum& enumDef, std::string_view name,
+                  flexbuffers::Builder& builder) {
+  for (const auto* member : *enumDef.values()) {
+    if (member->name()->string_view() != name) continue;
+    // Encode exactly as the same numeral: Int through INT64_MAX, and UInt
+    // only for a ulong value past it, which reflection stores wrapped.
+    const auto value = member->value();
+    if (enumDef.underlying_type()->base_type() == reflection::ULong
+        && value < 0)
+      builder.UInt(static_cast<uint64_t>(value));
+    else
+      builder.Int(value);
+    return true;
+  }
+  return false;
 }
 
 }  // namespace fbrequest::detail

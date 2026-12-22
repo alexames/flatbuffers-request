@@ -267,7 +267,7 @@ static bool tablePayloadFits(const reflection::Schema* schema,
 static bool tableListFits(const reflection::Schema* schema,
                           const reflection::Object* tableDef,
                           flexbuffers::Reference root, VectorLimit limit) {
-  if (root.GetType() != flexbuffers::FBT_VECTOR) {
+  if (!isList(root)) {
     return false;
   }
   const auto elements = root.AsVector();
