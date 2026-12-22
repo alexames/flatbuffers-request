@@ -16,10 +16,12 @@
 #include "ElementIndex.hpp"
 #include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
+#include "TableCopy.hpp"
 #include "TableJson.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/util.h"
 
+namespace fbrequest::detail {
 using flatbuffers::GetTypeSize;
 using flatbuffers::IsScalar;
 
@@ -836,9 +838,7 @@ struct TableTokens {
           const auto value = token.AsDouble();
           if (std::abs(value) >= 0x1p53) {
             restoreFloats = true;
-            if (data)
-              flatbuffers::WriteScalar(data,
-                                       fbrequest::detail::asFloat32(token));
+            if (data) flatbuffers::WriteScalar(data, asFloat32(token));
           }
         }
         if (token.IsFloat() && std::isnan(token.AsDouble())
@@ -942,7 +942,7 @@ std::array<uint8_t, 8> scalarBytes(flexbuffers::Reference value,
       store(value.AsUInt64());
       break;
     case reflection::Float:
-      store(fbrequest::detail::asFloat32(value));
+      store(asFloat32(value));
       break;
     case reflection::Double:
       store(value.AsDouble());
@@ -1085,8 +1085,7 @@ bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
   return takeValue(text, builder, 0, false, {&schema, &type, element});
 }
 
-bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
-                                           std::string_view text) {
+bool TableParser::parse(const reflection::Object& root, std::string_view text) {
   const auto& schema = schema_;
   if (!parser_) {
     parser_ = std::make_unique<flatbuffers::Parser>();
@@ -1119,3 +1118,5 @@ bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
          || check.object(root, value,
                          flatbuffers::GetMutableRoot<uint8_t>(data));
 }
+
+}  // namespace fbrequest::detail

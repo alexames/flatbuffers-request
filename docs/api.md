@@ -41,7 +41,8 @@ headers when upgrading. Wire compatibility is a separate contract.
 
 Use the installed headers as the API boundary. For example, MSVC
 `dumpbin /linkermember:1` on the Release archive lists both `editInto`
-overloads and private functions such as `tryApplyRequestGrowingWithin`.
+overloads and private functions such as
+`fbrequest::detail::tryApplyRequestGrowingWithin`.
 That helper needs external linkage across translation units and for
 internal budget tests. Its declaration in `src/RequestApply.hpp` stays
 private. Archive membership gives no shared-library ABI guarantee.

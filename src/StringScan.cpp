@@ -4,12 +4,7 @@
 #include <charconv>
 #include <system_error>
 
-std::string_view::size_type findAnyOf(std::string_view haystack,
-                                      std::string_view needles,
-                                      std::string_view::size_type pos) {
-  return haystack.find_first_of(needles, pos);
-}
-
+namespace fbrequest::detail {
 bool advanceOver(std::string_view& str, std::string_view target) {
   if (str.starts_with(target)) {
     str.remove_prefix(target.size());
@@ -35,3 +30,5 @@ std::optional<uint32_t> advanceOverIndex(std::string_view& str) {
 void skipWhitespace(std::string_view& text) {
   text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size()));
 }
+
+}  // namespace fbrequest::detail
