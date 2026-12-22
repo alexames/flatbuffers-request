@@ -1006,7 +1006,7 @@ void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
   a.CreateString("existing");
   b.CreateString("existing");
   auto* root = flatbuffers::GetAnyRoot(input.data());
-  auto seq = tryApplyRequestGrowingWithin(
+  auto seq = fbrequest::detail::tryApplyRequestGrowingWithin(
       a, &schema, root, &request.serialized(), options.useStringPooling,
       std::numeric_limits<uint64_t>::max(), nullptr, nullptr, nullptr,
       PatchMode::Sequential);

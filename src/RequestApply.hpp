@@ -1,19 +1,26 @@
 #pragma once
 #include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
 
-#include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/Apply.hpp"
+#include "fbrequest/Edit.hpp"
+#include "fbrequest/Error.hpp"
+#include "fbrequest/Inspect.hpp"
+#include "fbrequest/Limits.hpp"
+#include "fbrequest/RequestTypes.hpp"
 
 // Internal to the library; not part of the installed public headers. The
 // function below is an external symbol of the library all the same, reached
 // only by code that includes this header from src/, which the tests do to
 // name a bound small enough to reach.
 
+namespace fbrequest::detail {
 struct VectorLimit;
 class BuilderBudget;
 
-namespace fbrequest {
-
-namespace detail {
 // The reference mode threads the same request through ordinary scratch
 // rebuilds. It is private so callers cannot depend on a particular strategy.
 enum class PatchMode { Optimized, Sequential };
@@ -42,7 +49,6 @@ inline Error applicationError(ApplyOutcome outcome) {
             "the input does not store what the request deletes"};
   return {ErrorCode::Refused, "the request cannot be applied faithfully"};
 }
-}  // namespace detail
 
 std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                               RequestView request,
@@ -72,4 +78,4 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
     const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr,
     detail::PatchMode mode = detail::PatchMode::Optimized);
 
-}  // namespace fbrequest
+}  // namespace fbrequest::detail

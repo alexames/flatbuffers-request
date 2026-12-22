@@ -4,6 +4,7 @@
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/reflection.h"
 
+namespace fbrequest::detail {
 // Internal to the library; not part of the installed public headers.
 
 // The most bytes one element of a vector of strings, tables or unions takes
@@ -103,3 +104,5 @@ struct GrowthBudget {
     return {used < remaining ? remaining - used : 0, perVector};
   }
 };
+
+}  // namespace fbrequest::detail
