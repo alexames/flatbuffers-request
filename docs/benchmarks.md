@@ -9,32 +9,48 @@ Only `PatchBenchmark` and `SubtreeBenchmark` link the allocation tracker.
 
 ## Wide tables
 
-Build with `FBREQUEST_BUILD_BENCHMARKS=ON` and run `DocumentBenchmark`.
-For the dense and sparse rows the first column counts declared integer
-fields. Dense tables store every field. Sparse tables store the two ends.
-After warmup, each cell reports the median of seven batches of 100 calls
-in microseconds per call using an already verified view. Edits use a prebuilt put on the first field.
+Run `DocumentBenchmark` with the benchmark build described above. The
+Windows x64 MSVC Release measurements below compare `500dbec` (with
+this benchmark file copied back) to the indexed implementation on the
+same base. Each run reports the median of seven batches of 100 calls
+after warmup. Each cell shows the median of three runs in microseconds
+per call. The order alternated. On this shared machine the eight-field
+edits took 0.12 to 0.16 microseconds longer. Small-table speedups should
+not be inferred from these timings.
+
+Dense tables store every integer field. Sparse tables store both ends.
+Copies and edits reuse a verified view. Each edit puts the first field.
 
 | Fields | Dense copy | Dense edit | Sparse copy | Sparse edit |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 0.59 → 0.41 | 1.13 → 0.79 | 0.41 → 0.26 | 0.73 → 0.49 |
-| 64 | 7.03 → 1.56 | 9.30 → 2.99 | 1.84 → 0.58 | 4.28 → 1.59 |
-| 128 | 21.85 → 3.12 | 34.76 → 5.71 | 1.72 → 0.91 | 7.78 → 2.59 |
-| 256 | 72.64 → 6.08 | 72.55 → 10.98 | 3.18 → 1.51 | 8.34 → 4.70 |
-| 512 | 324.06 → 11.61 | 242.84 → 21.17 | 6.85 → 2.88 | 16.54 → 9.75 |
-| 1024 | 858.23 → 23.28 | 776.49 → 49.08 | 11.36 → 6.51 | 39.54 → 22.13 |
+| 8 | 0.35 → 0.33 | 0.66 → 0.78 | 0.24 → 0.27 | 0.41 → 0.57 |
+| 64 | 4.16 → 1.59 | 5.59 → 2.87 | 0.80 → 0.56 | 1.83 → 1.48 |
+| 128 | 13.44 → 2.96 | 14.83 → 5.61 | 1.13 → 0.88 | 2.81 → 2.37 |
+| 256 | 40.75 → 5.75 | 43.63 → 10.51 | 1.95 → 1.48 | 5.07 → 4.58 |
+| 512 | 134.00 → 11.07 | 142.15 → 20.88 | 4.06 → 3.00 | 9.82 → 8.69 |
+| 1024 | 480.26 → 21.95 | 493.27 → 40.90 | 6.67 → 5.31 | 18.88 → 16.08 |
 
-These Windows x64 MSVC Release samples use the updated DocumentBenchmark.cpp
-carried back to `a9f3af0` for the baseline. The new copy check compares
-populated slots with present declared fields. Distinct field offsets in a
-trusted schema make the comparison exact. Both passes are linear and need
-constant extra space.
+The second workload uses a prepared patch of 64 distinct scalar puts
+spread across 1,024 stored fields. The names are `x0` through `x1023`
+in numeric or reverse numeric order. Neither order matches name sorting.
+In-place timings include document verification.
 
-Path lookup first checks the field at the position implied by the vtable
-offset when applicable. Since fields are sorted by name, a miss still
-requires a scan. For objects with at least 32 fields the request validator
-caches those scan results in 16 slots, checking both object and offset
-on every hit. This bounds memory without allocating an index per schema.
+| Declaration order | Describe | In-place edit |
+| --- | ---: | ---: |
+| Unpadded | 49.55 → 13.77 | 537.55 → 36.46 |
+| Reversed | 49.00 → 13.44 | 517.43 → 35.09 |
+
+The copy check compares populated slots with present declared fields.
+Distinct field offsets in a trusted schema make the comparison exact.
+Both passes are linear and need constant extra space.
+
+Path lookup checks the field at the position implied by a table offset.
+For a table with at least 32 fields a second miss on the same table
+builds an index by field ID. Repeated lookups check object identity and
+the full offset. Each traversal retains at most one table index, with
+one pointer per field. Validation and execution share it for a patch,
+as do validation and description. One-off lookups, small tables and
+struct byte offsets keep the scan. No cache outlives the operation.
 
 ## Table parser reuse
 

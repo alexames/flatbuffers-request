@@ -1,7 +1,7 @@
 #pragma once
-#include <array>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "flatbuffers/reflection.h"
 
@@ -52,42 +52,51 @@ inline const reflection::Field* discriminatedField(
       std::string(name.substr(0, name.size() - suffix.size())).c_str());
 }
 
-// Bounded per-operation index for repeated path steps. A hit must
-// match both the borrowed object identity and the complete offset.
-// An isolated lookup does not need an index or any allocation.
+// Keep at most one offset index per operation. Only a second miss on
+// the same wide table warrants allocating it. All pointers are borrowed
+// for the duration of the call, never stored on the schema or globally.
 struct FieldIndex {
-  struct Entry {
-    const reflection::Object* object = nullptr;
-    const reflection::Field* field = nullptr;
-  };
-  std::array<Entry, 16> entries{};
+  const reflection::Object* candidate = nullptr;
+  const reflection::Object* indexed = nullptr;
+  std::vector<const reflection::Field*> byId;
+
+  const reflection::Field* find(const reflection::Object* object, uint32_t id) {
+    const auto* fields = object->fields();
+    if (indexed != object) {
+      if (candidate != object) {
+        candidate = object;
+        return nullptr;
+      }
+      byId.assign(fields->size(), nullptr);
+      for (const auto* field : *fields) {
+        const auto slot = field->id();
+        if (slot < byId.size()) byId[slot] = field;
+      }
+      indexed = object;
+    }
+    return id < byId.size() ? byId[id] : nullptr;
+  }
 };
 
-// The field of `objectDef` at vtable offset (or, in a struct, byte offset)
-// `offset`, or null where it declares none.
+// Reflection stores fields in name order. A trusted schema assigns
+// distinct vtable offsets, so trying the declaration position or an
+// indexed entry first preserves the original name-ordered scan result.
+// Struct byte offsets, gaps and invalid hints fall back to that scan.
 inline const reflection::Field* fieldAtOffset(
     const reflection::Object* objectDef, uint32_t offset,
     FieldIndex* index = nullptr) {
   const auto* fields = objectDef->fields();
-  FieldIndex::Entry* slot = nullptr;
-  if (index && fields->size() >= 32) {
-    slot = &index->entries[(offset / 2) % index->entries.size()];
-    if (slot->object == objectDef && slot->field->offset() == offset)
-      return slot->field;
-  }
-  // Fields are sorted by name. When declaration order agrees, the
-  // vtable slot is also the field's position. Always check the hint.
-  if (!objectDef->is_struct() && offset >= 4) {
+  if (!objectDef->is_struct() && offset >= 4 && offset % 2 == 0) {
     const auto pos = (offset - 4) / 2;
     if (pos < fields->size() && fields->Get(pos)->offset() == offset)
       return fields->Get(pos);
-  }
-  for (const auto* field : *fields) {
-    if (field->offset() == offset) {
-      if (slot) *slot = {objectDef, field};
-      return field;
+    if (index && fields->size() >= 32) {
+      const auto* field = index->find(objectDef, pos);
+      if (field && field->offset() == offset) return field;
     }
   }
+  for (const auto* field : *fields)
+    if (field->offset() == offset) return field;
   return nullptr;
 }
 

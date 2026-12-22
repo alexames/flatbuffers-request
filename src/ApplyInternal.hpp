@@ -272,10 +272,12 @@ void applyRequestPut_BuildTableField(
     std::span<const uint32_t> path,
     std::span<const flatbuffers::uoffset_t> offsets, size_t& offsetIndex);
 using layout::fieldAtOffset;
-ApplyOutcome classifyDelete(const reflection::Schema* schema,
+ApplyOutcome classifyDelete(layout::FieldIndex& lookup,
+                            const reflection::Schema* schema,
                             const reflection::Object* tableDef,
                             const Table* table, std::span<const uint32_t> path);
-ApplyOutcome classifyPut(const reflection::Schema* schema,
+ApplyOutcome classifyPut(layout::FieldIndex& lookup,
+                         const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
                          WritePayload payload, std::span<const uint32_t> path,
                          GrowthBudget budget);
@@ -288,11 +290,12 @@ struct DecodedOperation {
 };
 DecodedOperation decodeOperation(Operation type, const void* op);
 enum class ValidationPhase { Construction, Application };
-bool wellFormed(const reflection::Schema* schema,
+bool wellFormed(layout::FieldIndex& lookup, const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
                 std::optional<Error>* error);
-fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
+fbrequest::ApplyResult applyRequestPatch(layout::FieldIndex& lookup,
+                                         FlatBufferBuilder& fbb,
                                          const reflection::Schema* schema,
                                          const Table* sourceTable,
                                          const Patch* patch, BuildOptions build,

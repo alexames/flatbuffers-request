@@ -39,7 +39,8 @@ static ApplyOutcome storedIf(bool stored) {
   return stored ? ApplyOutcome::Applied : ApplyOutcome::NotStored;
 }
 
-ApplyOutcome classifyDelete(const reflection::Schema* schema,
+ApplyOutcome classifyDelete(layout::FieldIndex& lookup,
+                            const reflection::Schema* schema,
                             const reflection::Object* tableDef,
                             const Table* table, std::span<const uint32_t> path);
 
@@ -103,7 +104,8 @@ static bool otherElementsCopyFaithfully(const reflection::Schema* schema,
 
 // `rest` is the path past `fieldDef`, a vector field of `tableDef`; `table` is
 // null where the buffer stores no such vector.
-static ApplyOutcome classifyDeleteInVector(const reflection::Schema* schema,
+static ApplyOutcome classifyDeleteInVector(layout::FieldIndex& lookup,
+                                           const reflection::Schema* schema,
                                            const reflection::Object* tableDef,
                                            const reflection::Field* fieldDef,
                                            const Table* table,
@@ -136,8 +138,9 @@ static ApplyOutcome classifyDeleteInVector(const reflection::Schema* schema,
                               ? vector->Get(index)
                               : nullptr;
     return refusedUnlessFaithful(
-        deeper.empty() ? storedIf(element != nullptr)
-                       : classifyDelete(schema, elementDef, element, deeper),
+        deeper.empty()
+            ? storedIf(element != nullptr)
+            : classifyDelete(lookup, schema, elementDef, element, deeper),
         othersFaithful);
   }
   if (elementType == reflection::Union) {
@@ -160,7 +163,7 @@ static ApplyOutcome classifyDeleteInVector(const reflection::Schema* schema,
       return refusedUnlessFaithful(storedIf(holdsMember), othersFaithful);
     }
     return refusedUnlessFaithful(
-        classifyDelete(schema, memberDef,
+        classifyDelete(lookup, schema, memberDef,
                        holdsMember ? vector->Get(index) : nullptr,
                        deeper.subspan(1)),
         othersFaithful);
@@ -175,7 +178,8 @@ static ApplyOutcome classifyDeleteInVector(const reflection::Schema* schema,
 
 // What a delete of `fieldDef`, a field of `tableDef`, or of what `rest` names
 // inside it, comes to in `table`.
-static ApplyOutcome classifyDeleteField(const reflection::Schema* schema,
+static ApplyOutcome classifyDeleteField(layout::FieldIndex& lookup,
+                                        const reflection::Schema* schema,
                                         const reflection::Object* tableDef,
                                         const reflection::Field* fieldDef,
                                         const Table* table,
@@ -192,8 +196,8 @@ static ApplyOutcome classifyDeleteField(const reflection::Schema* schema,
       if (subDef->is_struct()) {
         return ApplyOutcome::Refused;
       }
-      return classifyDelete(schema, subDef, storedSubtable(table, fieldDef),
-                            rest);
+      return classifyDelete(lookup, schema, subDef,
+                            storedSubtable(table, fieldDef), rest);
     }
     case reflection::Union: {
       if (rest.empty()) {
@@ -211,13 +215,13 @@ static ApplyOutcome classifyDeleteField(const reflection::Schema* schema,
         return held and fieldDef->required() ? ApplyOutcome::Refused
                                              : storedIf(held);
       }
-      return classifyDelete(schema, memberDef,
+      return classifyDelete(lookup, schema, memberDef,
                             held ? GetFieldT(*table, *fieldDef) : nullptr,
                             rest.subspan(1));
     }
     case reflection::Vector:
     case reflection::Vector64:
-      return classifyDeleteInVector(schema, tableDef, fieldDef,
+      return classifyDeleteInVector(lookup, schema, tableDef, fieldDef,
                                     stored ? table : nullptr, rest);
     case reflection::Array:
       return ApplyOutcome::Refused;
@@ -232,23 +236,26 @@ static ApplyOutcome classifyDeleteField(const reflection::Schema* schema,
 // is Refused even where there is nothing to delete. The fields of `table` the
 // path does not name are copied, so a delete is Refused where one of them
 // does not copy faithfully.
-ApplyOutcome classifyDelete(const reflection::Schema* schema,
+ApplyOutcome classifyDelete(layout::FieldIndex& lookup,
+                            const reflection::Schema* schema,
                             const reflection::Object* tableDef,
                             const Table* table,
                             std::span<const uint32_t> path) {
   if (path.empty()) {
     return ApplyOutcome::Refused;
   }
-  const auto* fieldDef = fieldAtOffset(tableDef, path.front());
+  const auto* fieldDef = fieldAtOffset(tableDef, path.front(), &lookup);
   if (fieldDef == nullptr or layout::isDiscriminant(fieldDef)) {
     return ApplyOutcome::Refused;
   }
   return refusedUnlessFaithful(
-      classifyDeleteField(schema, tableDef, fieldDef, table, path.subspan(1)),
+      classifyDeleteField(lookup, schema, tableDef, fieldDef, table,
+                          path.subspan(1)),
       copiesFaithfully(schema, tableDef, table, fieldDef));
 }
 
-ApplyOutcome classifyPut(const reflection::Schema* schema,
+ApplyOutcome classifyPut(layout::FieldIndex& lookup,
+                         const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
                          WritePayload payload, std::span<const uint32_t> path,
                          GrowthBudget budget);
@@ -268,7 +275,7 @@ static bool tablePayloadFits(const reflection::Schema* schema,
 static bool tableListFits(const reflection::Schema* schema,
                           const reflection::Object* tableDef,
                           flexbuffers::Reference root, VectorLimit limit) {
-  if (root.GetType() != flexbuffers::FBT_VECTOR) {
+  if (!isList(root)) {
     return false;
   }
   const auto elements = root.AsVector();
@@ -313,9 +320,10 @@ static uint64_t wholeVectorBytes(const reflection::Type* type,
 // `rest` is the path past `fieldDef`, a vector field of `tableDef`; `table` is
 // null where the buffer stores no such vector.
 static ApplyOutcome classifyPutInVector(
-    const reflection::Schema* schema, const reflection::Object* tableDef,
-    const reflection::Field* fieldDef, const Table* table, WritePayload payload,
-    std::span<const uint32_t> rest, GrowthBudget budget) {
+    layout::FieldIndex& lookup, const reflection::Schema* schema,
+    const reflection::Object* tableDef, const reflection::Field* fieldDef,
+    const Table* table, WritePayload payload, std::span<const uint32_t> rest,
+    GrowthBudget budget) {
   const auto* type = fieldDef->type();
   const auto elementType = type->element();
   const auto* elementDef = (elementType == reflection::Obj)
@@ -412,7 +420,8 @@ static ApplyOutcome classifyPutInVector(
                               ? vector->Get(index)
                               : nullptr;
     return refusedUnlessFaithful(
-        classifyPut(schema, elementDef, element, payload, deeper, deeperBudget),
+        classifyPut(lookup, schema, elementDef, element, payload, deeper,
+                    deeperBudget),
         othersFaithful);
   }
   if (elementType == reflection::Union) {
@@ -435,7 +444,7 @@ static ApplyOutcome classifyPutInVector(
                              and index < std::min(vector->size(), types->size())
                              and types->Get(index) == member;
     return refusedUnlessFaithful(
-        classifyPut(schema, memberDef,
+        classifyPut(lookup, schema, memberDef,
                     holdsMember ? vector->Get(index) : nullptr, payload,
                     deeper.subspan(1), deeperBudget),
         othersFaithful);
@@ -450,7 +459,8 @@ static ApplyOutcome classifyPutInVector(
 
 // What a put of `payload` into `fieldDef`, a field of `tableDef`, or into
 // what `rest` names inside it, comes to in `table`.
-static ApplyOutcome classifyPutField(const reflection::Schema* schema,
+static ApplyOutcome classifyPutField(layout::FieldIndex& lookup,
+                                     const reflection::Schema* schema,
                                      const reflection::Object* tableDef,
                                      const reflection::Field* fieldDef,
                                      const Table* table, WritePayload payload,
@@ -466,8 +476,9 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
           return writeStructPayload(schema, subDef, image, rest, root);
         }));
       }
-      return classifyPut(schema, subDef, storedSubtable(table, fieldDef),
-                         payload, rest, budget);
+      return classifyPut(lookup, schema, subDef,
+                         storedSubtable(table, fieldDef), payload, rest,
+                         budget);
     }
     case reflection::Union: {
       if (rest.empty()) {
@@ -482,7 +493,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
       const auto held =
           storesField(table, fieldDef)
           and storedUnionMember(tableDef, fieldDef, table) == member;
-      return classifyPut(schema, memberDef,
+      return classifyPut(lookup, schema, memberDef,
                          held ? GetFieldT(*table, *fieldDef) : nullptr, payload,
                          rest.subspan(1), budget);
     }
@@ -496,7 +507,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
               schema, tableDef, table,
               layout::discriminantField(tableDef, fieldDef)))
         return ApplyOutcome::Refused;
-      return classifyPutInVector(schema, tableDef, fieldDef,
+      return classifyPutInVector(lookup, schema, tableDef, fieldDef,
                                  storesField(table, fieldDef) ? table : nullptr,
                                  payload, rest, budget);
     case reflection::Array:
@@ -518,7 +529,8 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
 // them does not copy faithfully. A vector it grows, or builds whole of
 // structs, must fit both vector limits; the builders
 // grow every vector a put classified Applied grows.
-ApplyOutcome classifyPut(const reflection::Schema* schema,
+ApplyOutcome classifyPut(layout::FieldIndex& lookup,
+                         const reflection::Schema* schema,
                          const reflection::Object* tableDef, const Table* table,
                          WritePayload payload, std::span<const uint32_t> path,
                          GrowthBudget budget) {
@@ -526,7 +538,7 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
     return appliedIf(
         tablePayloadFits(schema, tableDef, payload.bytes, budget.perVector));
   }
-  const auto* fieldDef = fieldAtOffset(tableDef, path.front());
+  const auto* fieldDef = fieldAtOffset(tableDef, path.front(), &lookup);
   if (fieldDef == nullptr or layout::isDiscriminant(fieldDef)) {
     return ApplyOutcome::Refused;
   }
@@ -534,7 +546,7 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
   if (table == nullptr and not canCreateTable(tableDef, fieldDef))
     return ApplyOutcome::Refused;
   return refusedUnlessFaithful(
-      classifyPutField(schema, tableDef, fieldDef, table, payload,
+      classifyPutField(lookup, schema, tableDef, fieldDef, table, payload,
                        path.subspan(1), budget),
       copiesFaithfully(schema, tableDef, table, fieldDef));
 }
@@ -635,7 +647,7 @@ struct OperationValidator {
   ValidationPhase phase;
   const Limits* limits = nullptr;
   size_t remaining = 0;
-  layout::FieldIndex fields{};
+  layout::FieldIndex* fields = nullptr;
 
   std::expected<void, Error> visit(const reflection::Object* scope,
                                    Operation type, const void* operation,
@@ -662,7 +674,7 @@ struct OperationValidator {
       pathLeft -= path.size();
     } else {
       auto target = validatePath(&schema, scope, type, path, &tableDepth,
-                                 nullptr, &fields);
+                                 nullptr, fields);
       if (!target) return std::unexpected(std::move(target.error()));
       scope = target->object;
       if (phase == ValidationPhase::Application
@@ -694,12 +706,12 @@ struct OperationValidator {
 };
 }  // namespace
 
-bool wellFormed(const reflection::Schema* schema,
+bool wellFormed(layout::FieldIndex& lookup, const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
                 std::optional<Error>* error) {
-  auto result =
-      OperationValidator{*schema, phase}.visit(objectDef, type, operation);
+  auto result = OperationValidator{*schema, phase, nullptr, 0, &lookup}.visit(
+      objectDef, type, operation);
   if (!result && error) *error = std::move(result.error());
   return result.has_value();
 }

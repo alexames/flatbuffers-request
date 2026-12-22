@@ -30,7 +30,8 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
       || !sourceTable || !request)
     return {};
   const auto* rootTableDef = schema->root_table();
-  if (not wellFormed(schema, rootTableDef, request->operation_type(),
+  layout::FieldIndex lookup;
+  if (not wellFormed(lookup, schema, rootTableDef, request->operation_type(),
                      request->operation(), ValidationPhase::Application,
                      error)) {
     return {0, ApplyOutcome::Refused};
@@ -53,8 +54,8 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
           alignPayload(write.bytes(), storage),
           request->operation_type() == Operation::Insert};
       const auto path = operationPath(write.offsets);
-      const auto outcome =
-          classifyPut(schema, rootTableDef, sourceTable, payload, path, budget);
+      const auto outcome = classifyPut(lookup, schema, rootTableDef,
+                                       sourceTable, payload, path, budget);
       if (outcome != ApplyOutcome::Applied) {
         return {0, outcome};
       }
@@ -65,8 +66,8 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
     case Operation::Patch: {
       std::vector<size_t> failed;
       const auto applied = applyRequestPatch(
-          fbb, schema, sourceTable, request->operation_as_Patch(), build,
-          budget, error ? &failed : nullptr);
+          lookup, fbb, schema, sourceTable, request->operation_as_Patch(),
+          build, budget, error ? &failed : nullptr);
       if (error && applied.outcome != ApplyOutcome::Applied) {
         *error = applicationError(applied.outcome);
         (*error)->operations = std::move(failed);
@@ -77,7 +78,7 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
       const auto path =
           operationPath(request->operation_as_Delete()->offsets());
       const auto outcome =
-          classifyDelete(schema, rootTableDef, sourceTable, path);
+          classifyDelete(lookup, schema, rootTableDef, sourceTable, path);
       if (outcome != ApplyOutcome::Applied) {
         return {0, outcome};
       }

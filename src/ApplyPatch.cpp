@@ -37,12 +37,13 @@ struct ScalarSlot {
   reflection::BaseType type = reflection::None;
 };
 
-static ScalarSlot storedScalar(const reflection::Schema* schema,
+static ScalarSlot storedScalar(layout::FieldIndex& lookup,
+                               const reflection::Schema* schema,
                                const Table* table,
                                std::span<const uint32_t> path) {
   const auto* object = schema->root_table();
   while (table && !path.empty()) {
-    const auto* field = fieldAtOffset(object, path.front());
+    const auto* field = fieldAtOffset(object, path.front(), &lookup);
     if (!field || layout::isDiscriminant(field) || field->offset64()) return {};
     const auto* type = field->type();
     const auto kind = type->base_type();
@@ -70,7 +71,8 @@ using ScalarSlots = std::array<ScalarSlot, 32>;
 // prefixes mean each rebuild would use the same field traversal, layout
 // and size. The first put has already copied each table and vector into
 // private storage, including separate copies of aliased source tables.
-static bool planStoredScalars(const reflection::Schema* schema,
+static bool planStoredScalars(layout::FieldIndex& lookup,
+                              const reflection::Schema* schema,
                               const Table* original, const Table* scratch,
                               std::span<const uint32_t> prefix,
                               const Vector<Operation>* types,
@@ -98,8 +100,9 @@ static bool planStoredScalars(const reflection::Schema* schema,
       full.insert(full.end(), path.begin(), path.end());
       target = full;
     }
-    if (!i && !storedScalar(schema, original, target).address) return false;
-    slots[i] = storedScalar(schema, scratch, target);
+    if (!i && !storedScalar(lookup, schema, original, target).address)
+      return false;
+    slots[i] = storedScalar(lookup, schema, scratch, target);
     if (!slots[i].address) return false;
     for (uoffset_t j = 0; j < i; ++j)
       if (slots[j].address == slots[i].address) return false;
@@ -111,10 +114,11 @@ static bool planStoredScalars(const reflection::Schema* schema,
 // field order as a deep copy. Union tags, on the other hand, are written
 // alongside their payload by the edit builders and separately by a copy.
 // Keep the normalizing copy for these and for composite replacements.
-static bool directFinalPath(const reflection::Object* root,
+static bool directFinalPath(layout::FieldIndex& lookup,
+                            const reflection::Object* root,
                             std::span<const uint32_t> path) {
   if (path.empty() || path.size() > 2) return false;
-  const auto* field = fieldAtOffset(root, path.front());
+  const auto* field = fieldAtOffset(root, path.front(), &lookup);
   if (!field || field->offset64()) return false;
   const auto* type = field->type();
   if (path.size() == 1 ? !IsScalar(type->base_type())
@@ -130,12 +134,14 @@ static bool directFinalPath(const reflection::Object* root,
 // scalar index remove a contiguous slice. The unchanged siblings have
 // already passed the fidelity check. Defer short vectors to ordered
 // execution so the first missing child and later refusals keep their indices.
-static bool removesSlice(const reflection::Object* root, const Table* source,
+static bool removesSlice(layout::FieldIndex& lookup,
+                         const reflection::Object* root, const Table* source,
                          std::span<const uint32_t> path,
                          const Vector<Operation>* types,
                          const Vector<Offset<void>>* updates) {
-  if (path.size() != 2 || !directFinalPath(root, path)) return false;
-  const auto* vector = getFieldVA(source, fieldAtOffset(root, path.front()));
+  if (path.size() != 2 || !directFinalPath(lookup, root, path)) return false;
+  const auto* vector =
+      getFieldVA(source, fieldAtOffset(root, path.front(), &lookup));
   if (!vector || path[1] >= vector->size()
       || updates->size() > vector->size() - path[1])
     return false;
@@ -168,8 +174,8 @@ struct FinalWrite {
 // Charge the live patch intermediates to the cumulative growth guard.
 // The per-vector cap remains unchanged across siblings and nested patches.
 static ApplyOutcome applyOperationList(
-    const reflection::Schema* schema, const Table* sourceTable,
-    std::span<const uint32_t> prefix,
+    layout::FieldIndex& lookup, const reflection::Schema* schema,
+    const Table* sourceTable, std::span<const uint32_t> prefix,
     const Vector<fbrequest::wire::Operation>* updateTypes,
     const Vector<flatbuffers::Offset<void>>* updates, BuildOptions build,
     GrowthBudget budget, flatbuffers::DetachedBuffer& result,
@@ -222,7 +228,7 @@ static ApplyOutcome applyOperationList(
           auto nested = flatbuffers::DetachedBuffer{};
           std::vector<size_t> child;
           const auto nestedOutcome = applyOperationList(
-              schema, source, concatPath(prefix, subpatch->offsets()),
+              lookup, schema, source, concatPath(prefix, subpatch->offsets()),
               subpatch->updates_type(), subpatch->updates(), build,
               budget.after(result.size()), nested, failed ? &child : nullptr);
           record(nestedOutcome, std::move(child));
@@ -245,8 +251,8 @@ static ApplyOutcome applyOperationList(
           const WritePayload payload{alignPayload(write.bytes(), storage),
                                      kind == Operation::Insert};
           const auto path = concatPath(prefix, write.offsets);
-          auto status = classifyPut(schema, rootDef, source, payload, path,
-                                    budget.after(result.size()));
+          auto status = classifyPut(lookup, schema, rootDef, source, payload,
+                                    path, budget.after(result.size()));
           record(status);
           if (status == ApplyOutcome::Refused) return status;
           if (status == ApplyOutcome::NotStored) {
@@ -263,7 +269,7 @@ static ApplyOutcome applyOperationList(
                         GetTypeSize(type));
             break;
           }
-          if (commit && directFinalPath(rootDef, path)) {
+          if (commit && directFinalPath(lookup, rootDef, path)) {
             final->root = applyRequestPut(final->builder, schema, rootDef,
                                           source, payload, path, build);
             return ApplyOutcome::Applied;
@@ -273,15 +279,15 @@ static ApplyOutcome applyOperationList(
               builder, schema, rootDef, source, payload, path, build)));
           advance(releaseScratch(builder));
           if (i == 0 && !localRoot)
-            reuse = planStoredScalars(schema, sourceTable, source, prefix,
-                                      updateTypes, updates, slots);
+            reuse = planStoredScalars(lookup, schema, sourceTable, source,
+                                      prefix, updateTypes, updates, slots);
           break;
         }
         case Operation::Delete: {
           const auto* del = static_cast<const Delete*>(operation);
           const auto path = concatPath(prefix, del->offsets());
           const auto deleteOutcome =
-              classifyDelete(schema, rootDef, source, path);
+              classifyDelete(lookup, schema, rootDef, source, path);
           record(deleteOutcome);
           if (deleteOutcome == ApplyOutcome::Refused) {
             return ApplyOutcome::Refused;
@@ -291,13 +297,14 @@ static ApplyOutcome applyOperationList(
             break;
           }
           if (i == 0 && final && prefix.empty() && updates->size() > 1
-              && removesSlice(rootDef, source, path, updateTypes, updates)) {
+              && removesSlice(lookup, rootDef, source, path, updateTypes,
+                              updates)) {
             final->root =
                 applyRequestDelete(final->builder, schema, rootDef, source,
                                    path, build, updates->size());
             return ApplyOutcome::Applied;
           }
-          if (commit && directFinalPath(rootDef, path)) {
+          if (commit && directFinalPath(lookup, rootDef, path)) {
             final->root = applyRequestDelete(final->builder, schema, rootDef,
                                              source, path, build);
             return ApplyOutcome::Applied;
@@ -323,9 +330,9 @@ static ApplyOutcome applyOperationList(
 // edits. Validate every payload before copying the untouched offsets once.
 // nullopt leaves ordered, nested or overlapping edits to the general path.
 static std::optional<fbrequest::ApplyResult> batchScalars(
-    FlatBufferBuilder& fbb, const reflection::Schema* schema,
-    const Table* source, const Patch* patch, BuildOptions build,
-    GrowthBudget budget, std::vector<size_t>* failed) {
+    layout::FieldIndex& lookup, FlatBufferBuilder& fbb,
+    const reflection::Schema* schema, const Table* source, const Patch* patch,
+    BuildOptions build, GrowthBudget budget, std::vector<size_t>* failed) {
   const auto count = patch->updates()->size();
   if (patch->offsets()->size() != 0 || count < 2 || count > 32)
     return std::nullopt;
@@ -343,7 +350,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
     const auto* put = static_cast<const Put*>(patch->updates()->Get(i));
     const auto path = operationPath(put->offsets());
     if (path.size() != 1) return std::nullopt;
-    const auto* field = fieldAtOffset(root, path.front());
+    const auto* field = fieldAtOffset(root, path.front(), &lookup);
     if (!field || !flatbuffers::IsScalar(field->type()->base_type())
         || layout::isDiscriminant(field))
       return std::nullopt;
@@ -354,7 +361,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
     write.field = field;
     write.path = path;
     write.payload = alignPayload(operationPayload(put), write.storage);
-    if (classifyPut(schema, root, source, {write.payload}, path, budget)
+    if (classifyPut(lookup, schema, root, source, {write.payload}, path, budget)
         != ApplyOutcome::Applied) {
       if (failed) failed->assign(1, i);
       return fbrequest::ApplyResult{};
@@ -382,13 +389,13 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
 // growth. Restrict siblings to inline scalars and ordinary scalar vectors,
 // excluding foreign table references, union pairs and wide offsets.
 static std::optional<ApplyResult> editChild(
-    FlatBufferBuilder& builder, const reflection::Schema* schema,
-    const Table* source, const Patch* patch, BuildOptions build,
-    GrowthBudget budget, std::vector<size_t>* failed) {
+    layout::FieldIndex& lookup, FlatBufferBuilder& builder,
+    const reflection::Schema* schema, const Table* source, const Patch* patch,
+    BuildOptions build, GrowthBudget budget, std::vector<size_t>* failed) {
   if (patch->offsets()->size() != 1 || patch->updates()->size() < 2)
     return std::nullopt;
   const auto* root = schema->root_table();
-  const auto* field = fieldAtOffset(root, patch->offsets()->Get(0));
+  const auto* field = fieldAtOffset(root, patch->offsets()->Get(0), &lookup);
   if (!field || field->offset64()
       || field->type()->base_type() != reflection::Obj)
     return std::nullopt;
@@ -423,7 +430,7 @@ static std::optional<ApplyResult> editChild(
     const auto* current = child;
     const auto* object = def;
     while (!path.empty()) {
-      const auto* target = fieldAtOffset(object, path.front());
+      const auto* target = fieldAtOffset(object, path.front(), &lookup);
       if (!target || target->offset64()) return std::nullopt;
       const auto kind = target->type()->base_type();
       path = path.subspan(1);
@@ -447,9 +454,9 @@ static std::optional<ApplyResult> editChild(
   // finished child only on success, without charging its existing vectors
   // as a new replacement payload.
   flatbuffers::DetachedBuffer result;
-  auto outcome = applyOperationList(schema, child, {}, patch->updates_type(),
-                                    patch->updates(), build, budget, result,
-                                    failed, nullptr, def);
+  auto outcome = applyOperationList(
+      lookup, schema, child, {}, patch->updates_type(), patch->updates(), build,
+      budget, result, failed, nullptr, def);
   if (outcome != ApplyOutcome::Applied) return ApplyResult{0, outcome};
   return ApplyResult{applyRequestPut(builder, schema, root, source,
                                      {{result.data(), result.size()}},
@@ -457,7 +464,8 @@ static std::optional<ApplyResult> editChild(
                      ApplyOutcome::Applied};
 }
 
-fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
+fbrequest::ApplyResult applyRequestPatch(layout::FieldIndex& lookup,
+                                         FlatBufferBuilder& fbb,
                                          const reflection::Schema* schema,
                                          const Table* sourceTable,
                                          const Patch* patch, BuildOptions build,
@@ -474,16 +482,16 @@ fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
             ApplyOutcome::Applied};
   }
 
-  if (auto batch =
-          batchScalars(fbb, schema, sourceTable, patch, build, budget, failed))
+  if (auto batch = batchScalars(lookup, fbb, schema, sourceTable, patch, build,
+                                budget, failed))
     return *batch;
-  if (auto grouped =
-          editChild(fbb, schema, sourceTable, patch, build, budget, failed))
+  if (auto grouped = editChild(lookup, fbb, schema, sourceTable, patch, build,
+                               budget, failed))
     return *grouped;
   auto result = flatbuffers::DetachedBuffer{};
   FinalWrite final{fbb};
   const auto outcome = applyOperationList(
-      schema, sourceTable,
+      lookup, schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
       patch->updates_type(), updates, build, budget, result, failed, &final);
   if (outcome != ApplyOutcome::Applied) {

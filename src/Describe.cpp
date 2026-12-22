@@ -313,7 +313,7 @@ bool writeText(TableParser& parser, const reflection::Schema& schema,
     flexText(value, out, schema, *target.field->type(), target.element);
     return true;
   }
-  if (value.GetType() != flexbuffers::FBT_VECTOR) return false;
+  if (!isList(value)) return false;
   const auto list = value.AsVector();
   out += '[';
   for (size_t i = 0; i < list.size(); ++i) {
@@ -328,13 +328,14 @@ bool writeText(TableParser& parser, const reflection::Schema& schema,
 }
 
 std::expected<RequestDescription, Error> describeOperation(
-    TableParser& parser, const reflection::Schema& schema,
-    const reflection::Object* scope, Operation type, const void* op,
-    size_t& remaining, BuilderBudget* budget) try {
+    layout::FieldIndex& lookup, TableParser& parser,
+    const reflection::Schema& schema, const reflection::Object* scope,
+    Operation type, const void* op, size_t& remaining,
+    BuilderBudget* budget) try {
   RequestDescription result{type, {}, {}, {}};
   const auto node = decodeOperation(type, op);
   auto target = validatePath(&schema, scope, type, operationPath(node.offsets),
-                             nullptr, &result.path);
+                             nullptr, &result.path, &lookup);
   if (!target) return std::unexpected(target.error());
   Text out{result.value, remaining, budget};
   out.charge(result.path.size());
@@ -368,7 +369,7 @@ std::expected<RequestDescription, Error> describeOperation(
     for (uoffset_t i = 0; i < patch->updates()->size(); ++i) {
       if (i) out.charge(2);
       auto child = describeOperation(
-          parser, schema, target->object, patch->updates_type()->Get(i),
+          lookup, parser, schema, target->object, patch->updates_type()->Get(i),
           patch->updates()->Get(i), remaining, budget);
       if (!child) {
         child.error().operations.insert(child.error().operations.begin(), i);
@@ -405,9 +406,10 @@ std::expected<RequestDescription, Error> describe(
     return std::unexpected(std::move(*error));
   if (auto check = checkRequestLimits(schema, request, limits); !check)
     return std::unexpected(check.error());
+  layout::FieldIndex lookup;
   std::optional<Error> error;
-  if (!detail::wellFormed(&schema, schema.root_table(), request.operation(),
-                          request.serialized().operation(),
+  if (!detail::wellFormed(lookup, &schema, schema.root_table(),
+                          request.operation(), request.serialized().operation(),
                           detail::ValidationPhase::Construction, &error)) {
     if (!error) error.emplace(ErrorCode::InvalidRequest, "malformed operation");
     detail::locateError(schema, request, *error);
@@ -419,7 +421,7 @@ std::expected<RequestDescription, Error> describe(
   BuilderBudget storage(construction);
   TableParser parser(schema, true, storage.active());
   return describeOperation(
-      parser, schema, schema.root_table(), request.operation(),
+      lookup, parser, schema, schema.root_table(), request.operation(),
       request.serialized().operation(), remaining, storage.active());
 }
 }  // namespace fbrequest

@@ -40,11 +40,11 @@ void measure(size_t count, const char* scenario, bool reuse, size_t expected,
 }
 // Keep source verification and schema construction out of the timed loop.
 // Sparse rows store both end fields so the vtable still spans the schema.
-void measureWidth(int width, bool dense) {
+void measureWidth(int width, bool dense, bool reverse = false) {
   using namespace fbrequest;
   std::string definition = "table Row {";
   for (int i = 0; i < width; ++i)
-    definition += "x" + std::to_string(i) + ":int;";
+    definition += "x" + std::to_string(reverse ? width - 1 - i : i) + ":int;";
   definition += "} root_type Row;";
   flatbuffers::Parser parser;
   if (!parser.Parse(definition.c_str())) std::exit(EXIT_FAILURE);
@@ -62,6 +62,21 @@ void measureWidth(int width, bool dense) {
       DocumentView::fromBytes(schema, {b.GetBufferPointer(), b.GetSize()});
   auto change = put(schema, "x0", 42);
   if (!view || !change) std::exit(EXIT_FAILURE);
+  if (dense && width == 1024) {
+    PatchBuilder patch(schema);
+    for (int i = 0; i < 64; ++i)
+      patch.put("x" + std::to_string(17 + i * 15), i + 1);
+    auto prepared = patch.finish();
+    if (!prepared) std::exit(EXIT_FAILURE);
+    measure(width, reverse ? "describe-reversed" : "describe-unpadded", true, 0,
+            [&] { return describe(schema, prepared->view()).has_value(); });
+    ByteBuffer bytes(view->bytes().begin(), view->bytes().end());
+    measure(
+        width, reverse ? "inplace-reversed" : "inplace-unpadded", true, 1, [&] {
+          return editInPlace(schema, bytes, prepared->view()).value_or(false);
+        });
+    if (reverse) return;
+  }
   measure(width, dense ? "dense-copy" : "sparse-copy", true, 0,
           [&] { return copyBuffer(*view).has_value(); });
   measure(width, dense ? "dense-edit" : "sparse-edit", true, 1,
@@ -87,6 +102,7 @@ int main() {
   std::cout << "items,scenario,source,passes,loop_us\n";
   for (int width : {8, 64, 128, 256, 512, 1024})
     for (bool dense : {true, false}) measureWidth(width, dense);
+  measureWidth(1024, true, true);
   for (size_t count : {32u, 2048u}) {
     flatbuffers::FlatBufferBuilder b;
     std::vector<flatbuffers::Offset<flatbuffers::Table>> items;

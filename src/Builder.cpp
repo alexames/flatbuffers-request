@@ -327,8 +327,9 @@ PatchBuilder& PatchBuilder::append(RequestView request) {
   if (error_) return *this;
   const auto& wireRequest = request.serialized();
   std::optional<Error> error;
-  if (!detail::wellFormed(schema_, schema_->root_table(), request.operation(),
-                          wireRequest.operation(),
+  layout::FieldIndex lookup;
+  if (!detail::wellFormed(lookup, schema_, schema_->root_table(),
+                          request.operation(), wireRequest.operation(),
                           detail::ValidationPhase::Construction, &error)) {
     detail::locateError(*schema_, request, *error);
     return fail(std::move(*error));

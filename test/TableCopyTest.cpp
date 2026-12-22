@@ -23,6 +23,7 @@
 #include "flatbuffers/idl.h"
 #include "flatbuffers/reflection.h"
 #include "gtest/gtest.h"
+#include "src/ReflectionLayout.hpp"
 
 using namespace fbrequest;
 
@@ -1079,6 +1080,19 @@ TEST(CopyFidelity, RepeatedWideLookupsKeepObjectAndOffsetIdentity) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  fbrequest::layout::FieldIndex fields;
+  auto* object = schema.objects()->LookupByKey("A");
+  ASSERT_NE(object, nullptr);
+  auto* field = object->fields()->LookupByKey("x39");
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(fbrequest::layout::fieldAtOffset(object, field->offset(), &fields),
+            field);
+  EXPECT_TRUE(fields.byId.empty());
+  EXPECT_EQ(fbrequest::layout::fieldAtOffset(object, field->offset(), &fields),
+            field);
+  ASSERT_EQ(fields.indexed, object);
+  ASSERT_EQ(fields.byId.size(), 40u);
+  EXPECT_EQ(fields.byId.at(field->id()), field);
   constexpr auto patch =
       "patch {put a.x39 1; put a.x39 2; put b.x39.n 3; put a.x23.n 4; put "
       "a.x39 5}";
