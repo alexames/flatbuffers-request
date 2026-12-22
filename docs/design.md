@@ -40,6 +40,19 @@ tag. Application checks the paths and payloads against the chosen schema.
 vector elements. Existing operation numbers and request envelopes are
 unchanged. Only send insertions to readers that support tag 4.
 
+## Resolving paths
+
+`SchemaPath.cpp` walks named segments and numeric offsets with the same
+traversal rules. A resolved path retains the destination and any restrictions
+inherited from ancestors. Typed construction can check permission for the
+chosen operation without repeating the lookup. A readable index can still
+exceed the growth allowed for a put.
+
+During application, the classifier and editor still descend through the
+current document. Stored values, active union members and vector indices
+can change after each patch child. Terminal schema metadata alone cannot
+identify those values.
+
 ## Applying a request
 
 Plan.cpp checks operation shape, resolves stored values and classifies edits
@@ -169,7 +182,8 @@ payload into that image, and pushes it inline.
   (`put scalars.i32_array[3] 9`) or whole (`put scalars.i32_array [7, 8]`,
   leaving the elements the payload does not reach). An array cannot grow or
   shrink, so a payload longer than `N` is refused.
-- **A struct put writes what its payload names, or is refused.** A map
+- **A struct put writes what its payload names, or is refused.** Each
+  declared member may appear at most once, including in nested maps. A map
   naming no member (`put scalars {}`), or naming any member the struct does
   not declare (`put scalars {"i8": 1, "zzz": 2}`), an empty array, an array
   longer than its length, and any of these as the value of a member a map
@@ -317,7 +331,10 @@ elements. Two more cannot be kept by a copy that rebuilds tables field by
 field from the schema: a discriminant stored without the union it names,
 which the builders write only beside its value, and a field at a vtable
 offset the schema does not declare. A request that would copy any of these
-is `Refused` before anything is built. Indexed puts and inserts also refuse
+is `Refused` before anything is built. The text parser checks replacement
+tables for copy fidelity, including nested tables and list elements, and
+reports `InvalidValue` for orphaned tags. Application still checks tables
+in requests constructed elsewhere. Indexed puts and inserts also refuse
 a nonempty union tag vector without its values, even for a single tag at
 the requested index. Empty tags can grow alongside a new values vector.
 One that does not copy it -- a delete of the union, the element or a table

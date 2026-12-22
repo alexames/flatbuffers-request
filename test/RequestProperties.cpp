@@ -1,3 +1,4 @@
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -9,6 +10,7 @@
 
 #include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
@@ -220,7 +222,7 @@ TEST(RequestProperties, DestinationRulesMatchForTypedParsedAndAppendedWrites) {
                    .put("rows", Value::tables(rows))
                    .put("values", std::span{values})
                    .put("ps[0].x", std::span{prefix})
-                   .put("x", 0.1f)
+                   .put("x", 0.1)
                    .finish();
   auto parsed =
       parse(schema,
@@ -578,6 +580,69 @@ TEST(RequestProperties, ReusesTableSchemaOnlyWithinOneCall) {
   EXPECT_TRUE(concurrent.get());
 }
 
+TEST(RequestProperties, TypedFloatWritesRoundOnceAndSurviveFormatting) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  auto check = [&](auto n, uint32_t bits) {
+    SCOPED_TRACE(bits);
+    const auto values = std::array{n};
+    auto typed = PatchBuilder(schema)
+                     .put("f32", n)
+                     .put("f32_vector", std::span{values})
+                     .insert("f32_vector[0]", n)
+                     .put("scalars.f32", n)
+                     .put("wide.f32_array", std::span{values})
+                     .finish();
+    ASSERT_TRUE(typed);
+    auto raw = RequestView::fromBytes(typed->bytes());
+    ASSERT_TRUE(raw);
+    auto envelope = bindSchema(*raw, "test");
+    ASSERT_TRUE(envelope);
+    auto bound = readBound(*envelope, "test");
+    ASSERT_TRUE(bound);
+    auto description = describe(schema, *bound);
+    ASSERT_TRUE(description);
+    auto text = parse(schema, description->format());
+    ASSERT_TRUE(text);
+    const auto replayDescription = describe(schema, text->view());
+    ASSERT_TRUE(replayDescription);
+    EXPECT_EQ(replayDescription->format(), description->format());
+    for (auto view : {typed->view(), *raw, *bound, text->view()}) {
+      auto result = edit(schema, input, view);
+      ASSERT_TRUE(result);
+      for (auto name : {"f32", "f32_vector[0]", "f32_vector[1]", "scalars.f32",
+                        "wide.f32_array[0]"}) {
+        auto read = get(schema, *result, name);
+        ASSERT_TRUE(read && read->stored) << name;
+        EXPECT_EQ(std::bit_cast<uint32_t>(
+                      static_cast<float>(std::get<double>(read->value))),
+                  bits)
+            << name;
+      }
+    }
+  };
+  check(0.1, 0x3dcccccdu);
+  check(1.0 + 0x1p-24, 0x3f800000u);
+  check(9007199791611905LL, 0x5a000001u);
+  check(9007199791611905ULL, 0x5a000001u);
+  check((1ULL << 63) + (1ULL << 39) + 1, 0x5f000001u);
+  check(std::numeric_limits<uint64_t>::max(), 0x5f800000u);
+  check(-9007199791611905LL, 0xda000001u);
+  check(-0.0, 0x80000000u);
+  check(0x1p-149, 1u);
+  check(std::numeric_limits<double>::infinity(), 0x7f800000u);
+  for (auto name :
+       {"f32", "f32_vector[0]", "scalars.f32", "wide.f32_array[0]"}) {
+    auto over = put(schema, name, 1e39);
+    ASSERT_FALSE(over) << name;
+    EXPECT_EQ(over.error().code, ErrorCode::InvalidValue);
+  }
+}
+
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
   std::string bfbs;
   ASSERT_TRUE(test::loadTestSchema(bfbs));
@@ -609,6 +674,47 @@ TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
       EXPECT_EQ(std::signbit(root->f64()), sign < 0);
     }
   }
+}
+
+TEST(RequestProperties, RejectsOrphanedTagsWhileConstructingTables) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  for (std::string_view value :
+       {"{number_type:Integer}", "{number_type:Integer,number:null}",
+        "{number_vector_type:[Integer]}", "{object:{number_type:Integer}}",
+        "{sparse_type:Fraction}", "{f32:1e-45,number_type:Integer}"}) {
+    SCOPED_TRACE(value);
+    for (auto prefix : {"put object ", "insert object_vector[0] "}) {
+      const auto text = std::string(prefix) + std::string(value);
+      auto result = parse(schema, text);
+      EXPECT_FALSE(result) << text;
+      if (result) continue;
+      EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+      EXPECT_EQ(result.error().position, text.find('{'));
+    }
+    const std::string batch =
+        "patch {put i8 1; patch object {put object_vector [{},"
+        + std::string(value) + "]}}";
+    auto nested = parse(schema, batch);
+    EXPECT_FALSE(nested) << batch;
+    if (nested) continue;
+    EXPECT_EQ(nested.error().code, ErrorCode::InvalidValue);
+    EXPECT_EQ(nested.error().operations, (std::vector<size_t>{1, 0}));
+    EXPECT_EQ(nested.error().path, "object_vector");
+    EXPECT_EQ(nested.error().position, batch.find('['));
+  }
+  for (auto text :
+       {"put object {}", "put object {number_type:NONE}",
+        "put object {number_vector_type:[]}",
+        "put object {number_vector_type:[],number_vector:[]}",
+        "put object {sparse_type:Fraction,sparse:{}}",
+        "put object {object:{number_type:Integer,number:{}}}",
+        "put object_vector [{number_type:Integer,number:{}},{}]",
+        "insert object_vector[0] {number_type:Integer,number:{}}",
+        "put object {number_type:Integer,number:{value:3}}",
+        "put object {number_vector_type:[Integer],number_vector:[{}]}"})
+    EXPECT_TRUE(parse(schema, text)) << text;
 }
 
 TEST(RequestProperties, TableScalarsFollowDirectPutRules) {
@@ -832,6 +938,73 @@ TEST(RequestProperties, DescriptionBuildersCanBindBeforeText) {
   auto result = describe(schema, request->view(), limits);
   ASSERT_TRUE(result);
   EXPECT_LT(result->format().size(), limits.maxDescriptionBytes);
+}
+
+TEST(RequestProperties, RejectsRepeatedMembersInWireMerges) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder source;
+  matcher_test::FinishTestSchemaBuffer(source,
+                                       matcher_test::CreateTestSchema(source));
+  const ByteBuffer input(source.GetBufferPointer(),
+                         source.GetBufferPointer() + source.GetSize());
+  auto stored = edit(schema, input,
+                     "patch {put scalars.i32 7; put nested.inner.a 8; put "
+                     "struct_vector[0].i32 9}");
+  ASSERT_TRUE(stored);
+  for (std::string_view name : {"scalars", "nested", "struct_vector[0]"}) {
+    SCOPED_TRACE(name);
+    auto path = resolvePath(schema, name);
+    ASSERT_TRUE(path);
+    const auto steps = path->offsets();
+    std::vector<uint32_t> offsets(steps.begin(), steps.end());
+    flexbuffers::Builder value;
+    const auto outer = value.StartMap();
+    if (name == "nested") {
+      const auto inner = value.StartMap("inner");
+      value.Int("a", 1);
+      value.Int("a", 2);
+      value.EndMap(inner);
+    } else {
+      value.Int("i32", 1);
+      value.Int("i32", 2);
+    }
+    value.EndMap(outer);
+    value.Finish();
+    flatbuffers::FlatBufferBuilder b;
+    auto put = wire::CreatePutDirect(b, &offsets, &value.GetBuffer());
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, put.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto bound = bindSchema(*request, "test");
+    ASSERT_TRUE(bound);
+    auto replay = readBound(*bound, "test");
+    ASSERT_TRUE(replay);
+    for (auto view : {*request, *replay}) {
+      EXPECT_FALSE(describe(schema, view));
+      EXPECT_FALSE(edit(schema, input, view));
+      auto document = *stored;
+      auto changed = editInPlace(schema, document, view);
+      ASSERT_TRUE(changed);
+      EXPECT_FALSE(*changed);
+      EXPECT_EQ(document, *stored);
+      flatbuffers::FlatBufferBuilder dest;
+      auto result = tryApplyRequest(
+          dest, schema, *flatbuffers::GetAnyRoot(input.data()), view);
+      EXPECT_EQ(result.outcome, ApplyOutcome::Refused);
+      EXPECT_EQ(dest.GetSize(), 0u);
+      auto patch = PatchBuilder(schema).put("i8", 1).append(view).finish();
+      ASSERT_TRUE(patch);
+      auto edited = edit(schema, input, patch->view());
+      ASSERT_FALSE(edited);
+      EXPECT_EQ(edited.error().operations, std::vector<size_t>{1});
+      EXPECT_EQ(edited.error().path, name);
+    }
+  }
+  EXPECT_TRUE(edit(schema, input, "put nested {inner:{a:1}}"));
+  EXPECT_TRUE(edit(schema, input, "put struct_vector[0] {}"));
 }
 
 TEST(RequestProperties, RejectsInvalidAndUnspellableWireValues) {

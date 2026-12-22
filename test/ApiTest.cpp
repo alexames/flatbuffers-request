@@ -268,10 +268,49 @@ TEST(Replay, RejectsEmptyStoredIdentityAndMalformedNestedRequests) {
     EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
     EXPECT_EQ(readBound(bytes, "other").error().code,
               ErrorCode::SchemaMismatch);
-    if (!empty)
-      EXPECT_EQ(readBound(bytes, "example/1").error().code,
-                ErrorCode::InvalidRequest);
+    if (!empty) {
+      auto nested = readBound(bytes, "example/1");
+      ASSERT_FALSE(nested);
+      EXPECT_EQ(nested.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(nested.error().message,
+                "invalid embedded request: invalid request size");
+      EXPECT_EQ(result.error().message, nested.error().message);
+    }
+    EXPECT_EQ(RequestView::fromBytes(bytes).error().message,
+              "bound request requires readBound or BoundRequestView");
+    EXPECT_EQ(Request::fromBytes(ByteBuffer(bytes.begin(), bytes.end()))
+                  .error()
+                  .message,
+              "bound request requires readBound or BoundRequestView");
   }
+}
+
+TEST(Replay, PreservesLoaderDiagnosticsForOwnedAndBorrowedRequests) {
+  auto check = [](std::span<const uint8_t> bytes, std::string_view message) {
+    auto view = RequestView::fromBytes(bytes);
+    ASSERT_FALSE(view);
+    EXPECT_EQ(view.error().code, ErrorCode::InvalidRequest);
+    EXPECT_EQ(view.error().message, message);
+    auto owner = Request::fromBytes(ByteBuffer(bytes.begin(), bytes.end()));
+    ASSERT_FALSE(owner);
+    EXPECT_EQ(owner.error().code, view.error().code);
+    EXPECT_EQ(owner.error().message, message);
+  };
+  alignas(8) uint8_t buffer[16]{};
+  auto misaligned =
+      RequestView::fromBytes(std::span<const uint8_t>(buffer).subspan(1));
+  ASSERT_FALSE(misaligned);
+  EXPECT_EQ(misaligned.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(misaligned.error().message, "unaligned request storage");
+  check(buffer, "invalid request envelope");
+  flatbuffers::FlatBufferBuilder b;
+  wire::FinishRequestBuffer(b, wire::CreateRequest(b));
+  check({b.GetBufferPointer(), b.GetSize()}, "missing request operation");
+  b.Clear();
+  wire::FinishRequestBuffer(b,
+                            wire::CreateRequest(b, static_cast<Operation>(255),
+                                                wire::CreateDelete(b).Union()));
+  check({b.GetBufferPointer(), b.GetSize()}, "unknown request operation");
 }
 
 TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
@@ -291,7 +330,7 @@ TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
   EXPECT_EQ(invalid.error().code, ErrorCode::InvalidPath);
 }
 
-TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
+TEST(PathDiagnostics, ResolvesAndAppendsWithLocalDiagnostics) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
       parser.Parse("table Item { n:int; } union Pick { Item } table Root { "
@@ -299,23 +338,36 @@ TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (std::string_view text :
-       {"list[1].n", "pick.Item.n", "child.child.list", "list", "list.n",
-        "list[1].n x", "pick.Item.n]", "child[0]", "", "unknown"}) {
+  auto list = resolvePath(schema, "list");
+  ASSERT_TRUE(list);
+  auto member = list->append("[1].n");
+  ASSERT_TRUE(member);
+  EXPECT_EQ(member->text(), "list[1].n");
+  EXPECT_EQ(&member->schema(), &schema);
+  EXPECT_EQ(list->append("").error().message, "empty relative path");
+  EXPECT_EQ(list->append("[x]").error().path, "[x]");
+  EXPECT_EQ(list->append("n").error().path, "n");
+  EXPECT_EQ(list->append("[0].unknown.more").error().path, "[0].unknown");
+  auto suffix = list->append("[1]x");
+  ASSERT_FALSE(suffix);
+  EXPECT_EQ(suffix.error().path, "[1]x");
+  EXPECT_EQ(suffix.error().position, 3u);
+  EXPECT_EQ(suffix.error().message, "unexpected text after path");
+  for (auto text : {"", "[x]", "n", "[0].unknown.more"}) {
     SCOPED_TRACE(text);
-    auto probe = resolvePath(schema, text);
-    auto checked = resolvePathChecked(schema, text);
-    ASSERT_EQ(probe.has_value(), checked.has_value());
-    if (probe) {
-      EXPECT_EQ(*probe, *checked);
-      EXPECT_EQ(probe->text(), checked->text());
-    } else {
-      EXPECT_EQ(checked.error().code, ErrorCode::InvalidPath);
-      EXPECT_FALSE(checked.error().message.empty());
-      EXPECT_TRUE(checked.error().position);
-    }
+    auto failed = list->append(text);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(failed.error().position,
+              std::string_view(text).starts_with("[0]") ? 4u : 0u);
   }
-  auto trailing = resolvePathChecked(schema, "list[1].n x");
+  auto child = resolvePath(schema, "child");
+  ASSERT_TRUE(child);
+  auto failed = child->append("list[1].bad.n");
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().path, "list[1].bad");
+  EXPECT_EQ(failed.error().position, 8u);
+  auto trailing = resolvePath(schema, "list[1].n x");
   ASSERT_FALSE(trailing);
   EXPECT_EQ(trailing.error().message, "unexpected text after path");
   EXPECT_EQ(trailing.error().position, 9u);
@@ -325,9 +377,10 @@ TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
   structs.Serialize();
   const auto& rootless =
       *reflection::GetSchema(structs.builder_.GetBufferPointer());
-  EXPECT_FALSE(resolvePath(rootless, "x"));
-  EXPECT_EQ(resolvePathChecked(rootless, "x").error().code,
-            ErrorCode::InvalidSchema);
+  auto unresolved = resolvePath(rootless, "x");
+  ASSERT_FALSE(unresolved);
+  EXPECT_EQ(unresolved.error().code, ErrorCode::InvalidSchema);
+  EXPECT_EQ(unresolved.error().message, "schema needs a root table");
 }
 
 TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
@@ -344,8 +397,7 @@ TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
   auto check = [&](std::string name, size_t start, std::string prefix) {
     SCOPED_TRACE(name);
-    EXPECT_FALSE(resolvePath(schema, name));
-    auto path = resolvePathChecked(schema, name);
+    auto path = resolvePath(schema, name);
     ASSERT_FALSE(path);
     EXPECT_EQ(path.error().path, prefix);
     EXPECT_EQ(path.error().position, start);
@@ -1632,6 +1684,10 @@ TEST(PatchComposition, ReplaceScopeFromParentAndKeepWireReplay) {
       b, wire::CreateRequest(b, Operation::Patch, scope.Union()));
   auto replay = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
   ASSERT_TRUE(replay);
+  auto unspellable = describe(schema, *replay);
+  ASSERT_FALSE(unspellable);
+  EXPECT_EQ(unspellable.error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(unspellable.error().operations, std::vector<size_t>{0});
   for (auto scopeName : {"", "child", "child.child"}) {
     auto rejected = PatchBuilder(schema, scopeName)
                         .put("x", 1)
@@ -1703,12 +1759,59 @@ TEST(PatchComposition, BuilderAppendRetainsChildVerifierDepthLimit) {
   ASSERT_TRUE(child.finish());
   PatchBuilder deep(schema);
   deep.append(child);
-  EXPECT_FALSE(deep.finish());
+  auto tooDeep = deep.finish();
+  ASSERT_FALSE(tooDeep);
+  EXPECT_EQ(tooDeep.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(tooDeep.error().message, "invalid request envelope");
   auto rejected =
       PatchBuilder(schema).put("x", 1).append(deep).remove("bad").finish();
   ASSERT_FALSE(rejected);
   EXPECT_EQ(rejected.error().code, ErrorCode::InvalidRequest);
   EXPECT_EQ(rejected.error().operations, std::vector<size_t>{1});
+}
+
+TEST(PatchComposition, WireTableVectorReportsCorruptPayloadAndUnknownOffset) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Child { name:string; } table Root { x:int; "
+                   "kids:[Child]; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto patch = parse(schema, R"(patch {put x 1;put kids [{name:"a"}]})");
+  ASSERT_TRUE(patch);
+  for (bool invalidOffset : {false, true}) {
+    ByteBuffer bytes(patch->bytes().begin(), patch->bytes().end());
+    const auto* child =
+        static_cast<const wire::Put*>(wire::GetRequest(bytes.data())
+                                          ->operation_as_Patch()
+                                          ->updates()
+                                          ->Get(1));
+    if (invalidOffset) {
+      const auto* offset =
+          reinterpret_cast<const uint8_t*>(child->offsets()->data());
+      flatbuffers::WriteScalar<uint32_t>(bytes.data() + (offset - bytes.data()),
+                                         65534);
+    } else {
+      const auto* payload = child->payload();
+      bytes[static_cast<size_t>(payload->data() - bytes.data())
+            + payload->size() - 1] = 0;
+    }
+    auto view = RequestView::fromBytes(bytes);
+    ASSERT_TRUE(view);
+    auto result = edit(schema, input, *view);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().operations, std::vector<size_t>{1});
+    EXPECT_EQ(result.error().code,
+              invalidOffset ? ErrorCode::InvalidPath : ErrorCode::InvalidValue);
+    EXPECT_EQ(result.error().path, invalidOffset ? "<offset 65534>" : "kids");
+    if (!invalidOffset)
+      EXPECT_EQ(result.error().message, "malformed FlexBuffers put payload");
+  }
 }
 
 TEST(PatchComposition, DescriptionKeepsRelativeTargetsAndUnionAliases) {

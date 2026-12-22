@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -12,6 +11,9 @@
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
+namespace detail {
+struct Destination;
+}
 // Owns the spelling and offsets. The schema must outlive this path. Numeric
 // offsets compare only within the same schema instance.
 class Path {
@@ -42,18 +44,13 @@ class Path {
            && std::equal(parent.offsets_.begin(), parent.offsets_.end(),
                          offsets_.begin());
   }
-  [[nodiscard]] std::optional<Path> append(std::string_view relative) const;
+  // Errors refer to the relative text, including a leading bracket.
+  [[nodiscard]] std::expected<Path, Error> append(
+      std::string_view relative) const;
 
  private:
-  friend std::expected<Path, Error> resolvePathChecked(
-      const reflection::Schema&, std::string_view);
-  friend std::optional<Path> resolvePath(const reflection::Schema&,
-                                         std::string_view);
-  // One resolution pass. Without diagnose, a failure carries only its code
-  // and allocates nothing.
-  static std::expected<Path, Error> resolve(const reflection::Schema& schema,
-                                            std::string_view text,
-                                            bool diagnose);
+  friend std::expected<Path, Error> resolvePath(const reflection::Schema&,
+                                                std::string_view);
   Path() = default;
   const reflection::Schema* schema_{};
   const reflection::Field* field_{};
@@ -61,13 +58,15 @@ class Path {
   const reflection::EnumVal* selected_{};
   bool element_{};
   bool insideStruct_{};
+  // Permissions inherited from ancestors, including vector index bounds.
+  friend struct detail::Destination;
+  bool readOnly_{};
+  bool exceedsGrowth_{};
   std::string text_;
   std::vector<uint32_t> offsets_;
 };
 // Includes the failing segment in Error::path and its starting byte in
 // position.
-[[nodiscard]] std::expected<Path, Error> resolvePathChecked(
+[[nodiscard]] std::expected<Path, Error> resolvePath(
     const reflection::Schema& schema, std::string_view text);
-[[nodiscard]] std::optional<Path> resolvePath(const reflection::Schema& schema,
-                                              std::string_view text);
 }  // namespace fbrequest
