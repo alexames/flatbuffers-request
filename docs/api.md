@@ -760,6 +760,8 @@ Version 0.7 changes C++ interfaces. Rebuild dependents and request version
 | `Legacy.hpp`, `Request.hpp` | Include the relevant headers above or `fbrequest/FlatbufferRequest.hpp` |
 | `serialized::` | `fbrequest::wire::` |
 | `FBREQUEST_WARN_DEPRECATED`, `FBREQUEST_NO_LEGACY_NAMES` | Remove these definitions |
+| `optional<RequestParts>` from `split` | Use `expected<RequestParts, Error>` and inspect `error().position` for malformed text |
+| `optional<Request>` or `optional<RequestView>` from `fromBytes` | Use `expected<Request, Error>` or `expected<RequestView, Error>` and check for `InvalidRequest` |
 | `Value::encode()` | Build a typed request and persist its bytes |
 | `verifyBuffer(pointer, bytes)` | Check the pointer and pass `*pointer` |
 | `expected<void, Error>` from span-based `editInto` | Check the returned `expected<DocumentView, Error>` and release any borrows before builder reuse |

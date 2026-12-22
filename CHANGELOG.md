@@ -8,8 +8,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Breaking** `split`, `Request::fromBytes` and `RequestView::fromBytes`
-  return `std::expected<T, Error>` with diagnostics on failure.
 - `editInPlace` overwrites stored scalars, enums and structs in a mutable
   document without rebuilding it, and returns `false` with the document
   unchanged when the request needs `edit`.
@@ -63,6 +61,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lists replacements. Rebuild C++ callers. Existing operation tags are unchanged.
 
 ### Changed
+
+- **Breaking:** `split`, `Request::fromBytes` and `RequestView::fromBytes`
+  return `std::expected<T, Error>` with diagnostics on failure.
+  Check the result before borrowing text or request storage.
 
 - `SchemaBuffer::fromBytes` refuses a `.bfbs` whose type or enum indices
   name missing definitions, or whose structs hold non-struct objects or
