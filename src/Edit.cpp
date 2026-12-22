@@ -66,7 +66,7 @@ void trackChanges(const reflection::Schema& schema,
 static std::expected<void, Error> buildEdit(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
     RequestView request, EditOptions options, BuilderBudget* storage,
-    detail::PatchMode mode = detail::PatchMode::Optimized) try {
+    detail::PatchMode mode) try {
   const auto& schema = view.schema();
   const auto source = view.bytes();
   if (auto check = checkRequestLimits(schema, request, options.limits); !check)
@@ -136,7 +136,16 @@ std::expected<DocumentView, Error> editInto(
 std::expected<DocumentView, Error> editInto(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
     RequestView request, EditOptions options) {
-  const auto& schema = view.schema();
+  auto result = detail::editIntoWithMode(destination, view, request, options,
+                                         detail::PatchMode::Optimized);
+  if (!result) return std::unexpected(std::move(result.error()));
+  return DocumentView(view.schema(),
+                      {destination.GetBufferPointer(), destination.GetSize()});
+}
+
+std::expected<void, Error> detail::editIntoWithMode(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView view,
+    RequestView request, EditOptions options, PatchMode mode) {
   const auto source = view.bytes();
   if (destination.GetSize()
       && destination.GetCurrentBufferPointer() == source.data())
@@ -147,15 +156,15 @@ std::expected<DocumentView, Error> editInto(
   BuilderBudget storage(options.limits);
   flatbuffers::FlatBufferBuilder staged(1024, storage.active());
   auto& builder = storage.active() ? staged : destination;
-  auto result = buildEdit(builder, view, request, options, storage.active());
+  auto result =
+      buildEdit(builder, view, request, options, storage.active(), mode);
   if (!result) return std::unexpected(std::move(result.error()));
   if (storage.active()) {
     destination.Clear();
     destination.TrackMinAlign(staged.GetBufferMinAlignment());
     destination.PushFlatBuffer(staged.GetBufferPointer(), staged.GetSize());
   }
-  return DocumentView(schema,
-                      {destination.GetBufferPointer(), destination.GetSize()});
+  return {};
 }
 
 std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,

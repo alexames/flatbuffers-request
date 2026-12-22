@@ -22,6 +22,10 @@ std::expected<ByteBuffer, Error> editWithMode(DocumentView source,
                                               EditOptions options,
                                               PatchMode mode);
 
+std::expected<void, Error> editIntoWithMode(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView source,
+    RequestView request, EditOptions options, PatchMode mode);
+
 // Validate offsets relative to a patch scope. A successful result names
 // the target object, or nullptr for a non-object endpoint.
 std::expected<const reflection::Object*, Error> validatePath(

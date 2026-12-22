@@ -950,32 +950,192 @@ TEST(RequestProperties, RetainsExplicitDefaultsInTableJson) {
   EXPECT_EQ(result->format(), R"(patch {put child {"n":0}})");
 }
 
-// Exercise both strategies on identical bytes, including nested scopes.
-// Compare normalized copies to allow different table layout and sharing.
+using fbrequest::detail::PatchMode;
+
+void compareErrors(const Error& expected, const Error& actual) {
+  EXPECT_EQ(expected.code, actual.code);
+  EXPECT_EQ(expected.message, actual.message);
+  EXPECT_EQ(expected.position, actual.position);
+  EXPECT_EQ(expected.operations, actual.operations);
+  EXPECT_EQ(expected.path, actual.path);
+}
+
+ByteBuffer contents(const flatbuffers::FlatBufferBuilder& builder) {
+  if (!builder.GetSize()) return {};
+  auto* p = builder.GetCurrentBufferPointer();
+  return {p, p + builder.GetSize()};
+}
+
+// Replay identical bytes through owning, checked destination and trusted
+// builder APIs. The last permits a different layout and has no edit limits.
 void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
-                  std::string_view text, EditOptions options = {}) {
-  SCOPED_TRACE(text);
+                  RequestView request, EditOptions options) {
   const auto before = input;
   auto source = DocumentView::fromBytes(schema, input);
-  auto request = parse(schema, text);
   ASSERT_TRUE(source);
-  ASSERT_TRUE(request) << toString(request.error());
-  auto reference =
-      fbrequest::detail::editWithMode(*source, request->view(), options,
-                                      fbrequest::detail::PatchMode::Sequential);
-  EXPECT_EQ(input, before);
-  auto actual = edit(*source, request->view(), options);
-  EXPECT_EQ(input, before);
+  auto reference = fbrequest::detail::editWithMode(*source, request, options,
+                                                   PatchMode::Sequential);
+  auto actual = edit(*source, request, options);
   ASSERT_EQ(reference.has_value(), actual.has_value());
   if (actual) {
     auto a = copyBuffer(schema, *reference);
     auto b = copyBuffer(schema, *actual);
     ASSERT_TRUE(a && b);
     EXPECT_EQ(*a, *b);
+  } else
+    compareErrors(reference.error(), actual.error());
+  flatbuffers::FlatBufferBuilder a, b;
+  a.CreateString("existing");
+  b.CreateString("existing");
+  const auto sentinel = contents(a);
+  auto ordered = fbrequest::detail::editIntoWithMode(
+      a, *source, request, options, PatchMode::Sequential);
+  auto optimized = editInto(b, *source, request, options);
+  ASSERT_EQ(ordered.has_value(), reference.has_value());
+  ASSERT_EQ(optimized.has_value(), actual.has_value());
+  if (optimized) {
+    EXPECT_EQ(contents(a), *reference);
+    EXPECT_EQ(contents(b), *actual);
   } else {
-    EXPECT_EQ(reference.error().code, actual.error().code);
-    EXPECT_EQ(reference.error().operations, actual.error().operations);
-    EXPECT_EQ(reference.error().path, actual.error().path);
+    compareErrors(reference.error(), ordered.error());
+    compareErrors(actual.error(), optimized.error());
+    EXPECT_EQ(contents(a), contents(b));
+  }
+  a.Clear();
+  b.Clear();
+  a.CreateString("existing");
+  b.CreateString("existing");
+  auto* root = flatbuffers::GetAnyRoot(input.data());
+  auto seq = tryApplyRequestGrowingWithin(
+      a, &schema, root, &request.serialized(), options.useStringPooling,
+      std::numeric_limits<uint64_t>::max(), nullptr, nullptr, nullptr,
+      PatchMode::Sequential);
+  auto fast = tryApplyRequest(b, &schema, root, &request.serialized(),
+                              options.useStringPooling);
+  ASSERT_EQ(seq.outcome, fast.outcome);
+  if (fast.outcome != ApplyOutcome::Applied) {
+    EXPECT_EQ(contents(a), sentinel);
+    EXPECT_EQ(contents(b), sentinel);
+    EXPECT_TRUE(seq.root.IsNull() && fast.root.IsNull());
+  } else {
+    finishBuffer(a, schema, seq.root);
+    finishBuffer(b, schema, fast.root);
+    auto left = copyBuffer(schema, contents(a));
+    auto right = copyBuffer(schema, contents(b));
+    ASSERT_TRUE(left && right);
+    EXPECT_EQ(*left, *right);
+  }
+  EXPECT_EQ(input, before);
+}
+
+void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
+                  std::string_view text, EditOptions options = {}) {
+  SCOPED_TRACE(text);
+  auto request = parse(schema, text);
+  ASSERT_TRUE(request) << toString(request.error());
+  comparePatch(schema, input, request->view(), options);
+}
+
+TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+ table Child { a:string; b:string; }
+ table Root { a:int; b:int; c:int; child:Child; nums:[int]; }
+ root_type Root;
+ )"));
+  ASSERT_TRUE(
+      parser.Parse(R"({a:1,b:2,c:3,child:{a:"old"},nums:[1,2,3,4,5]})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto text :
+       {"patch {put a 7; put b 8}", R"(patch child {put a "x"; put b "y"})",
+        "patch {put nums[0] 7; put nums[2] 8}", "patch {delete b; put a 9}",
+        "patch {put a 9; delete b}",
+        "patch {delete nums[1]; delete nums[1]}"}) {
+    comparePatch(schema, input, text);
+    EditOptions limited;
+    // The batch builds the final table in one allocation. The reference
+    // can exhaust storage in a different operation, so compare the category.
+    auto request = parse(schema, text);
+    auto source = DocumentView::fromBytes(schema, input);
+    ASSERT_TRUE(request && source);
+    limited.limits.maxBuilderBytes = 0;
+    for (auto mode : {PatchMode::Optimized, PatchMode::Sequential}) {
+      auto failed = fbrequest::detail::editWithMode(*source, request->view(),
+                                                    limited, mode);
+      ASSERT_FALSE(failed);
+      EXPECT_EQ(failed.error().code, ErrorCode::ResourceLimit);
+    }
+    limited.limits.maxBuilderBytes = 4096;
+    comparePatch(schema, input, text, limited);
+    limited.limits.maxOutputBytes = 8;
+    comparePatch(schema, input, text, limited);
+  }
+  for (auto text :
+       {"patch {delete nums[9]; put a 2}", "patch {delete nums[9]; delete a}",
+        "patch {delete nums[9]; delete nums[0]; delete nums[0]}",
+        "patch {delete nums[3]; delete nums[3]; delete nums[3]}",
+        R"(patch child {delete b; put a "changed"})",
+        R"(patch child {put a "x"; delete b})"})
+    comparePatch(schema, input, text);
+  std::mt19937 random(286);
+  auto batch = parse(schema, "patch {put a 7; put b 8; put c 9}");
+  ASSERT_TRUE(batch);
+  for (int i = 0; i < 48; ++i) {
+    SCOPED_TRACE(i);
+    const auto index = random() % 3;
+    auto bytes = ByteBuffer(batch->bytes().begin(), batch->bytes().end());
+    auto* patch = wire::GetRequest(bytes.data())->operation_as_Patch();
+    auto* payload =
+        static_cast<const wire::Put*>(patch->updates()->Get(index))->payload();
+    bytes[payload->data() - bytes.data() + payload->size() - 1] = 0;
+    auto request = RequestView::fromBytes(bytes);
+    ASSERT_TRUE(request);
+    comparePatch(schema, input, *request, {});
+    constexpr std::string_view ops[] = {"put a 2", "delete b", "delete nums[0]",
+                                        "put nums[1] 3", "insert nums[1] 5"};
+    std::string text = "patch {";
+    for (int j = 0; j < 3; ++j) {
+      if (j) text += "; ";
+      text += j == static_cast<int>(index) ? "delete nums[9]"
+                                           : ops[random() % std::size(ops)];
+    }
+    comparePatch(schema, input, text + "}");
+  }
+}
+
+// The edit builder emits the tag with its payload, but the final copy
+// emits it in field order, after pick_a. Normalization hides that layout
+// difference. Compare the bytes before any extra copy.
+TEST(RequestProperties, PatchStrategiesKeepUnionLayout) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+ table Item { id:int; }
+ union Pick { Item }
+ table Root { a:int; pick:Pick; pick_a:long; }
+ root_type Root;
+ )"));
+  ASSERT_TRUE(parser.Parse(R"({a:1,pick_type:"Item",pick:{id:7},pick_a:77})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto source = DocumentView::fromBytes(schema, input);
+  ASSERT_TRUE(source);
+  for (auto text : {"patch {put a 2}", "patch {delete a}"}) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    auto ordered = fbrequest::detail::editWithMode(*source, request->view(), {},
+                                                   PatchMode::Sequential);
+    auto actual = edit(*source, request->view());
+    ASSERT_TRUE(ordered && actual);
+    EXPECT_EQ(*ordered, *actual);
   }
 }
 
