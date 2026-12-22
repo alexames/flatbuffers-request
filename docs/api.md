@@ -757,16 +757,19 @@ Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
 
 One limit is part of the FlatBuffers format and always applies. A table
 holds less than 64 KiB of inline data: its scalars, structs, offsets and
-padding. Edits and copies past that return `ResourceLimit`. A patch checks
-each step, so delete a large struct before adding its replacement.
+padding. Edits and copies past that return `ResourceLimit`. A patch can
+fail if any intermediate step does not fit, so delete a large struct before
+adding its replacement.
 
 An edit rewrites every table it copies, with fields in name order. That can
 add padding, so a table just below the limit can fail an edit elsewhere in the
-document. The message names the table and the path names the operation.
+document. The message names the table and the path names the operation. If
+only the final rebuild of a patch overflows, that is the last operation.
 Table JSON is checked before it is built, allowing for padding around structs.
 Both `parse` and `describe` can therefore refuse a table slightly below the
 limit. The margin is about 14 bytes, plus up to its alignment and 2 bytes for
-each struct. With `original_order` it is up to one alignment for each field.
+each struct. With `original_order` it is up to one alignment for each field. That
+attribute is only visible in schemas written with `flatc --bfbs-builtins`.
 The low-level functions return `Refused` or a null offset within 32 bytes of
 the limit, and leave the builder unchanged.
 

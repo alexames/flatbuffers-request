@@ -12,6 +12,7 @@
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 #include "src/FlexVerification.hpp"
+#include "src/RequestApply.hpp"
 #include "test_schema_generated.h"
 using namespace fbrequest;
 
@@ -3459,6 +3460,8 @@ struct ParsedSchema {
   flatbuffers::Parser parser;
   explicit ParsedSchema(const std::string& text) {
     EXPECT_TRUE(parser.Parse(text.c_str())) << parser.error_;
+    // Keep attributes such as original_order in the binary schema.
+    parser.opts.binary_schema_builtins = true;
     parser.Serialize();
   }
   const reflection::Schema& schema() const {
@@ -3521,22 +3524,19 @@ TEST(TableSize, JsonBoundsMixedAndOriginalOrder) {
       auto request =
           parse(parsed.schema(), "put w {a:42,b:" + big + ",c:{a:1,b:2,c:3},d:"
                                      + big + ",e:43,f:\"x\",g:44}");
-      if (count == 4080) {
-        EXPECT_TRUE(request);
-      }
-      if (count == 4096) {
-        EXPECT_FALSE(request);
-      }
+      const auto* attributes =
+          parsed.schema().objects()->LookupByKey("W")->attributes();
+      EXPECT_EQ(attributes && attributes->LookupByKey("original_order"),
+                !attribute.empty());
+      // Both bounds leave a few dozen bytes for padding.
+      EXPECT_EQ(request.has_value(), count <= 4092);
       if (!request) {
         EXPECT_EQ(request.error().code, ErrorCode::ResourceLimit);
         continue;
       }
       const auto source = emptyRoot();
       auto result = edit(parsed.schema(), source, request->view());
-      if (!result) {
-        EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
-        continue;
-      }
+      ASSERT_TRUE(result) << toString(result.error());
       for (auto [path, expected] :
            {std::pair{"w.a", 42}, {"w.e", 43}, {"w.g", 44}}) {
         auto value = get(*resolvePath(parsed.schema(), path), *result);
@@ -3570,12 +3570,15 @@ TEST(TableSize, UnusedWideTablesKeepPatchShortcuts) {
 }
 
 TEST(TableSize, LowLevelCallsLeaveAnyBuilderUnchanged) {
-  // Sweep the table across the limit from every starting alignment.
-  for (int count = 32736; count <= 32768; ++count) {
+  // Sweep the table across the limit from every starting alignment. The
+  // unused fields let the schema overflow, so every size gets a trial build.
+  size_t fitted = 0, refused = 0, onlyChecked = 0;
+  for (int count = 32696; count <= 32760; count += 8) {
     const ParsedSchema parsed(
-        "struct A { v:[ubyte:32700]; } struct B (force_align: 16) { v:[ubyte:"
+        "struct A { v:[ubyte:32760]; } struct B (force_align: 16) { v:[ubyte:"
         + std::to_string(count)
-        + "]; } table Root { a:ubyte; b:B; c:A; d:long; } root_type Root;");
+        + "]; } table Root { a:ubyte; b:B; c:A; d:long; e:long; "
+"f:long; } root_type Root;");
     const auto& schema = parsed.schema();
     const auto empty = emptyRoot();
     auto source =
@@ -3594,6 +3597,7 @@ TEST(TableSize, LowLevelCallsLeaveAnyBuilderUnchanged) {
           *flatbuffers::GetRoot<flatbuffers::Table>(source->data()),
           request->view());
       if (applied.outcome == ApplyOutcome::Applied) {
+        ++fitted;
         EXPECT_TRUE(checked);
         finishBuffer(builder, schema, applied.root);
         const ByteBuffer built(builder.GetBufferPointer(),
@@ -3602,12 +3606,18 @@ TEST(TableSize, LowLevelCallsLeaveAnyBuilderUnchanged) {
         ASSERT_TRUE(value) << toString(value.error());
         EXPECT_EQ(std::get<uint64_t>(value->value), 42u);
       } else {
+        ++refused;
+        onlyChecked += checked.has_value();
         EXPECT_EQ(applied.outcome, ApplyOutcome::Refused);
         EXPECT_EQ(builder.GetSize(), size);
         builder.CreateString("usable");
       }
     }
   }
+  // Some tables fit the checked edit but not the low-level margin.
+  EXPECT_GT(fitted, 0u);
+  EXPECT_GT(refused, onlyChecked);
+  EXPECT_GT(onlyChecked, 0u);
 }
 
 TEST(TableSize, FinalCopyFailuresNameTheLastOperation) {
@@ -3645,4 +3655,52 @@ TEST(TableSize, FinalCopyFailuresNameTheLastOperation) {
   EXPECT_EQ(patched.error().message, kWide);
   EXPECT_FALSE(patched.error().operations.empty());
   EXPECT_EQ(patched.error().path, "u_a");
+  // Locating the failure must not run out of storage the first attempt used.
+  size_t tableErrors = 0;
+  for (size_t cap = 160'000; cap <= 260'000; cap += 5'000) {
+    EditOptions options;
+    options.limits.maxBuilderBytes = cap;
+    const auto view = DocumentView::fromBytes(schema, input);
+    const auto request = parse(schema, "patch {put u_a 4; put u_a 5}");
+    ASSERT_TRUE(view && request);
+    const auto ordered = fbrequest::detail::editWithMode(
+        *view, request->view(), options,
+        fbrequest::detail::PatchMode::Sequential);
+    const auto capped = edit(*view, request->view(), options);
+    ASSERT_FALSE(ordered);
+    ASSERT_FALSE(capped);
+    if (ordered.error().message == kWide) {
+      ++tableErrors;
+      EXPECT_EQ(capped.error().message, kWide) << cap;
+    }
+  }
+  EXPECT_GT(tableErrors, 0u);
+}
+
+TEST(TableSize, RefusesWideTablesInsideUnions) {
+  const ParsedSchema parsed(
+      "struct Big { v:[int:8192]; } table W { a:int; b:Big; c:Big; } "
+      "union U { W } table Root { n:int; u:U; us:[U]; } root_type Root;");
+  const auto& schema = parsed.schema();
+  const auto empty = emptyRoot();
+  for (const std::string member : {"u.W", "us[0].W"}) {
+    SCOPED_TRACE(member);
+    auto source =
+        edit(schema, empty,
+             "patch {put " + member + ".a 42; put " + member + ".b.v[0] 1}");
+    ASSERT_TRUE(source) << toString(source.error());
+    const auto text = "put " + member + ".c.v[0] 2";
+    auto result = edit(schema, *source, text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(result.error().message,
+              "table W exceeds 64 KiB of inline fields");
+    EXPECT_EQ(result.error().path, member + ".c.v[0]");
+    auto swapped =
+        edit(schema, *source, "patch {delete " + member + ".b; " + text + "}");
+    ASSERT_TRUE(swapped) << toString(swapped.error());
+    auto value = get(*resolvePath(schema, member + ".a"), *swapped);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(std::get<int64_t>(value->value), 42);
+  }
 }

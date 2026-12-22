@@ -128,9 +128,12 @@ static std::expected<void, Error> buildEdit(
   // The patch shortcuts cannot tell which operation overflowed. Repeat the
   // patch in order, which also reports a limit the shortcut avoided.
   if (mode == detail::PatchMode::Optimized
-      && request.operation() == Operation::Patch)
+      && request.operation() == Operation::Patch) {
+    // Return the failed build's capacity to the budget first.
+    if (storage) destination.Reset();
     return buildEdit(destination, view, request, options, storage,
                      detail::PatchMode::Sequential);
+  }
   // Do not leave the caller's builder inside the table.
   destination.Clear();
   Error error{ErrorCode::ResourceLimit, detail::tableSizeError(*failure.table)};

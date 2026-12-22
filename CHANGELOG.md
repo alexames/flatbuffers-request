@@ -201,7 +201,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Adding inline fields past 64 KiB in one table silently corrupted others in
   release builds: the 16-bit field positions wrapped, and the output still
-  verified. Edits, copies and table JSON now return `ResourceLimit` instead.
+  verified. Edits, copies, table JSON and `describe` now return
+  `ResourceLimit` instead. An edit can also fail because of a wide table it
+  only copies, since rebuilding can add padding.
   `tryApplyRequest` returns `Refused` and `tryCopyTable` a null offset.
 
 - Verify FlexBuffers in linear time. Request payloads, embedded
