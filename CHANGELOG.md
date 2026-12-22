@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `editInPlace` overwrites stored scalars, enums and structs in a mutable
+  document without rebuilding it, and returns `false` with the document
+  unchanged when the request needs `edit`.
+  See [the API guide](docs/api.md#overwrite-stored-scalars-in-place).
+
 - Request text accepts declared enum names, quoted or bare, wherever an
   enum value is written directly: `put color Green`, vector elements and
   struct members. A name is stored as its value. Bit-flag enums take one
