@@ -2,6 +2,7 @@
 #include <utility>
 
 #include "ApplyInternal.hpp"
+#include "fbrequest/Buffer.hpp"
 
 // Paths borrow wire offsets as native integers. Scalar edits also copy
 // native bytes into inline fields, struct images and vector storage.
@@ -18,7 +19,7 @@ void fbrequest::finishBuffer(FlatBufferBuilder& builder,
                            : nullptr);
 }
 
-fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
+fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling, uint64_t largestGrownVectorBytes,

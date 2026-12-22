@@ -3,7 +3,7 @@
 #include <string>
 #include <string_view>
 
-#include "TableCopy.hpp"
+#include "flatbuffers/reflection.h"
 
 namespace fbrequest::layout {
 using flatbuffers::GetTypeSize;

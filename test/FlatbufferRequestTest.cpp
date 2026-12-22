@@ -3247,7 +3247,7 @@ class GrowthBoundTest : public HandBuiltTest {
       fbb.CreateString(std::string(heldBytes, 'x'));
     }
     const auto held = fbb.GetSize();
-    const auto result = tryApplyRequestGrowingWithin(
+    const auto result = fbrequest::detail::tryApplyRequestGrowingWithin(
         fbb, schema_, flatbuffers::GetAnyRoot(initial.data()),
         flatbuffers::GetRoot<fbrequest::wire::Request>(request.data()), false,
         held + kBudget);

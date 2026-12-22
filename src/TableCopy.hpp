@@ -10,6 +10,7 @@
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/reflection.h"
 
+namespace fbrequest::detail {
 // The library's own reflection-driven copy of what a buffer stores, and the
 // verifier and checks that decide what it can copy. Internal to the library;
 // not part of the installed public headers.
@@ -176,3 +177,5 @@ flatbuffers::uoffset_t copyUnionValue(flatbuffers::FlatBufferBuilder& fbb,
                                       const reflection::Schema* schema,
                                       int32_t enumIndex, uint32_t member,
                                       const void* value, BuildOptions build);
+
+}  // namespace fbrequest::detail

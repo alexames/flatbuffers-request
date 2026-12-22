@@ -7,6 +7,7 @@
 #include "ReflectionLayout.hpp"
 #include "SchemaPath.hpp"
 #include "TableJson.hpp"
+#include "fbrequest/Buffer.hpp"
 
 namespace fbrequest {
 namespace {
