@@ -323,20 +323,47 @@ std::optional<Operation> parseFlatbufferOperationEnum(
 
 }  // namespace
 
-std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
-  if (text.find('\0') != std::string_view::npos) return std::nullopt;
+std::expected<fbrequest::RequestParts, fbrequest::Error> fbrequest::split(
+    std::string_view text) {
+  const auto length = text.size();
+  if (auto pos = text.find('\0'); pos != std::string_view::npos)
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "embedded NUL", pos});
   auto operation = parseFlatbufferOperationEnum(&text);
-  if (!operation) return std::nullopt;
+  if (!operation)
+    return std::unexpected(Error{ErrorCode::UnknownOperation,
+                                 "expected put, insert, patch or delete", 0});
   const auto path = detail::takeWord(text);
+  const auto pathStart = length - text.size() - path.size();
   const bool writes =
       *operation == Operation::Put || *operation == Operation::Insert;
-  if (writes && text.starts_with("{")) return std::nullopt;
+  if (path.empty() && *operation != Operation::Patch)
+    return std::unexpected(
+        Error{ErrorCode::InvalidPath, "missing path", pathStart});
+  if (writes && text.starts_with("{"))
+    return std::unexpected(Error{ErrorCode::InvalidValue,
+                                 "expected whitespace before value",
+                                 length - text.size()});
   skipWhitespace(text);
+  const auto valueStart = length - text.size();
   text = text.substr(0, text.find_last_not_of(detail::requestWhitespace) + 1);
   if (*operation == Operation::Patch) {
-    if (!text.starts_with("{") || !text.ends_with("}")) return std::nullopt;
-  } else if (path.empty() || writes == text.empty())
-    return std::nullopt;
+    if (!text.starts_with("{") || !text.ends_with("}"))
+      return std::unexpected(
+          Error{ErrorCode::InvalidRequest, "expected patch braces",
+                text.starts_with("{") ? length : valueStart});
+  } else if (writes && text.empty()) {
+    return std::unexpected(
+        Error{ErrorCode::InvalidValue, "missing value", valueStart});
+  } else if (!writes && !text.empty()) {
+    return std::unexpected(Error{ErrorCode::TrailingInput,
+                                 "unexpected trailing input", valueStart});
+  }
+  auto invalid = [&](size_t offset) {
+    Error e{ErrorCode::InvalidPath, "invalid path segment", offset};
+    e.path = path;
+    return std::unexpected(std::move(e));
+  };
   // A path consists of identifiers with optional decimal subscripts.
   auto rest = path;
   while (!rest.empty()) {
@@ -346,13 +373,14 @@ std::optional<fbrequest::RequestParts> fbrequest::split(std::string_view text) {
                                   "STUVWXYZ_0123456789")
                != std::string_view::npos
         || (name.front() >= '0' && name.front() <= '9'))
-      return std::nullopt;
+      return invalid(pathStart + path.size() - rest.size());
     rest.remove_prefix(name.size());
+    const auto indexStart = pathStart + path.size() - rest.size();
     if (advanceOver(rest, "[")
         && (!advanceOverIndex(rest) || !advanceOver(rest, "]")))
-      return std::nullopt;
+      return invalid(indexStart);
     if (!rest.empty() && (!advanceOver(rest, ".") || rest.empty()))
-      return std::nullopt;
+      return invalid(pathStart + path.size() - rest.size());
   }
   return RequestParts{*operation, path, text};
 }
@@ -401,9 +429,7 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
     return std::unexpected(Error{ErrorCode::ResourceLimit,
                                  "serialized request exceeds byte limit"});
   auto result = Request::fromBytes(ByteBuffer(buffer, buffer + size));
-  if (!result)
-    return std::unexpected(
-        Error{ErrorCode::InvalidRequest, "invalid request envelope"});
+  if (!result) return std::unexpected(std::move(result.error()));
   if (auto check = checkRequestLimits(schema, result->view(), limits); !check)
     return std::unexpected(std::move(check.error()));
   return std::move(*result);

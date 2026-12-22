@@ -1831,6 +1831,33 @@ TEST_F(PathResolutionTest, RefusesTextAfterTheRequest) {
   EXPECT_TRUE(parses("put i8 5\n"));
 }
 
+TEST(RequestInspection, ReportsWireAndTokenFailures) {
+  using namespace fbrequest;
+  ByteBuffer shortInput{1, 2, 3};
+  auto view = RequestView::fromBytes(shortInput);
+  auto owner = Request::fromBytes(shortInput);
+  ASSERT_FALSE(view);
+  ASSERT_FALSE(owner);
+  EXPECT_EQ(view.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(view.error().message, owner.error().message);
+  EXPECT_EQ(owner.error().code, view.error().code);
+  auto check = [](std::string_view text, ErrorCode code, size_t pos) {
+    SCOPED_TRACE(text);
+    auto result = fbrequest::split(text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, code);
+    EXPECT_EQ(result.error().position, pos);
+  };
+  check("unknown x", ErrorCode::UnknownOperation, 0);
+  check("put ", ErrorCode::InvalidPath, 4);
+  check("put x[a] 1", ErrorCode::InvalidPath, 5);
+  check("put x ", ErrorCode::InvalidValue, 6);
+  check("put x{}", ErrorCode::InvalidValue, 5);
+  check("delete x y", ErrorCode::TrailingInput, 9);
+  check("patch x {", ErrorCode::InvalidRequest, 9);
+  check(std::string_view("put x\0", 6), ErrorCode::InvalidRequest, 5);
+}
+
 TEST(RequestInspection, SplitsBorrowedTextAtTokenBoundaries) {
   constexpr std::string_view text = "put players[2].name  \"new name\" \n";
   const auto parts = fbrequest::split(text);

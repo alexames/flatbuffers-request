@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Breaking** `split`, `Request::fromBytes` and `RequestView::fromBytes`
+  return `std::expected<T, Error>` with diagnostics on failure.
+
 - Request text accepts declared enum names, quoted or bare, wherever an
   enum value is written directly: `put color Green`, vector elements and
   struct members. A name is stored as its value. Bit-flag enums take one

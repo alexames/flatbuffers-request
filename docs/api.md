@@ -59,10 +59,10 @@ on temporary storage and schema-instance identity when wrapping views.
 | Input | Function | Result |
 | --- | --- | --- |
 | Incomplete editor text | tokenize | Borrowed words and exact value suffix |
-| Complete text without a schema | split | Optional operation, path and value slices |
+| Complete text without a schema | split | Borrowed operation parts or Error |
 | Text and a schema | parse | Owned Request or Error |
-| Verified wire envelope | RequestView::fromBytes | Optional view borrowing aligned bytes |
-| Serialized bytes to retain | Request::fromBytes | Optional owner accepting a moved vector |
+| Verified wire envelope | RequestView::fromBytes | View borrowing aligned bytes or Error |
+| Serialized bytes to retain | Request::fromBytes | Owned request or Error |
 | Schema and typed values | put, insert, remove, PatchBuilder | Owned request or construction error |
 | Source span and text or view | edit | Finished byte vector or Error |
 | Reusable independent builder and view | editInto | Verified DocumentView of the destination or Error |
@@ -94,8 +94,7 @@ Both borrow their text and serve different stages of an editor.
 
 - Predicates such as `verifyBuffer` return `bool`.
 - Probes return `std::optional<T>` when the caller only needs a usable
-  result or absence. This includes `resolvePath`, `Path::append`, `split`,
-  `RequestView::fromBytes` and `Request::fromBytes`.
+  result or absence. This includes `resolvePath` and `Path::append`.
 - Checked operations such as `edit`, `get` and `copyBuffer` return
   `std::expected<T, Error>` when failures call for different actions.
 - Builder operations use FlatBuffers offsets or an application outcome.
@@ -120,7 +119,10 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
   source before checking the operation paths.
   A successful `exists` reports storage. Use `get` for the effective value
   and its storage flag together.
-- Raw `fromBytes` loaders give an empty optional for unusable bytes.
+- `split`, `RequestView::fromBytes` and `Request::fromBytes` return
+  `std::expected<T, Error>`. Replace explicit optional result types when
+  migrating. Success tests and dereferencing still work. Use `error()`
+  for token boundary positions or `InvalidRequest` details on unusable bytes.
   Callers must provide aligned, live storage to a borrowed loader.
   For schema identity diagnostics use a bound envelope and `readBound`.
 - `copyBuffer` returns `InvalidSchema` for a missing table root,
@@ -468,7 +470,7 @@ owners.
 
 #### Name the result before borrowing
 
-A temporary `std::expected` or `std::optional` can hide a temporary owner.
+A temporary result can hide a temporary owner.
 For example, `auto view = parse(schema, text)->view();` skips the success
 check and, even on success, destroys the request at the semicolon. The same
 hazard applies to `SchemaBuffer::fromBytes(bytes)->schema()` and

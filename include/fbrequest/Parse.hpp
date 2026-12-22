@@ -1,6 +1,5 @@
 #pragma once
 #include <expected>
-#include <optional>
 #include <ranges>
 #include <string_view>
 
@@ -16,7 +15,7 @@ struct RequestParts {
   std::string_view path;
   std::string_view value;
 };
-[[nodiscard]] std::optional<RequestParts> split(std::string_view text);
+[[nodiscard]] std::expected<RequestParts, Error> split(std::string_view text);
 template <std::ranges::range R>
   requires(!std::ranges::borrowed_range<R>)
 void split(R&&) = delete;

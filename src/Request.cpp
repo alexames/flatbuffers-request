@@ -11,18 +11,25 @@ std::string toString(const Error& error) {
   return text;
 }
 
-std::optional<RequestView> RequestView::fromBytes(
+std::expected<RequestView, Error> RequestView::fromBytes(
     std::span<const uint8_t> bytes) {
   if (bytes.size() < sizeof(flatbuffers::uoffset_t)
-      || bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE
-      || reinterpret_cast<uintptr_t>(bytes.data())
-                 % alignof(flatbuffers::uoffset_t)
-             != 0)
-    return std::nullopt;
+      || bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE)
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "invalid request size"});
+  if (reinterpret_cast<uintptr_t>(bytes.data())
+          % alignof(flatbuffers::uoffset_t)
+      != 0)
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "unaligned request storage"});
   flatbuffers::Verifier verifier(bytes.data(), bytes.size());
-  if (!fbrequest::wire::VerifyRequestBuffer(verifier)) return std::nullopt;
+  if (!fbrequest::wire::VerifyRequestBuffer(verifier))
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "invalid request envelope"});
   const RequestView view(bytes);
-  if (!view.serialized().operation()) return std::nullopt;
+  if (!view.serialized().operation())
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest, "missing request operation"});
   switch (view.operation()) {
     case Operation::Insert:
     case Operation::Put:
@@ -30,11 +37,13 @@ std::optional<RequestView> RequestView::fromBytes(
     case Operation::Delete:
       return view;
     default:
-      return std::nullopt;
+      return std::unexpected(
+          Error{ErrorCode::InvalidRequest, "unknown request operation"});
   }
 }
-std::optional<Request> Request::fromBytes(ByteBuffer bytes) {
-  if (!RequestView::fromBytes(bytes)) return std::nullopt;
+std::expected<Request, Error> Request::fromBytes(ByteBuffer bytes) {
+  auto view = RequestView::fromBytes(bytes);
+  if (!view) return std::unexpected(std::move(view.error()));
   return Request(std::move(bytes));
 }
 std::expected<ByteBuffer, Error> bindSchema(RequestView request,
@@ -72,12 +81,8 @@ std::expected<const wire::BoundRequest*, Error> envelope(
 }
 std::expected<RequestView, Error> embedded(const wire::BoundRequest& root) {
   const auto* data = root.request();
-  auto request = RequestView::fromBytes(
+  return RequestView::fromBytes(
       std::span<const uint8_t>(data->data(), data->size()));
-  if (!request)
-    return std::unexpected(
-        Error{ErrorCode::InvalidRequest, "invalid embedded request"});
-  return *request;
 }
 }  // namespace
 
