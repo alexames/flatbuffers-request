@@ -13,9 +13,29 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/PayloadLexer.hpp"
 #include "test_schema_generated.h"
 
 namespace {
+TEST(PayloadLexer, PreservesNumericSpellingAndStopsAtDelimiters) {
+  for (std::string_view spelling :
+       {"-0.0", "+1e-3", "0xff", "-inf", "nan", "18446744073709551615"}) {
+    const auto input = std::string(spelling) + ", next";
+    std::string_view rest = input;
+    auto number = fbrequest::detail::takeNumeral(rest);
+    ASSERT_TRUE(number);
+    EXPECT_EQ(number->spelling, spelling);
+    EXPECT_EQ(number->hex, spelling == "0xff");
+    EXPECT_EQ(number->fractional, spelling == "-0.0" || spelling == "+1e-3");
+    EXPECT_EQ(rest, ", next");
+  }
+  for (std::string_view bad : {"0x", "1e+", "5..", "5abc", "-", "+.", "infX"}) {
+    auto remaining = bad;
+    EXPECT_FALSE(fbrequest::detail::takeNumeral(remaining));
+    EXPECT_EQ(remaining, bad);
+  }
+}
+
 TEST(RequestProperties, ReplayedBatchesMatchTypedAndSequentialEdits) {
   std::string bfbs;
   ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
