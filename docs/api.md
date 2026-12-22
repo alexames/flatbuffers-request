@@ -709,15 +709,14 @@ FlexBuffers in request payloads and in `(flexbuffer)` fields of documents
 and table payloads are verified in time linear in their size. Maps and
 untyped vectors may hold at most one entry per encoded byte in total,
 counting every use of a shared child, and each map needs one key per
-value. Each key must end with a zero byte inside the buffer. Key vectors,
-including those of maps, may hold at most one key per encoded byte in
-total, counting every use. A key that begins with a run of zero bytes
-counts once more for each of them. As in FlatBuffers, at most 64 vectors, maps, strings or
-blobs may nest. These limits reject cycles. Builder output that shares
-keys, key vectors or strings stays within them. Verification uses up to
-five temporary bytes per encoded byte.
-A request that breaks these rules returns `InvalidValue`, and a document
-fails `verifyBuffer`.
+value. Every key, whether a value or in a key vector, must end with a
+zero byte inside the buffer. Uses of keys may also total at most one per
+encoded byte, and a key that begins with a run of zero bytes counts once
+more for each of them the first time it is used. As in FlatBuffers, at
+most 64 vectors, maps, strings or blobs may nest. These limits reject
+cycles. Builder output that shares keys, key vectors or strings stays
+within them. Verification uses up to six temporary bytes per encoded
+byte.
 
 `Limits::external()` is an opt-in starting point for small edits from
 external callers. Tune it to the largest document and edit you expect.

@@ -787,6 +787,44 @@ TEST(RequestValidation, BoundsKeyVerificationWork) {
   overlap[overlap.size() - 1] = 4;
   EXPECT_FALSE(detail::FlexShape(overlap).valid());
 
+  // Keys stored as values get the same checks: a root key and a vector
+  // element with no zero byte after them, and many keys starting inside
+  // one run of zeros.
+  const ByteBuffer rootKey{'a', 1, flexbuffers::FBT_KEY << 2, 1};
+  const ByteBuffer keyElement{
+      'a', 1, 2, flexbuffers::FBT_KEY << 2, 2, flexbuffers::FBT_VECTOR << 2, 1};
+  EXPECT_FALSE(detail::verifyFlexBuffer(rootKey));
+  EXPECT_FALSE(detail::verifyFlexBuffer(keyElement));
+  ByteBuffer keyValues(run + 4 + 5 * count + 6, 0);
+  putUint(keyValues, run, count, 4);
+  for (size_t i = 0; i < count; ++i) {
+    putUint(keyValues, run + 4 + 4 * i, run + 4 + 4 * i - i, 4);
+    keyValues[run + 4 + 4 * count + i] = flexbuffers::FBT_KEY << 2;
+  }
+  putUint(keyValues, run + 4 + 5 * count, 5 * count, 4);
+  keyValues[keyValues.size() - 2] = (flexbuffers::FBT_VECTOR << 2) | 2;
+  keyValues[keyValues.size() - 1] = 4;
+  EXPECT_FALSE(detail::FlexShape(keyValues).valid());
+
+  // The library scans each key start once, so a shared empty key followed
+  // by a long run of zero bytes costs its scan only once. Default builder
+  // flags share keys, and each empty string adds two zero bytes.
+  flexbuffers::Builder empty;
+  auto maps = empty.StartVector();
+  for (int m = 0; m < 8; ++m) {
+    auto map = empty.StartMap();
+    empty.Key("");
+    auto strings = empty.StartVector();
+    for (int i = 0; i < (m ? 1 : 1000); ++i) empty.String("");
+    empty.EndVector(strings, false, false);
+    empty.EndMap(map);
+  }
+  empty.EndVector(maps, false, false);
+  empty.Finish();
+  EXPECT_TRUE(flexbuffers::VerifyBuffer(empty.GetBuffer().data(),
+                                        empty.GetBuffer().size()));
+  EXPECT_TRUE(detail::verifyFlexBuffer(empty.GetBuffer()));
+
   // Builder output that shares keys and key vectors among many maps.
   flexbuffers::Builder shared(256, flexbuffers::BUILDER_FLAG_SHARE_ALL);
   auto list = shared.StartVector();

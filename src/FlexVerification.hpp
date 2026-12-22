@@ -30,11 +30,14 @@ namespace fbrequest::detail {
 // It allows at most one entry per encoded byte in total, and requires one
 // key per map value. An unshared payload spends at least two bytes per
 // entry, on its slot and its type, so only sharing can exceed the budget.
-// It also walks every key vector, including each map's, and checks that
-// each key ends inside the buffer. Each key costs one unit for its slot
-// and one for each byte the library will scan. Keys may cost two units
-// per encoded byte in total, while an unshared key costs two units and
-// spends at least two bytes on its slot and string.
+// It also visits every key, whether stored as a value or in a key vector
+// (including each map's), and checks that it ends inside the buffer. Each
+// use of a key costs one unit for its slot, and the first use of each key
+// start also costs one unit per byte the library will scan from it, since
+// the tracked verifier scans each start once. Keys may cost two units per
+// encoded byte in total. An unshared key costs two units and spends at
+// least two bytes on its slot and string, and a shared one costs one unit
+// per further use of its slot.
 // The tracked verifier then checks everything else once. Every path it
 // can recurse along is at most 64 levels deep, so its leaking nesting
 // counter can be disabled without unbounding its recursion. Its work is
@@ -47,8 +50,9 @@ class FlexShape {
   [[nodiscard]] bool valid() {
     if (bytes_.size() < 3) return false;
     const auto width = bytes_.back();
-    // The library asserts that buffers are smaller than 2 GiB.
-    if (bytes_.size() >= (size_t{1} << 31)) return false;
+    // The library asserts that buffers are smaller than this.
+    if (bytes_.size() >= static_cast<size_t>(FLATBUFFERS_MAX_BUFFER_SIZE))
+      return false;
     if (!validWidth(width) || width > bytes_.size() - 2) return false;
     return walk(bytes_.size() - 2 - width, width, bytes_[bytes_.size() - 2], 1);
   }
@@ -95,6 +99,14 @@ class FlexShape {
   // have level <= 64, with the root at level 1.
   bool walk(size_t slot, uint8_t parentWidth, uint8_t packed, size_t level) {
     const auto type = static_cast<flexbuffers::Type>(packed >> 2);
+    if (type == flexbuffers::FBT_KEY) {
+      // A key stored as a value, checked as a key vector's elements are.
+      uint64_t offset = 0;
+      if (!read(slot, parentWidth, offset) || offset > slot || !keyWork_)
+        return false;
+      --keyWork_;
+      return key(slot - static_cast<size_t>(offset));
+    }
     if (!vectorLike(type)) return true;
     if (level > maxDepth) return false;
     const bool keys = type == flexbuffers::FBT_VECTOR_KEY
@@ -160,10 +172,15 @@ class FlexShape {
   }
 
   // Requires a zero byte at or after `pos` and charges the library's scan
-  // from `pos` to the first nonzero byte. flips_[i] is the first index at
-  // or after i whose byte is zero exactly when byte i is not, or the size.
+  // from `pos` to the first nonzero byte. flips_[i] is the first index
+  // after i whose byte is zero exactly when byte i is not, or the size.
   bool key(size_t pos) {
     const auto size = bytes_.size();
+    // The tracked verifier scans each key start once, however many
+    // references it has, so later uses cost only their slot.
+    if (scanned_.empty()) scanned_.resize(size);
+    if (scanned_[pos]) return true;
+    scanned_[pos] = true;
     if (flips_.empty()) {
       flips_.resize(size);
       flips_[size - 1] = static_cast<uint32_t>(size);
@@ -188,6 +205,7 @@ class FlexShape {
   size_t remaining_;
   size_t keyWork_;
   std::vector<uint32_t> flips_;
+  std::vector<bool> scanned_;
 };
 
 // Verifies a FlexBuffer in time and extra space linear in its size, with
