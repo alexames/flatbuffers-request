@@ -121,6 +121,12 @@ cpp_library(
             ApplyDelete.cpp
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
+            PayloadLexer.cpp
+            PayloadLexer.hpp
+            PayloadNumber.cpp
+            PayloadNumber.hpp
+            PayloadText.cpp
+            PayloadText.hpp
             PayloadValue.cpp
             PayloadValue.hpp
             Request.cpp
@@ -129,12 +135,16 @@ cpp_library(
             SchemaBuffer.cpp
             SchemaPath.cpp
             SchemaPath.hpp
+            StructPayload.cpp
+            StructPayload.hpp
+            PayloadList.hpp
             StringScan.cpp
             StringScan.hpp
             ReflectionLayout.hpp
             Verification.cpp
             TableCopy.cpp
             TableCopy.hpp
+            TableJson.cpp
             TableJson.hpp
     DEPENDENCIES
         PUBLIC
@@ -245,6 +255,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/RequestApply.hpp
           # And the index-shift map for its equivalence test.
           src/IndexChanges.hpp
+          src/PayloadLexer.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp
@@ -272,6 +283,16 @@ if(FBREQUEST_BUILD_TESTS)
               flatbuffers::flatbuffers
               GTest::gmock_main
   )
+
+  # Compile private headers in isolation, as for the installed examples.
+  file(GLOB private_headers CONFIGURE_DEPENDS
+       "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
+  foreach(header IN LISTS private_headers)
+    get_filename_component(name "${header}" NAME_WE)
+    set(source "${CMAKE_CURRENT_BINARY_DIR}/header-checks/${name}.cpp")
+    file(GENERATE OUTPUT "${source}" CONTENT "#include \"${header}\"\n")
+    target_sources(FlatbuffersRequest PRIVATE "${source}")
+  endforeach()
 
   # CLI golden-file tests. Each I/O mode (file, stdin, in-place) applies a
   # fixed request to golden/input.bin and byte-compares against golden/expected.bin.
