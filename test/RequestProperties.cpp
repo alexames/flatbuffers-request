@@ -13,10 +13,30 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/PayloadLexer.hpp"
 #include "src/RequestApply.hpp"
 #include "test_schema_generated.h"
 
 namespace {
+TEST(PayloadLexer, PreservesNumericSpellingAndStopsAtDelimiters) {
+  for (std::string_view spelling :
+       {"-0.0", "+1e-3", "0xff", "-inf", "nan", "18446744073709551615"}) {
+    const auto input = std::string(spelling) + ", next";
+    std::string_view rest = input;
+    auto number = fbrequest::detail::takeNumeral(rest);
+    ASSERT_TRUE(number);
+    EXPECT_EQ(number->spelling, spelling);
+    EXPECT_EQ(number->hex, spelling == "0xff");
+    EXPECT_EQ(number->fractional, spelling == "-0.0" || spelling == "+1e-3");
+    EXPECT_EQ(rest, ", next");
+  }
+  for (std::string_view bad : {"0x", "1e+", "5..", "5abc", "-", "+.", "infX"}) {
+    auto remaining = bad;
+    EXPECT_FALSE(fbrequest::detail::takeNumeral(remaining));
+    EXPECT_EQ(remaining, bad);
+  }
+}
+
 TEST(RequestProperties, ReplayedBatchesMatchTypedAndSequentialEdits) {
   std::string bfbs;
   ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
@@ -1060,11 +1080,20 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (auto text :
-       {"patch {put a 7; put b 8}", R"(patch child {put a "x"; put b "y"})",
-        "patch {put nums[0] 7; put nums[2] 8}", "patch {delete b; put a 9}",
-        "patch {put a 9; delete b}",
-        "patch {delete nums[1]; delete nums[1]}"}) {
+  // Batch and slice each avoid a full 1 KiB builder. Child and final
+  // writes save offset storage whose size depends on the platform.
+  struct BudgetCase {
+    std::string_view text;
+    size_t minimumSaving;
+  };
+  constexpr BudgetCase cases[]{
+      {"patch {put a 7; put b 8}", 1024},
+      {R"(patch child {put a "x"; put b "y"})", sizeof(flatbuffers::uoffset_t)},
+      {"patch {put nums[0] 7; put nums[2] 8}", 0},
+      {"patch {delete b; put a 9}", sizeof(flatbuffers::uoffset_t)},
+      {"patch {put a 9; delete b}", sizeof(flatbuffers::uoffset_t)},
+      {"patch {delete nums[1]; delete nums[1]}", 1024}};
+  for (const auto& [text, minimumSaving] : cases) {
     comparePatch(schema, input, text);
     EditOptions limited;
     // The batch builds the final table in one allocation. The reference
@@ -1100,12 +1129,7 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
     };
     const auto fast = minimum(PatchMode::Optimized);
     const auto ordered = minimum(PatchMode::Sequential);
-    ASSERT_LE(fast, ordered);
-    // Reuse still needs the last copy. The other five shortcuts
-    // save at least one live allocation in these cases.
-    if (!std::string_view(text).starts_with("patch {put nums")) {
-      EXPECT_LT(fast, ordered);
-    }
+    ASSERT_LE(fast + minimumSaving, ordered);
     auto expected = run(PatchMode::Sequential, ordered);
     ASSERT_TRUE(expected);
     for (auto cap : {fast, ordered - 1, ordered, ordered + 1, size_t{4096}}) {
@@ -1139,7 +1163,7 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
         R"(patch child {put a "x"; delete b})"})
     comparePatch(schema, input, text);
   std::mt19937 random(286);
-  // Instrumenting only the seeded loop below across the three APIs
+  // Before adding the missing-child case, the seeded loop across the three APIs
   // recorded 144 successful batches, 144 refusals, 144 child edits,
   // 195 final puts, 159 final deletes, 144 slices and 432 slot reuses.
   auto batch = parse(schema, "patch {put a 7; put b 8; put c 9}");
@@ -1160,6 +1184,12 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
           "patch {" + del + "; " + del + "}", reuse}) {
       comparePatch(schema, input, generated);
     }
+    auto putChild = "put a \"" + n + "\"";
+    comparePatch(
+        schema, input,
+        "patch child {"
+            + (index % 2 ? putChild + "; delete b" : "delete b; " + putChild)
+            + "}");
     // Corrupt the third payload after the second reused the scratch
     // buffer. No private write is allowed to leak into the input.
     auto siblings = parse(schema, reuse);

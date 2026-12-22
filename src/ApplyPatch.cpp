@@ -1,4 +1,7 @@
+#include <cassert>
+
 #include "ApplyInternal.hpp"
+
 namespace fbrequest::detail {
 // ---------------------------------------------------------------------------
 // Patch
@@ -458,6 +461,7 @@ static std::optional<ApplyResult> editChild(
                                     patch->updates(), build, budget, result,
                                     failed, nullptr, def);
   if (outcome != ApplyOutcome::Applied) return ApplyResult{0, outcome};
+  assert(isPayloadAligned({result.data(), result.size()}));
   return ApplyResult{applyRequestPut(builder, schema, root, source,
                                      {{result.data(), result.size()}},
                                      operationPath(patch->offsets()), build),
