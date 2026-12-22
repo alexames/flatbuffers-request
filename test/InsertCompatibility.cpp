@@ -53,7 +53,8 @@ TEST(WireCompatibility, ReplaysFrozenOperationsWithKnownTagsOnly) {
     const bool supported =
         supportsInsert || std::string_view(file) == "put-i8.fbrq";
     if (!supported && std::string_view(file) != "insert-patch.fbrq") {
-      EXPECT_FALSE(bound);
+      ASSERT_FALSE(bound);
+      EXPECT_EQ(bound.error().code, ErrorCode::InvalidRequest);
       EXPECT_FALSE(raw);
       continue;
     }
