@@ -36,7 +36,8 @@ class TableParser {
   TableParser(const reflection::Schema& schema, bool requireEnd,
               flatbuffers::Allocator* allocator = nullptr)
       : schema_(schema), requireEnd_(requireEnd), allocator_(allocator) {}
-  // Input is a suffix of a NUL-terminated request.
+  // Input is a suffix of a NUL-terminated request. On success bytes()
+  // holds a verified table that the reflection copier can preserve.
   bool parse(const reflection::Object& root, std::string_view text);
   auto bytes() const { return parser_->builder_.GetBufferSpan(); }
   size_t consumed() const {

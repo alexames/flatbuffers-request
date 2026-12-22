@@ -192,7 +192,7 @@ size_t vectorAlignment(const reflection::Schema* schema,
 
 bool unionValueCopiesFaithfully(const reflection::Schema* schema,
                                 int32_t enumIndex, uint32_t member,
-                                const void* value) {
+                                const void* value, bool deep) {
   const auto* memberType = unionMemberType(schema, enumIndex, member);
   if (memberType == nullptr) {
     return false;
@@ -200,7 +200,7 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
   switch (memberType->base_type()) {
     case reflection::Obj: {
       const auto* memberDef = objectOf(schema, memberType);
-      return memberDef->is_struct()
+      return memberDef->is_struct() or not deep
              or copiesFaithfully(schema, memberDef,
                                  static_cast<const Table*>(value));
     }
@@ -214,7 +214,7 @@ bool unionValueCopiesFaithfully(const reflection::Schema* schema,
 bool fieldCopiesFaithfully(const reflection::Schema* schema,
                            const reflection::Object* objectDef,
                            const Table* table,
-                           const reflection::Field* fieldDef) {
+                           const reflection::Field* fieldDef, bool deep) {
   if (table == nullptr or not table->CheckField(fieldDef->offset())) {
     return true;
   }
@@ -235,7 +235,7 @@ bool fieldCopiesFaithfully(const reflection::Schema* schema,
   switch (type->base_type()) {
     case reflection::Obj: {
       const auto* subDef = objectOf(schema, type);
-      return subDef->is_struct()
+      return subDef->is_struct() or not deep
              or copiesFaithfully(
                  schema, subDef,
                  table->GetPointer<const Table*>(fieldDef->offset()));
@@ -246,7 +246,7 @@ bool fieldCopiesFaithfully(const reflection::Schema* schema,
              and unionValueCopiesFaithfully(
                  schema, type->index(),
                  table->GetField<uint8_t>(typeFieldDef->offset(), 0),
-                 table->GetPointer<const void*>(fieldDef->offset()));
+                 table->GetPointer<const void*>(fieldDef->offset()), deep);
     }
     case reflection::Vector:
     case reflection::Vector64: {
@@ -259,7 +259,7 @@ bool fieldCopiesFaithfully(const reflection::Schema* schema,
       const auto* offsets =
           table->GetPointer<const Vector<Offset<Table>>*>(fieldDef->offset());
       if (type->element() == reflection::Obj) {
-        for (uoffset_t i = 0; i < offsets->size(); i++) {
+        for (uoffset_t i = 0; deep and i < offsets->size(); i++) {
           if (not copiesFaithfully(schema, objectOf(schema, type),
                                    offsets->Get(i))) {
             return false;
@@ -278,7 +278,8 @@ bool fieldCopiesFaithfully(const reflection::Schema* schema,
         }
         for (uoffset_t i = 0; i < offsets->size(); i++) {
           if (not unionValueCopiesFaithfully(schema, type->index(),
-                                             types->Get(i), offsets->Get(i))) {
+                                             types->Get(i), offsets->Get(i),
+                                             deep)) {
             return false;
           }
         }
@@ -295,7 +296,7 @@ bool fieldCopiesFaithfully(const reflection::Schema* schema,
 
 bool copiesFaithfully(const reflection::Schema* schema,
                       const reflection::Object* objectDef, const Table* table,
-                      const reflection::Field* exceptField) {
+                      const reflection::Field* exceptField, bool deep) {
   if (table == nullptr) {
     return true;
   }
@@ -314,7 +315,8 @@ bool copiesFaithfully(const reflection::Schema* schema,
              or (isDiscriminant(fieldDef)
                  and discriminatedField(objectDef, fieldDef) == exceptField));
     if (not skipped
-        and not fieldCopiesFaithfully(schema, objectDef, table, fieldDef)) {
+        and not fieldCopiesFaithfully(schema, objectDef, table, fieldDef,
+                                      deep)) {
       return false;
     }
   }

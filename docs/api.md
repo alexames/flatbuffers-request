@@ -59,10 +59,10 @@ on temporary storage and schema-instance identity when wrapping views.
 | Input | Function | Result |
 | --- | --- | --- |
 | Incomplete editor text | tokenize | Borrowed words and exact value suffix |
-| Complete text without a schema | split | Optional operation, path and value slices |
+| Complete text without a schema | split | Borrowed operation parts or Error |
 | Text and a schema | parse | Owned Request or Error |
-| Verified wire envelope | RequestView::fromBytes | Optional view borrowing aligned bytes |
-| Serialized bytes to retain | Request::fromBytes | Optional owner accepting a moved vector |
+| Verified wire envelope | RequestView::fromBytes | View borrowing aligned bytes or Error |
+| Serialized bytes to retain | Request::fromBytes | Owned request or Error |
 | Schema and typed values | put, insert, remove, PatchBuilder | Owned request or construction error |
 | Source span and text or view | edit | Finished byte vector or Error |
 | Reusable independent builder and view | editInto | Verified DocumentView of the destination or Error |
@@ -93,9 +93,6 @@ Both borrow their text and serve different stages of an editor.
 ### Choosing a result type
 
 - Predicates such as `verifyBuffer` return `bool`.
-- Probes return `std::optional<T>` when the caller only needs a usable
-  result or absence. This includes `resolvePath`, `Path::append`, `split`,
-  `RequestView::fromBytes` and `Request::fromBytes`.
 - Checked operations such as `edit`, `get` and `copyBuffer` return
   `std::expected<T, Error>` when failures call for different actions.
 - Builder operations use FlatBuffers offsets or an application outcome.
@@ -112,7 +109,7 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
 
 - `tokenize` preserves partial editor input. `split` requires operation,
   path and value boundaries appropriate for a complete request.
-- `resolvePath` and `append` probe schema paths. Checked string paths
+- `resolvePath` and `Path::append` return `std::expected<Path, Error>`. String paths
   require a table root (`InvalidSchema`) before
   resolving names (`InvalidPath`). Free `get` and `exists` resolve the path
   before checking source bytes (`InvalidSource`). Text `edit` likewise
@@ -120,7 +117,10 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
   source before checking the operation paths.
   A successful `exists` reports storage. Use `get` for the effective value
   and its storage flag together.
-- Raw `fromBytes` loaders give an empty optional for unusable bytes.
+- `split`, `RequestView::fromBytes` and `Request::fromBytes` return
+  `std::expected<T, Error>`. Replace explicit optional result types when
+  migrating. Success tests and dereferencing still work. Use `error()`
+  for token boundary positions or `InvalidRequest` details on unusable bytes.
   Callers must provide aligned, live storage to a borrowed loader.
   For schema identity diagnostics use a bound envelope and `readBound`.
 - `copyBuffer` returns `InvalidSchema` for a missing table root,
@@ -129,16 +129,22 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
 
 ### Diagnose a path
 
-Keep `resolvePath` for an optional probe. Use `resolvePathChecked`
-to distinguish an invalid schema from an unresolved segment. For
+Use `resolvePath` to distinguish an invalid schema from an unresolved segment. For
 `list[2].unknown.n`, the error path is `list[2].unknown` and the
 zero-based byte position is 8. A malformed index points to its opening
 bracket. Resolution does not require a stored value.
+`Path::append` reports the path and byte position relative to its argument.
+For example, appending `[1].bad` to `list` points at byte 4.
+
+An empty argument gives `InvalidPath` at byte zero. If a valid path is
+followed by unexpected text, the error retains the whole input and points
+to the first extra byte. For example, `list.append("[1]x")` reports
+`[1]x` at byte 3. See [Migrating from 0.6](#migrating-from-06).
 
 Checked string reads and writes use the same lookup. A scoped builder
 reports the child's relative spelling and position. In a parsed patch
 the path is still local to the operation and the byte position is
-relative to the complete request. Existing probes keep their signatures.
+relative to the complete request.
 
 ## Typed values
 
@@ -468,7 +474,7 @@ owners.
 
 #### Name the result before borrowing
 
-A temporary `std::expected` or `std::optional` can hide a temporary owner.
+A temporary result can hide a temporary owner.
 For example, `auto view = parse(schema, text)->view();` skips the success
 check and, even on success, destroys the request at the semicolon. The same
 hazard applies to `SchemaBuffer::fromBytes(bytes)->schema()` and
@@ -559,6 +565,51 @@ A view has no owner tracking. An attempt to edit directly into the same
 finished builder fails with `InvalidArgument`. This check cannot detect
 arbitrary aliasing or stale views. Keep schema, request, source and
 scratch storage independent and recreate any view after a storage swap.
+
+### Overwrite stored scalars in place
+
+`editInPlace` writes puts of stored scalars and structs straight into a
+mutable document, skipping the rebuild. It returns `true` once it has
+applied the whole request and `false` when any operation needs a rebuild.
+In that case the document is untouched, so call `edit` next:
+
+```cpp
+auto applied = fbrequest::editInPlace(schema, bytes, request.view());
+if (!applied) return applied.error();  // bytes are unchanged.
+if (!*applied) {
+  auto rebuilt = fbrequest::edit(schema, bytes, request.view());
+  // ...
+}
+```
+
+A request applies in place when it is made of puts and patches that each
+name a stored scalar, enum, struct, struct member, array element or
+element of a vector of scalars or structs. The path may pass through
+stored child tables, matching union members and elements of vectors of
+tables. Everything else returns `false`: deletes, inserts, absent fields,
+parents or elements, strings, tables, whole vectors, other union members,
+bytes inside `nested_flatbuffer` or `flexbuffer` vectors, key fields, and
+any table or vector on the path that the document references more than
+once. A rebuild copies each reference to a shared table separately and
+changes only the named one, so overwriting the shared bytes would change
+the result. A verified buffer can also overlap objects, so a write that
+touches any other stored field, offset, vtable, string or vector also
+returns `false`. So does a document a rebuild could not copy faithfully,
+such as one storing fields the schema does not declare or an unknown union
+member, which `edit` refuses, or a union type stored without its value,
+which a rebuild drops. After `true`, the document reads the same as the
+output of `edit` would and still verifies.
+
+The document must be one complete verified buffer. The call verifies it
+and checks and validates the request with the same errors as `edit`.
+Output and builder limits do not apply: nothing is built, and the
+document keeps its size. Where the limits matter, compare the document's
+size with `maxOutputBytes` yourself, or call `edit`, whose rebuilt output
+can be larger or smaller than its input. The call scans every table, so a
+large document still costs time proportional to its size, but no builder
+or allocation per field. The [benchmarks](benchmarks.md#in-place-scalar-writes) show
+2.3× to 2.7× less time than `edit` for one put on a 640 KB document, and little
+difference on a tiny one.
 
 ## Diagnostics and budgets
 
@@ -713,11 +764,28 @@ Version 0.7 changes C++ interfaces. Rebuild dependents and request version
 | `Legacy.hpp`, `Request.hpp` | Include the relevant headers above or `fbrequest/FlatbufferRequest.hpp` |
 | `serialized::` | `fbrequest::wire::` |
 | `FBREQUEST_WARN_DEPRECATED`, `FBREQUEST_NO_LEGACY_NAMES` | Remove these definitions |
+| `optional<RequestParts>` from `split` | Use `expected<RequestParts, Error>` and inspect `error().position` for malformed text |
+| `optional<Request>` or `optional<RequestView>` from `fromBytes` | Use `expected<Request, Error>` or `expected<RequestView, Error>` and check for `InvalidRequest` |
 | `Value::encode()` | Build a typed request and persist its bytes |
 | `verifyBuffer(pointer, bytes)` | Check the pointer and pass `*pointer` |
 | `expected<void, Error>` from span-based `editInto` | Check the returned `expected<DocumentView, Error>` and release any borrows before builder reuse |
 | `copyBuffer(schema, bytes, true)` | `copyBuffer(schema, bytes, {.useStringPooling = true})` |
+| `optional<Path>` from `resolvePath` or `Path::append` | Use `expected<Path, Error>` and inspect `error()` on failure |
 | `optional<ByteBuffer>` from `copyBuffer` | Check the returned `expected<ByteBuffer, Error>` and use `error().code` on failure |
+
+For path lookup, `split` and raw request loading, use `auto` or
+`std::expected<T, Error>` with the corresponding result type. Initialize
+the result at the call site. For example, `expected<RequestView, Error>`
+cannot be default constructed. An existing optional cannot accept the
+whole result. Boolean checks, `has_value()`, `value_or()`, `*` and `->`
+still work with the same value types. Compare paths
+after checking both results, for example `a && b && *a == *b`. Direct
+result equality requires equality for `Error`, which it does not supply.
+Replace `result == std::nullopt` with `!result`. If a cache needs an empty
+state, keep a separate optional and assign it a successful path. An
+expected result has no `reset()` and cannot be assigned `std::nullopt`. Calling
+`value()` on failure throws `std::bad_expected_access<Error>` in place
+of `std::bad_optional_access`.
 
 ### Parse and edit finished bytes
 

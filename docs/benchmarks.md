@@ -321,6 +321,32 @@ overlapping fields, nested paths and deletes retained ordered execution. In a fo
 four. Destination allocations stayed unchanged. Treat this as a local
 observation since the benchmark also measures allocator and machine load.
 
+## In-place scalar writes
+
+`InPlaceBenchmark` times one `put i32 7` on a root holding a vector of
+keyed tables as a checked `edit`, as `editInPlace`, and as verification
+alone. Each cell is the median of three runs, each the median of 15
+batches, on a Windows x64 MSVC Release build:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFBREQUEST_BUILD_BENCHMARKS=ON -DFBREQUEST_BUILD_TOOLS=OFF -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_INSTALL=OFF
+cmake --build build --target InPlaceBenchmark
+for run in 1 2 3; do build/InPlaceBenchmark > "in-place-$run.csv"; done
+```
+
+With a Visual Studio generator, drop `-G Ninja`, build with
+`--config Release` and run `build/Release/InPlaceBenchmark.exe`.
+
+| Rows   | Bytes   | `edit` µs | `editInPlace` µs | Verify only µs |
+| ------ | ------- | --------- | ---------------- | -------------- |
+| 0      | 28      | 0.82      | 0.74             | 0.09           |
+| 1,000  | 16,032  | 282.3     | 103.2            | 31.4           |
+| 40,000 | 640,032 | 10,441.0  | 3,871.4          | 1,271.2        |
+
+Beyond verification, `editInPlace` walks the whole document once to
+refuse shared or overlapping targets and anything a copy could not keep.
+That walk costs about twice as much as verification.
+
 ## Verification reuse
 
 Build the `DocumentBenchmark` target with `FBREQUEST_BUILD_BENCHMARKS=ON`
