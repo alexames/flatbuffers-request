@@ -74,8 +74,8 @@ struct detail::ValueEncoder {
         input.data_);
     if (!valid) return false;
     b.Finish();
-    // Keep the operation kind through conversion. Struct inserts require
-    // complete images, unlike a put that merges selected members.
+    // Preserve the operation for symmetry with text and wire conversion.
+    // It only affects struct maps, which typed scalar values cannot carry.
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
         && !valueFits(schema, target, flexbuffers::GetRoot(b.GetBuffer()),
                       inserting))
