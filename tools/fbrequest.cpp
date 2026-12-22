@@ -50,8 +50,7 @@ struct Budgets {
 
 std::optional<Budgets> budgets(const cxxopts::ParseResult& args) {
   Budgets result;
-  if (args.count("external-limits") > 1) return {};
-  if (args.count("external-limits")) {
+  if (args["external-limits"].as<bool>()) {
     result.limits = fbrequest::Limits::external();
     result.file = result.document = result.limits.maxOutputBytes;
   }
@@ -203,7 +202,7 @@ bool appendValue(const fbrequest::ReadResult& result, reflection::BaseType type,
 
 int inspect(const reflection::Schema& schema, const Bytes& input,
             std::string_view path, bool presenceOnly) {
-  auto resolved = fbrequest::resolvePathChecked(schema, path);
+  auto resolved = fbrequest::resolvePath(schema, path);
   if (!resolved) {
     std::cerr << "fbrequest: " << fbrequest::toString(resolved.error()) << '\n';
     return kRuntimeError;
@@ -280,7 +279,14 @@ int main(int argc, char** argv) {
     return kUsageError;
   }
 
-  if (args.count("help") != 0U) {
+  for (const auto* flag : {"in-place", "get", "exists", "ignore-missing",
+                           "request-file", "external-limits", "help"}) {
+    if (args.count(flag) > 1U) {
+      std::cerr << "fbrequest: repeated option --" << flag << '\n';
+      return kUsageError;
+    }
+  }
+  if (args["help"].as<bool>()) {
     std::cout << options.help() << '\n';
     return EXIT_SUCCESS;
   }
@@ -302,22 +308,22 @@ int main(int argc, char** argv) {
   }
 
   const auto request = args["request"].as<std::string>();
-  const bool inPlace = args.count("in-place") != 0U;
+  const bool inPlace = args["in-place"].as<bool>();
   const bool haveOutput = args.count("output") != 0U;
   const bool haveInputFile =
       args.count("input") != 0U && args["input"].as<std::string>() != "-";
 
-  const bool get = args.count("get") != 0U;
-  const bool exists = args.count("exists") != 0U;
-  const bool textFile = args.count("request-file") != 0U;
+  const bool get = args["get"].as<bool>();
+  const bool exists = args["exists"].as<bool>();
+  const bool textFile = args["request-file"].as<bool>();
   const bool bind = args.count("bind") != 0U;
   const bool describe = args.count("describe") != 0U;
+  const bool ignoreMissing = args["ignore-missing"].as<bool>();
   const bool requestOnly = bind || describe;
   if (requestOnly
       && (args.count("bind") + args.count("describe") != 1U
-          || args.count("replay") || args.count("input")
-          || args.count("ignore-missing") || inPlace || get || exists
-          || (describe && (textFile || haveOutput))
+          || args.count("replay") || args.count("input") || ignoreMissing
+          || inPlace || get || exists || (describe && (textFile || haveOutput))
           || args[bind ? "bind" : "describe"].as<std::string>().empty())) {
     std::cerr << "fbrequest: --bind or --describe requires one nonempty ID and "
                  "no document or edit options\n";
@@ -337,7 +343,6 @@ int main(int argc, char** argv) {
            "filename and no read mode. Stdin is reserved for the document\n";
     return kUsageError;
   }
-  const bool ignoreMissing = args.count("ignore-missing") != 0U;
   if ((get && exists)
       || ((get || exists) && (inPlace || haveOutput || ignoreMissing))) {
     std::cerr << "fbrequest: choose one read mode without --output, --in-place "

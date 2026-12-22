@@ -1,7 +1,6 @@
 #pragma once
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -20,7 +19,7 @@ using Operation = fbrequest::wire::Operation;
 // apply.
 class RequestView {
  public:
-  [[nodiscard]] static std::optional<RequestView> fromBytes(
+  [[nodiscard]] static std::expected<RequestView, Error> fromBytes(
       std::span<const uint8_t> bytes);
   template <std::ranges::range R>
     requires(!std::ranges::borrowed_range<R>)
@@ -40,14 +39,15 @@ class RequestView {
 };
 
 // Own the verified bytes. A moved-from request may be assigned or destroyed.
-// Name and check the optional or expected owner before borrowing. Its
+// Name and check the expected owner before borrowing. Its
 // operator-> exposes an lvalue even when the wrapper is temporary.
 class Request {
  public:
   // Retain an already verified view, independent of its source storage.
   explicit Request(RequestView view)
       : bytes_(view.bytes().begin(), view.bytes().end()) {}
-  [[nodiscard]] static std::optional<Request> fromBytes(ByteBuffer bytes);
+  [[nodiscard]] static std::expected<Request, Error> fromBytes(
+      ByteBuffer bytes);
   [[nodiscard]] RequestView view() const& { return RequestView(bytes_); }
   ByteBuffer release() && { return std::move(bytes_); }
   RequestView view() const&& = delete;
