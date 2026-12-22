@@ -289,6 +289,7 @@ if(MODE STREQUAL "file")
   execute_process(COMMAND "${TOOL}" --help=true OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
   file(WRITE "${output}" "existing")
   expect_file_failure(1 --replay other "${envelope}" "${document}" -o "${output}")
+  expect_file_failure(1 --bind matcher/1 "put object {number_type:Integer}" -o "${output}")
   set(bound "${WORKDIR}/new.fbrq")
   set(line "patch {insert i32_vector[0] 7; patch {put i8 99}}")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 "${line}"

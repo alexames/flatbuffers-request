@@ -124,6 +124,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Floating fields preserve the sign of `-0` and reject hexadecimal
   integers, consistent with table JSON.
 
+- Table JSON rejects a non-`NONE` union tag without its value or a
+  nonempty tag vector without matching values. Text requests now report
+  `InvalidValue` during parsing, including nested and listed tables.
+
 - Table JSON now rejects lossy scalar conversions, including quoted
   numbers, out-of-range integers and finite floats that overflow. It
   retains declared enum names, explicit infinities and the sign of NaNs.
