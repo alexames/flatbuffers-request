@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "fbrequest/Error.hpp"
+#include "fbrequest/Path.hpp"
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
 
@@ -28,6 +29,18 @@ struct Destination {
   const reflection::EnumVal* selected = nullptr;
   bool element = false;
   bool insideStruct = false;
+  bool readOnly = false;
+  bool exceedsGrowth = false;
+
+  static Destination from(const Path& path) {
+    return {&path.field(),      path.object(),       path.selectedMember(),
+            path.isElement(),   path.insideStruct(), path.readOnly_,
+            path.exceedsGrowth_};
+  }
+  std::optional<Error> denied(Operation operation) const;
+
+  // A type index alone can name an enum. Only resolved tables carry
+  // FlatBuffers. Struct maps and enum scalars use FlexBuffers.
 
   PayloadKind payloadKind() const {
     if (!object || object->is_struct()) return PayloadKind::Flex;
@@ -50,7 +63,7 @@ std::expected<Destination, Error> validatePath(const reflection::Schema* schema,
                                                std::string* spelling = nullptr);
 
 // Consume the path prefix, leaving request delimiters for the caller.
-// Write permissions are checked separately by validatePath.
+// Check write permissions on the returned destination.
 std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
                                               const reflection::Object& scope,
                                               std::string_view& text);

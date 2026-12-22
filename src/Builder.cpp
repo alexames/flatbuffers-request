@@ -92,18 +92,17 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
     return std::unexpected(
         Error{ErrorCode::InvalidPath,
               "edit must target a descendant of the patch scope"});
-  const auto target = detail::validatePath(&schema, schema.root_table(),
-                                           inserting ? Operation::Insert
-                                           : value   ? Operation::Put
-                                                     : Operation::Delete,
-                                           path.offsets());
-  if (!target) return std::unexpected(target.error());
+  const auto target = detail::Destination::from(path);
+  if (auto error = target.denied(inserting ? Operation::Insert
+                                 : value   ? Operation::Put
+                                           : Operation::Delete))
+    return std::unexpected(std::move(*error));
   const auto offsets = path.offsets().subspan(prefix.size());
   Update update;
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
-    if (!detail::ValueEncoder::encode(*value, schema, *target, p.payload))
+    if (!detail::ValueEncoder::encode(*value, schema, target, p.payload))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
     if (inserting) {
@@ -236,8 +235,7 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
     error_ = std::move(path.error());
     return;
   }
-  if (!detail::validatePath(&schema, schema.root_table(), Operation::Patch,
-                            path->offsets())) {
+  if (detail::Destination::from(*path).denied(Operation::Patch)) {
     error_.emplace(ErrorCode::InvalidPath, "invalid patch scope");
     error_->path = scope;
     return;

@@ -1684,6 +1684,10 @@ TEST(PatchComposition, ReplaceScopeFromParentAndKeepWireReplay) {
       b, wire::CreateRequest(b, Operation::Patch, scope.Union()));
   auto replay = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
   ASSERT_TRUE(replay);
+  auto unspellable = describe(schema, *replay);
+  ASSERT_FALSE(unspellable);
+  EXPECT_EQ(unspellable.error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(unspellable.error().operations, std::vector<size_t>{0});
   for (auto scopeName : {"", "child", "child.child"}) {
     auto rejected = PatchBuilder(schema, scopeName)
                         .put("x", 1)
@@ -1764,6 +1768,50 @@ TEST(PatchComposition, BuilderAppendRetainsChildVerifierDepthLimit) {
   ASSERT_FALSE(rejected);
   EXPECT_EQ(rejected.error().code, ErrorCode::InvalidRequest);
   EXPECT_EQ(rejected.error().operations, std::vector<size_t>{1});
+}
+
+TEST(PatchComposition, WireTableVectorReportsCorruptPayloadAndUnknownOffset) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Child { name:string; } table Root { x:int; "
+                   "kids:[Child]; } root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto patch = parse(schema, R"(patch {put x 1;put kids [{name:"a"}]})");
+  ASSERT_TRUE(patch);
+  for (bool invalidOffset : {false, true}) {
+    ByteBuffer bytes(patch->bytes().begin(), patch->bytes().end());
+    const auto* child =
+        static_cast<const wire::Put*>(wire::GetRequest(bytes.data())
+                                          ->operation_as_Patch()
+                                          ->updates()
+                                          ->Get(1));
+    if (invalidOffset) {
+      const auto* offset =
+          reinterpret_cast<const uint8_t*>(child->offsets()->data());
+      flatbuffers::WriteScalar<uint32_t>(bytes.data() + (offset - bytes.data()),
+                                         65534);
+    } else {
+      const auto* payload = child->payload();
+      bytes[static_cast<size_t>(payload->data() - bytes.data())
+            + payload->size() - 1] = 0;
+    }
+    auto view = RequestView::fromBytes(bytes);
+    ASSERT_TRUE(view);
+    auto result = edit(schema, input, *view);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().operations, std::vector<size_t>{1});
+    EXPECT_EQ(result.error().code,
+              invalidOffset ? ErrorCode::InvalidPath : ErrorCode::InvalidValue);
+    EXPECT_EQ(result.error().path, invalidOffset ? "<offset 65534>" : "kids");
+    if (!invalidOffset)
+      EXPECT_EQ(result.error().message, "malformed FlexBuffers put payload");
+  }
 }
 
 TEST(PatchComposition, DescriptionKeepsRelativeTargetsAndUnionAliases) {

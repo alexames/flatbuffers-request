@@ -63,14 +63,12 @@ std::optional<fbrequest::detail::SchemaPath> parseEditPath(
                fbrequest::ErrorCode::InvalidPath, path.error().message.c_str());
     return std::nullopt;
   }
-  auto target =
-      fbrequest::detail::validatePath(&schema, scope, operation, path->offsets);
-  if (!target) {
-    context.error.code = target.error().code;
-    context.error.message = target.error().message;
+  if (auto error = path->denied(operation)) {
+    context.error.code = error->code;
+    context.error.message = std::move(error->message);
     return std::nullopt;
   }
-  return fbrequest::detail::SchemaPath{*target, std::move(path->offsets)};
+  return std::move(*path);
 }
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseVector(
