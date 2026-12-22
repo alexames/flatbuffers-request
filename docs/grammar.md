@@ -149,7 +149,7 @@ array. Anything else is refused.
 | float64 | Any number a double holds, as for a float32. A numeral too large for a double (`1e309`) is refused; one too small for its type (`1e-400`) is written as the nearest value it holds, 0 or a subnormal. Hex floats (`0x1p3`) are not read. |
 | string | A string quoted with `"` or `'`. Unescaped text must be valid UTF-8 without control characters. Escapes include `\"`, `\'`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX` (a surrogate pair as two) and `\xXX` (one byte). |
 | vector | A list of values its element takes, possibly empty, with an optional trailing comma. |
-| array, struct | As [design.md](design.md) describes: a non-empty list no longer than the array, or a map naming only members the struct declares. |
+| array, struct | As [design.md](design.md) describes: a non-empty list no longer than the array, or a map naming only declared members, each at most once. |
 | element of a vector of structs | A map as a struct takes, or `{}`, which names the element alone. |
 | vector of structs | A list, possibly empty, of maps each naming every member of the struct exactly once: a nested struct by a map of the same form, an array by a list of exactly its length. |
 

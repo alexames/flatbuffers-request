@@ -169,7 +169,8 @@ payload into that image, and pushes it inline.
   (`put scalars.i32_array[3] 9`) or whole (`put scalars.i32_array [7, 8]`,
   leaving the elements the payload does not reach). An array cannot grow or
   shrink, so a payload longer than `N` is refused.
-- **A struct put writes what its payload names, or is refused.** A map
+- **A struct put writes what its payload names, or is refused.** Each
+  declared member may appear at most once, including in nested maps. A map
   naming no member (`put scalars {}`), or naming any member the struct does
   not declare (`put scalars {"i8": 1, "zzz": 2}`), an empty array, an array
   longer than its length, and any of these as the value of a member a map

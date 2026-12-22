@@ -9,6 +9,7 @@
 
 #include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
@@ -724,6 +725,73 @@ TEST(RequestProperties, DescriptionBuildersCanBindBeforeText) {
   auto result = describe(schema, request->view(), limits);
   ASSERT_TRUE(result);
   EXPECT_LT(result->format().size(), limits.maxDescriptionBytes);
+}
+
+TEST(RequestProperties, RejectsRepeatedMembersInWireMerges) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder source;
+  matcher_test::FinishTestSchemaBuffer(source,
+                                       matcher_test::CreateTestSchema(source));
+  const ByteBuffer input(source.GetBufferPointer(),
+                         source.GetBufferPointer() + source.GetSize());
+  auto stored = edit(schema, input,
+                     "patch {put scalars.i32 7; put nested.inner.a 8; put "
+                     "struct_vector[0].i32 9}");
+  ASSERT_TRUE(stored);
+  for (std::string_view name : {"scalars", "nested", "struct_vector[0]"}) {
+    SCOPED_TRACE(name);
+    auto path = resolvePath(schema, name);
+    ASSERT_TRUE(path);
+    const auto steps = path->offsets();
+    std::vector<uint32_t> offsets(steps.begin(), steps.end());
+    flexbuffers::Builder value;
+    const auto outer = value.StartMap();
+    if (name == "nested") {
+      const auto inner = value.StartMap("inner");
+      value.Int("a", 1);
+      value.Int("a", 2);
+      value.EndMap(inner);
+    } else {
+      value.Int("i32", 1);
+      value.Int("i32", 2);
+    }
+    value.EndMap(outer);
+    value.Finish();
+    flatbuffers::FlatBufferBuilder b;
+    auto put = wire::CreatePutDirect(b, &offsets, &value.GetBuffer());
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, put.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto bound = bindSchema(*request, "test");
+    ASSERT_TRUE(bound);
+    auto replay = readBound(*bound, "test");
+    ASSERT_TRUE(replay);
+    for (auto view : {*request, *replay}) {
+      EXPECT_FALSE(describe(schema, view));
+      EXPECT_FALSE(edit(schema, input, view));
+      auto document = *stored;
+      auto changed = editInPlace(schema, document, view);
+      ASSERT_TRUE(changed);
+      EXPECT_FALSE(*changed);
+      EXPECT_EQ(document, *stored);
+      flatbuffers::FlatBufferBuilder dest;
+      auto result = tryApplyRequest(
+          dest, schema, *flatbuffers::GetAnyRoot(input.data()), view);
+      EXPECT_EQ(result.outcome, ApplyOutcome::Refused);
+      EXPECT_EQ(dest.GetSize(), 0u);
+      auto patch = PatchBuilder(schema).put("i8", 1).append(view).finish();
+      ASSERT_TRUE(patch);
+      auto edited = edit(schema, input, patch->view());
+      ASSERT_FALSE(edited);
+      EXPECT_EQ(edited.error().operations, std::vector<size_t>{1});
+      EXPECT_EQ(edited.error().path, name);
+    }
+  }
+  EXPECT_TRUE(edit(schema, input, "put nested {inner:{a:1}}"));
+  EXPECT_TRUE(edit(schema, input, "put struct_vector[0] {}"));
 }
 
 TEST(RequestProperties, RejectsInvalidAndUnspellableWireValues) {
