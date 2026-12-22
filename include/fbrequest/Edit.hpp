@@ -43,4 +43,18 @@ struct EditOptions {
 [[nodiscard]] std::expected<ByteBuffer, Error> edit(DocumentView source,
                                                     std::string_view text,
                                                     EditOptions options = {});
+
+// Overwrite stored scalars and structs of a finished document the caller
+// owns, without rebuilding it. Returns true after applying every put of
+// `request`. Returns false with `document` unchanged when any operation
+// needs a rebuild: call edit then. That covers deletes, inserts, absent
+// fields or parents, strings, tables, whole vectors, key fields, embedded
+// buffers, any table or vector the document references more than once
+// (a rebuild would change only the named reference), and writes that
+// would touch another object in a buffer whose objects overlap. Checks
+// request limits, verifies the document and refuses one larger than
+// maxOutputBytes. Errors leave `document` unchanged.
+[[nodiscard]] std::expected<bool, Error> editInPlace(
+    const reflection::Schema& schema, std::span<uint8_t> document,
+    RequestView request, const Limits& limits = {});
 }  // namespace fbrequest

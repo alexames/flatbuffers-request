@@ -559,6 +559,45 @@ finished builder fails with `InvalidArgument`. This check cannot detect
 arbitrary aliasing or stale views. Keep schema, request, source and
 scratch storage independent and recreate any view after a storage swap.
 
+### Overwrite stored scalars in place
+
+`editInPlace` writes puts of stored scalars and structs straight into a
+mutable document, skipping the rebuild. It returns `true` once it has
+applied the whole request and `false` when any operation needs a rebuild.
+In that case the document is untouched, so call `edit` next:
+
+```cpp
+auto applied = fbrequest::editInPlace(schema, bytes, request.view());
+if (!applied) return applied.error();  // bytes are unchanged.
+if (!*applied) {
+  auto rebuilt = fbrequest::edit(schema, bytes, request.view());
+  // ...
+}
+```
+
+A request applies in place when it is made of puts and patches that each
+name a stored scalar, enum, struct, struct member, array element or
+element of a vector of scalars or structs. The path may pass through
+stored child tables, matching union members and elements of vectors of
+tables. Everything else returns `false`: deletes, inserts, absent fields,
+parents or elements, strings, tables, whole vectors, other union members,
+bytes inside `nested_flatbuffer` or `flexbuffer` vectors, key fields, and
+any table or vector on the path that the document references more than
+once. A rebuild copies each reference to a shared table separately and
+changes only the named one, so overwriting the shared bytes would change
+the result. A verified buffer can also overlap objects, so a write that
+touches any other stored field, offset, vtable, string or vector also
+returns `false`. After `true`, the document reads the same as the output
+of `edit` would and still verifies. Nothing is built, so the builder
+limits do not apply.
+
+The document must be one complete verified buffer. The call verifies
+it, checks request limits and refuses a document larger than
+`maxOutputBytes`. It also scans every table, so a large document still
+costs time proportional to its size, but no builder or allocation per
+field. The [benchmarks](benchmarks.md#in-place-scalar-writes) show about
+4× less time than `edit` for one put on a 640 KB document.
+
 ## Diagnostics and budgets
 
 Use `Error::code` for control flow. `toString(ErrorCode)` and

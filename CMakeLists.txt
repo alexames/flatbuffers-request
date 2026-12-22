@@ -109,6 +109,7 @@ cpp_library(
             Builder.cpp
             Describe.cpp
             Edit.cpp
+            EditInPlace.cpp
             ElementIndex.hpp
             BuilderBudget.hpp
             IndexChanges.cpp
@@ -237,6 +238,7 @@ if(FBREQUEST_BUILD_TESTS)
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp
+          test/EditInPlaceTest.cpp
           test/InsertTest.cpp
           test/InsertCompatibility.cpp
           test/KeyOrderTest.cpp

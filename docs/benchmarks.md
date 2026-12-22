@@ -297,6 +297,22 @@ retain ordered execution. In a follow-up run on the same Windows host, the
 four. Destination allocations stayed unchanged. Treat this as a local
 observation since the benchmark also measures allocator and machine load.
 
+## In-place scalar writes
+
+One `put i32 7` on a root holding a vector of keyed tables, median of 15
+batches on a Windows x64 MSVC Release build:
+
+| Rows   | Bytes   | `edit` µs | `editInPlace` µs | Verify only µs |
+| ------ | ------- | --------- | ---------------- | -------------- |
+| 0      | 120     | 3.8       | 1.2              | 0.4            |
+| 1,000  | 16,132  | 257.7     | 60.2             | 33.5           |
+| 40,000 | 640,132 | 10,877.7  | 2,669.5          | 1,266.4        |
+
+Verification and the scan for shared or overlapping objects account for
+the remaining cost. An
+earlier version that tracked references in hash maps ran only 1.5× to 2.4×
+faster than `edit`.
+
 ## Verification reuse
 
 Build the `DocumentBenchmark` target with `FBREQUEST_BUILD_BENCHMARKS=ON`
