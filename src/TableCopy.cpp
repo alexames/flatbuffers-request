@@ -134,30 +134,18 @@ size_t forcedAlignment(const reflection::Field* fieldDef) {
              : 1;
 }
 
-// Whether `table` stores a field at a vtable offset `objectDef` declares no
-// field at, as a buffer written with a newer schema may. A copy driven by
-// `objectDef` cannot keep it.
-bool storesUndeclaredField(const reflection::Object* objectDef,
-                           const Table* table) {
+// Count populated slots once, including any unknown to our schema.
+size_t storedFieldCount(const Table* table) {
   const auto* data = reinterpret_cast<const uint8_t*>(table);
   const auto* vtable = data - ReadScalar<flatbuffers::soffset_t>(data);
   const auto vtableSize = ReadScalar<flatbuffers::voffset_t>(vtable);
   constexpr auto kFirstField =
       static_cast<flatbuffers::voffset_t>(2 * sizeof(flatbuffers::voffset_t));
-  for (auto field = kFirstField; field < vtableSize;
-       field += sizeof(flatbuffers::voffset_t)) {
-    if (ReadScalar<flatbuffers::voffset_t>(vtable + field) == 0) {
-      continue;
-    }
-    auto declared = false;
-    for (const auto* fieldDef : *objectDef->fields()) {
-      declared = declared or fieldDef->offset() == field;
-    }
-    if (not declared) {
-      return true;
-    }
-  }
-  return false;
+  size_t count = 0;
+  for (size_t field = kFirstField; field < vtableSize;
+       field += sizeof(flatbuffers::voffset_t))
+    count += ReadScalar<flatbuffers::voffset_t>(vtable + field) != 0;
+  return count;
 }
 
 }  // namespace
@@ -311,10 +299,13 @@ bool copiesFaithfully(const reflection::Schema* schema,
   if (table == nullptr) {
     return true;
   }
-  if (storesUndeclaredField(objectDef, table)) {
-    return false;
-  }
+  // Valid table fields have distinct vtable offsets, even with explicit
+  // IDs. Count every declared slot present, including the edited field
+  // and its tag. A newer writer may have populated additional slots.
+  size_t declared = 0;
   for (const auto* fieldDef : *objectDef->fields()) {
+    if (!table->CheckField(fieldDef->offset())) continue;
+    ++declared;
     // A request writing or removing a union writes or removes its
     // discriminant with it.
     const auto skipped =
@@ -327,7 +318,7 @@ bool copiesFaithfully(const reflection::Schema* schema,
       return false;
     }
   }
-  return true;
+  return declared == storedFieldCount(table);
 }
 
 uoffset_t copyUnionValue(FlatBufferBuilder& fbb,

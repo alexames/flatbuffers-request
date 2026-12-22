@@ -7,6 +7,29 @@ would carry the counter into consumers. Disable install rules in this
 build and use the default `FBREQUEST_BUILD_BENCHMARKS=OFF` for distribution.
 Only `PatchBenchmark` and `SubtreeBenchmark` link the allocation tracker.
 
+## Wide tables
+
+Build with `FBREQUEST_BUILD_BENCHMARKS=ON` and run `DocumentBenchmark`.
+For the dense and sparse rows the first column counts declared integer
+fields. Dense tables store every field. Sparse tables store the two ends.
+Each sample warms up once and averages ten calls in microseconds using an
+already verified view. Edits use a prebuilt put on the first field.
+
+| Fields | Dense copy | Dense edit | Sparse copy | Sparse edit |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 0.43 → 0.35 | 0.76 → 0.71 | 0.28 → 0.25 | 0.60 → 0.51 |
+| 64 | 4.87 → 1.49 | 6.10 → 2.81 | 0.86 → 0.66 | 1.92 → 1.51 |
+| 256 | 40.37 → 5.56 | 44.27 → 10.08 | 2.15 → 1.49 | 5.55 → 4.36 |
+| 1024 | 515.21 → 21.28 | 503.83 → 40.96 | 6.99 → 5.25 | 18.48 → 15.18 |
+
+These Windows x64 MSVC Release samples compare the same benchmark on
+`a9f3af0` and after replacing the nested field search with a count of
+populated slots and a count of present declared fields. Distinct field
+offsets in a trusted schema make the comparison exact. Both passes are
+linear and need constant extra space. An offset index would add allocation
+and construction work to this check. Individual path steps still scan the
+fields, a separate cost for workloads dominated by repeated path lookup.
+
 ## Table parser reuse
 
 An MSVC Release comparison on Windows x64 used three tables

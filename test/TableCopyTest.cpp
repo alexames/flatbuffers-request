@@ -1023,6 +1023,29 @@ TEST_F(TableCopyTest, RefusesToCopyADiscriminantWithoutItsUnion) {
                       "put holder.members[0].Leaf.x 3"));
 }
 
+TEST(CopyFidelity, CountsPopulatedSlotsWithExplicitFieldIds) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Row { a:int (id:2); z:int (id:0); m:int (id:1); } "
+                   "root_type Row;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool newer : {false, true}) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto start = b.StartTable();
+    b.AddElement<int32_t>(4, 1);
+    b.AddElement<int32_t>(8, 2);
+    if (newer) b.AddElement<int32_t>(12, 3);
+    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+    const std::span<const uint8_t> bytes(b.GetBufferPointer(), b.GetSize());
+    ASSERT_TRUE(fbrequest::verifyBuffer(schema, bytes));
+    EXPECT_EQ(fbrequest::copyBuffer(schema, bytes).has_value(), !newer);
+    EXPECT_EQ(fbrequest::edit(schema, bytes, "put z 4").has_value(), !newer);
+    EXPECT_EQ(fbrequest::edit(schema, bytes, "delete a").has_value(), !newer);
+  }
+}
+
 // A copy driven by the schema cannot keep a field the schema does not
 // declare, as a buffer written with a newer schema may store.
 TEST_F(TableCopyTest, RefusesToCopyAFieldTheSchemaDoesNotDeclare) {
