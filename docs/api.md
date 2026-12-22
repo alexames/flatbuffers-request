@@ -311,9 +311,13 @@ literal strings, so a name never silently selects an enum ordinal.
 
 Use `SchemaBuffer::fromBytes` to keep a binary reflection schema alive.
 It checks the BFBS identifier, FlatBuffers structure and presence of a
-non-struct root table. Supply schemas from a trusted producer such as
-`flatc`. Structural verification cannot establish that every reflected
-type index or layout is semantically correct.
+non-struct root table. It also checks that every type and enum index
+names an existing definition and that structs hold only scalars and
+acyclic structs, so a malformed `.bfbs` gives `InvalidSchema` instead of
+an out-of-bounds read. Field offsets, sizes and alignment are not
+rechecked, so still supply schemas from a trusted producer such as
+`flatc`. Functions that take a `reflection::Schema&` directly assume a
+schema loaded this way or produced by `flatc`.
 
 ```cpp
 auto owner = fbrequest::SchemaBuffer::fromBytes(std::move(schemaBytes));

@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <functional>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -8,6 +9,82 @@
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
 using namespace fbrequest;
+
+namespace {
+// Overwrite a stored Type::index in a serialized schema.
+void setIndex(const reflection::Type* type, int32_t index) {
+  auto* slot = const_cast<uint8_t*>(
+      reinterpret_cast<const flatbuffers::Table*>(type)->GetAddressOf(
+          reflection::Type::VT_INDEX));
+  ASSERT_NE(slot, nullptr);
+  flatbuffers::WriteScalar<int32_t>(slot, index);
+}
+}  // namespace
+
+TEST(SchemaBuffer, RefusesTypeIndicesOutsideTheSchema) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table C { x:int; } struct S { a:int; } struct P { s:S; } "
+      "enum E:byte { A, B } union U { C } "
+      "table R { child:C; e:E; u:U; list:[C]; p:P; es:[E]; } root_type R;"));
+  parser.Serialize();
+  const auto* begin = parser.builder_.GetBufferPointer();
+  const ByteBuffer original(begin, begin + parser.builder_.GetSize());
+  ASSERT_TRUE(SchemaBuffer::fromBytes(original));
+
+  auto objectIndex = [](const reflection::Schema& schema, const char* name) {
+    for (uint32_t i = 0; i < schema.objects()->size(); ++i)
+      if (schema.objects()->Get(i)->name()->string_view() == name)
+        return static_cast<int32_t>(i);
+    return -1;
+  };
+  auto field = [](const reflection::Schema& schema, const char* object,
+                  const char* name) {
+    const auto* def = schema.objects()->LookupByKey(object);
+    return def->fields()->LookupByKey(name)->type();
+  };
+  struct Case {
+    const char* what;
+    std::function<void(const reflection::Schema&)> mutate;
+  };
+  const Case cases[] = {
+      {"table field", [&](auto& s) { setIndex(field(s, "R", "child"), 1000); }},
+      {"negative table field",
+       [&](auto& s) { setIndex(field(s, "R", "child"), -2); }},
+      {"enum field", [&](auto& s) { setIndex(field(s, "R", "e"), 1000); }},
+      {"union field", [&](auto& s) { setIndex(field(s, "R", "u"), 1000); }},
+      {"union tag field",
+       [&](auto& s) { setIndex(field(s, "R", "u_type"), 1000); }},
+      {"table vector element",
+       [&](auto& s) { setIndex(field(s, "R", "list"), 1000); }},
+      {"enum vector element",
+       [&](auto& s) { setIndex(field(s, "R", "es"), 1000); }},
+      {"union member",
+       [&](auto& s) {
+         const auto* u = s.enums()->LookupByKey("U");
+         setIndex(u->values()->LookupByKey(1)->union_type(), 1000);
+       }},
+      {"enum underlying type",
+       [&](auto& s) {
+         setIndex(s.enums()->LookupByKey("E")->underlying_type(), 1000);
+       }},
+      {"struct containing a table",
+       [&](auto& s) { setIndex(field(s, "P", "s"), objectIndex(s, "C")); }},
+      {"struct containing itself",
+       [&](auto& s) { setIndex(field(s, "P", "s"), objectIndex(s, "P")); }},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    auto bytes = original;
+    c.mutate(*reflection::GetSchema(bytes.data()));
+    auto loaded = SchemaBuffer::fromBytes(std::move(bytes));
+    EXPECT_FALSE(loaded);
+    if (loaded) continue;
+    EXPECT_EQ(loaded.error().code, ErrorCode::InvalidSchema);
+    EXPECT_TRUE(loaded.error().message.starts_with("invalid binary schema: "))
+        << loaded.error().message;
+  }
+}
 
 TEST(SchemaBuffer, VerifiesRootAndPreservesBorrowedPathsAcrossMoves) {
   static_assert(!std::is_copy_constructible_v<SchemaBuffer>);
