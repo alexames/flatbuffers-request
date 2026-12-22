@@ -59,6 +59,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** `split`, `Request::fromBytes` and `RequestView::fromBytes`
+  return `std::expected<T, Error>` with diagnostics on failure.
+  Check the result before borrowing text or request storage.
+
 - **Breaking:** `resolvePath` and `Path::append` return
   `std::expected<Path, Error>`. Append diagnostics are relative to the
   argument. `append("")` reports "empty relative path" at byte zero.

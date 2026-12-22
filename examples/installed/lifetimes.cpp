@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -16,6 +17,14 @@ static_assert(std::same_as<decltype(resolvePath(
                            std::expected<Path, Error>>);
 static_assert(std::same_as<decltype(std::declval<const Path&>().append("x")),
                            std::expected<Path, Error>>);
+
+static_assert(std::is_same_v<decltype(split("delete x")),
+                             std::expected<RequestParts, Error>>);
+static_assert(std::is_same_v<decltype(Request::fromBytes(ByteBuffer{})),
+                             std::expected<Request, Error>>);
+static_assert(
+    std::is_same_v<decltype(RequestView::fromBytes(std::span<const uint8_t>{})),
+                   std::expected<RequestView, Error>>);
 
 template <class T>
 concept CanSplit = requires { split(std::declval<T>()); };

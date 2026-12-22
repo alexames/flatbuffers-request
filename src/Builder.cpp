@@ -137,11 +137,8 @@ std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
                                             flatbuffers::Offset<void> op) {
   fbrequest::wire::FinishRequestBuffer(
       b, fbrequest::wire::CreateRequest(b, type, op));
-  auto req = Request::fromBytes(
+  return Request::fromBytes(
       ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()));
-  if (!req)
-    return std::unexpected(Error{ErrorCode::InvalidRequest, "invalid request"});
-  return std::move(*req);
 }
 std::expected<Request, Error> single(std::expected<Update, Error> update,
                                      std::string_view name) {
