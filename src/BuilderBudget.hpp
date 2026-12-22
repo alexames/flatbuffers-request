@@ -79,6 +79,8 @@ struct BuildOptions {
   bool pool;
   bool optimizePatches = true;
   BuilderBudget* budget = nullptr;
+  // Bytes every table must leave free below the inline size limit.
+  size_t tableSlack = 0;
 };
 
 // Only element storage counts. In particular, MSVC debug vectors allocate

@@ -19,7 +19,10 @@ struct EditOptions {
 // scratch storage and must not alias schema, request or source. Only read the
 // result on success. A failed edit never changes the original source.
 // The verified view borrows the destination until it is cleared, modified or
-// destroyed.
+// destroyed. FlatBuffers holds less than 64 KiB of inline fields per table. An
+// edit that needs more is a ResourceLimit. So can be a patch with a step that
+// needs more, and an edit that only copies such a table, whose padding can
+// grow.
 [[nodiscard]] std::expected<DocumentView, Error> editInto(
     flatbuffers::FlatBufferBuilder& destination,
     const reflection::Schema& schema, std::span<const uint8_t> source,

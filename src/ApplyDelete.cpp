@@ -357,7 +357,7 @@ uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
                                        sourceTable, path, offsets, offsetIndex);
   }
   FLATBUFFERS_ASSERT(offsetIndex == offsets.size());
-  return fbb.EndTable(start);
+  return endTable(fbb, start, tableDef, build);
 }
 
 }  // namespace fbrequest::detail

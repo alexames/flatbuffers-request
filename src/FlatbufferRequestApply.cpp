@@ -10,6 +10,10 @@ static_assert(std::endian::native == std::endian::little,
               "FlatbuffersRequest requires a little-endian target");
 
 using namespace fbrequest::detail;
+// Where a table starts in the builder shifts its padding by less than the
+// widest alignment. A trial build that leaves this much room fits anywhere.
+static constexpr size_t kTrialTableSlack = FLATBUFFERS_MAX_ALIGNMENT;
+
 void fbrequest::finishBuffer(FlatBufferBuilder& builder,
                              const reflection::Schema& schema,
                              Offset<const Table*> root) {
@@ -24,12 +28,13 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
     const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling, uint64_t largestGrownVectorBytes,
     std::optional<Error>* error, const VectorLimit* limit,
-    BuilderBudget* storage, detail::PatchMode mode) {
-  const BuildOptions build{useStringPooling,
-                           mode == detail::PatchMode::Optimized, storage};
+    BuilderBudget* storage, detail::PatchMode mode, size_t tableSlack) {
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
+  const BuildOptions build{useStringPooling,
+                           mode == detail::PatchMode::Optimized, storage,
+                           tableSlack};
   const auto* rootTableDef = schema->root_table();
   layout::FieldIndex lookup;
   if (not wellFormed(lookup, schema, rootTableDef, request->operation_type(),
@@ -96,6 +101,20 @@ fbrequest::ApplyResult fbrequest::tryApplyRequest(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling) {
+  // A table found too large halfway would leave its parts in the caller's
+  // builder, so try the request elsewhere first.
+  if (schema && mayExceedTableSize(*schema)) {
+    try {
+      FlatBufferBuilder trial;
+      const auto result = tryApplyRequestGrowingWithin(
+          trial, schema, sourceTable, request, useStringPooling,
+          kLargestGrownVectorBytes, nullptr, nullptr, nullptr,
+          PatchMode::Optimized, kTrialTableSlack);
+      if (result.outcome != ApplyOutcome::Applied) return {0, result.outcome};
+    } catch (const TableTooWide&) {
+      return {0, ApplyOutcome::Refused};
+    }
+  }
   return tryApplyRequestGrowingWithin(fbb, schema, sourceTable, request,
                                       useStringPooling,
                                       kLargestGrownVectorBytes);
@@ -122,6 +141,15 @@ flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
     return 0;
   const auto* table = flatbuffers::GetAnyRoot(view.bytes().data());
   if (!copiesFaithfully(&schema, schema.root_table(), table)) return 0;
+  if (mayExceedTableSize(schema)) {
+    try {
+      FlatBufferBuilder trial;
+      copyTableDeep(trial, &schema, schema.root_table(), table,
+                    {.pool = useStringPooling, .tableSlack = kTrialTableSlack});
+    } catch (const TableTooWide&) {
+      return 0;
+    }
+  }
   return copyTableDeep(builder, &schema, schema.root_table(), table,
                        {useStringPooling});
 }
@@ -153,6 +181,9 @@ std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
   const auto* bytes = builder.GetBufferPointer();
   return ByteBuffer(bytes, bytes + builder.GetSize());
+} catch (const TableTooWide& failure) {
+  return std::unexpected(
+      Error{ErrorCode::ResourceLimit, tableSizeError(*failure.table)});
 } catch (const BuilderBudget::Exceeded&) {
   return std::unexpected(
       Error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"});

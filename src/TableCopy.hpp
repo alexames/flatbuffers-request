@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "BuilderBudget.hpp"
@@ -119,6 +120,44 @@ bool verifyTableStructure(const reflection::Schema* schema,
 bool verifyTableBuffer(const reflection::Schema* schema,
                        const reflection::Object* objectDef,
                        std::span<const uint8_t> bytes, VectorLimit limit);
+
+// A vtable stores the table size and each field position in 16 bits. The
+// builder only asserts that they fit, so a release build would wrap them and
+// alias unrelated fields, which still verifies.
+inline constexpr size_t kTableSizeLimit = 0x10000;
+
+// Thrown by endTable. Unwinds like a refused allocation, but no budget is
+// spent and the table is still under construction in its builder.
+struct TableTooWide : BuilderBudget::Exceeded {
+  explicit TableTooWide(const reflection::Object* object) : table(object) {}
+  const reflection::Object* table;
+};
+std::string tableSizeError(const reflection::Object& table);
+
+// Whether some table `schema` declares could reach kTableSizeLimit with its
+// fields stored in any order. False for nearly every schema.
+bool mayExceedTableSize(const reflection::Schema& schema);
+
+// Bounds the inline size of a table FlatBuffers' JSON parser writes, which
+// only asserts that the table fits. The parser groups fields by size unless
+// the table declares `original_order`, so scalars then need no padding.
+class JsonTableSize {
+ public:
+  explicit JsonTableSize(const reflection::Object& table);
+  // Returns false once the table may not fit.
+  bool add(const reflection::Schema& schema, const reflection::Field& field);
+
+ private:
+  bool grouped_;
+  size_t size_;
+};
+
+// Ends the table of `objectDef` begun at `start`. Throws TableTooWide where
+// its size would not fit the vtable.
+flatbuffers::uoffset_t endTable(flatbuffers::FlatBufferBuilder& fbb,
+                                flatbuffers::uoffset_t start,
+                                const reflection::Object* objectDef,
+                                BuildOptions build);
 
 // Copies `table`, a table of `objectDef`, and everything it holds into `fbb`.
 //

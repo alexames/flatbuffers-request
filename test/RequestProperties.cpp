@@ -1323,6 +1323,46 @@ void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
   comparePatch(schema, input, request->view(), options);
 }
 
+TEST(RequestProperties, PatchStrategiesAgreeOnWideTables) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+ struct Big { v:[int:8192]; }
+ table Root { a:int; b:Big; c:Big; d:int; nums:[int]; }
+ root_type Root;
+ )"));
+  ASSERT_TRUE(parser.Parse("{a:1,d:2,nums:[1,2,3]}"));
+  const ByteBuffer small(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto input = edit(schema, small, "put b.v[0] 9");
+  ASSERT_TRUE(input);
+  for (const char* text :
+       {"patch {put a 5; put d 6}", "patch {delete nums[0]; delete nums[0]}",
+        "patch {delete b; put c.v[0] 6}"})
+    comparePatch(schema, *input, text);
+  // Both name the operation that overflows, though only one runs in order.
+  const auto source = DocumentView::fromBytes(schema, *input);
+  ASSERT_TRUE(source);
+  for (const char* text :
+       {"patch {put a 5; put c.v[0] 6}", "patch {put c.v[0] 6; delete b}",
+        "patch {put a 5; patch {put d 6; put c.v[1] 7}}"}) {
+    SCOPED_TRACE(text);
+    const auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    const auto ordered = fbrequest::detail::editWithMode(
+        *source, request->view(), {}, PatchMode::Sequential);
+    const auto optimized = edit(*source, request->view());
+    ASSERT_FALSE(ordered);
+    ASSERT_FALSE(optimized);
+    compareErrors(ordered.error(), optimized.error());
+    EXPECT_EQ(optimized.error().code, ErrorCode::ResourceLimit);
+    EXPECT_FALSE(optimized.error().operations.empty());
+  }
+}
+
 TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

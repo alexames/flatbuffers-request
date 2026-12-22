@@ -60,7 +60,8 @@ before the caller's builder is touched. ApplyPut.cpp and ApplyDelete.cpp
 write individual operations. ApplyPatch.cpp executes ordered updates and
 can batch scalar puts, edit a child locally, reuse stored scalars, write a
 final put or delete directly, or remove a scalar slice. Private sequential
-mode bypasses these shortcuts, including in nested patches.
+mode bypasses these shortcuts, including in nested patches. A checked patch
+that makes a table too wide is repeated in that mode to find the operation.
 ApplyInternal.hpp is private to these implementations. The installed API
 remains in the fbrequest headers.
 
@@ -428,6 +429,14 @@ description. Checked entry points translate budget exceptions to
 `std::bad_alloc` or ones thrown by a caller's allocator, still propagate.
 The library must therefore be built with C++ exceptions enabled, and
 `BuilderBudget.hpp` fails to compile otherwise.
+
+`endTable` throws the derived `TableTooWide` before a table reaches 64 KiB of
+inline fields. FlatBuffers only asserts this, and its 16-bit positions would
+wrap in a release build. The low-level functions promise not to touch the
+caller's builder on failure. If the schema declares a table that could be too
+wide, they build once in scratch storage first. The final position can change
+a table's padding by less than the widest alignment, so the trial leaves that
+much room.
 
 For edits and copies, lowering `maxOutputBytes` activates a default limit of eight
 times the output cap with a 4 KiB floor. This leaves room for simultaneous

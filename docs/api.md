@@ -754,6 +754,25 @@ For a bounded copy, pass `copyBuffer(view, {.limits = limits})` or
 pass `CopyOptions{.useStringPooling = true, .limits = limits}` to either
 form. Only the output and builder caps apply to copies.
 Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
+
+One limit is part of the FlatBuffers format and always applies. A table
+holds less than 64 KiB of inline data: its scalars, structs, offsets and
+padding. Edits and copies past that return `ResourceLimit`. A patch can
+fail if any intermediate step does not fit, so delete a large struct before
+adding its replacement.
+
+An edit rewrites every table it copies, with fields in name order. That can
+add padding, so a table just below the limit can fail an edit elsewhere in the
+document. The message names the table and the path names the operation. If
+only the final rebuild of a patch overflows, that is the last operation.
+Table JSON is checked before it is built, allowing for padding around structs.
+Both `parse` and `describe` can therefore refuse a table slightly below the
+limit. The margin is about 14 bytes, plus up to its alignment and 2 bytes for
+each struct. With `original_order` it is up to one alignment for each field. That
+attribute is only visible in schemas written with `flatc --bfbs-builtins`.
+The low-level functions return `Refused` or a null offset within 32 bytes of
+the limit, and leave the builder unchanged.
+
 Descriptions check request limits, formatted text and builder capacity.
 For shared tables the builder allowance can run out before the text cap.
 See [budget accounting](design.md#edit-budgets) and
@@ -928,4 +947,5 @@ if (!root.IsNull()) fbrequest::finishBuffer(copy, schema, root);
 ```
 
 A null root leaves the builder unchanged. In either checked copy API,
-failure means the source failed verification or could not be copied faithfully.
+failure means the source failed verification, could not be copied faithfully
+or holds a table too wide to copy.

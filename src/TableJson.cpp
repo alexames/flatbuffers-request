@@ -23,6 +23,7 @@ struct TableTokens {
   using Value = flexbuffers::Reference;
 
   bool restoreFloats = false;
+  const reflection::Object* oversized = nullptr;
 
   // Validate first. Only touch verified bytes when restoring float values.
   bool object(const reflection::Object& def, Value token,
@@ -31,6 +32,7 @@ struct TableTokens {
     const auto map = token.AsMap();
     const auto keys = map.Keys();
     const auto values = map.Values();
+    JsonTableSize size(def);
     for (size_t i = 0; i < keys.size(); ++i) {
       // Match the default parser policy of rejecting unknown fields.
       const auto* field = def.fields()->LookupByKey(keys[i].AsKey());
@@ -40,6 +42,11 @@ struct TableTokens {
       if (value.IsNull() && !field->required() && !def.is_struct()
           && (field->optional() || !IsScalar(type.base_type())))
         continue;
+      // ParseJson only asserts that a table fits, so bound it beforehand.
+      if (!def.is_struct() && !size.add(schema, *field)) {
+        oversized = &def;
+        return false;
+      }
       const bool list = type.base_type() == reflection::Vector
                         || type.base_type() == reflection::Vector64
                         || type.base_type() == reflection::Array;
@@ -183,6 +190,7 @@ bool TableParser::parse(const reflection::Object& root, std::string_view text) {
   }
   // ParseJson resets the input cursor. A failure ends this call's traversal.
   auto& parser = *parser_;
+  oversized_ = nullptr;
   parser.error_.clear();
   parser.builder_.Clear();
   if (!parser.SetRootType(root.name()->c_str())) return false;
@@ -191,8 +199,9 @@ bool TableParser::parse(const reflection::Object& root, std::string_view text) {
   tokens.Finish();
   const auto value = flexbuffers::GetRoot(tokens.GetBuffer());
   TableTokens check{schema};
-  if (!check.object(root, value) || !parser.ParseJson(text.data()))
-    return false;
+  const bool valid = check.object(root, value);
+  oversized_ = check.oversized;
+  if (!valid || !parser.ParseJson(text.data())) return false;
   // Apply the same structural and copy-fidelity checks as Value::table.
   // ParseJson can store a nonempty union tag without a matching value.
   auto* data = parser.builder_.GetBufferPointer();

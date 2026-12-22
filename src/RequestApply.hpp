@@ -76,13 +76,16 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
 // @param largestGrownVectorBytes The most bytes `fbb` may hold on entry and
 //     in the vectors a request grows, or builds whole, together. A value
 //     above kLargestGrownVectorBytes is taken as kLargestGrownVectorBytes.
-// @return As for `tryApplyRequest`.
+// @param tableSlack Bytes every table must leave free below 64 KiB.
+// @return As for `tryApplyRequest`. Throws TableTooWide for a table that does
+//     not fit, and BuilderBudget::Exceeded for a build past `storage`.
 [[nodiscard]] ApplyResult tryApplyRequestGrowingWithin(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling,
     uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr,
     const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr,
-    detail::PatchMode mode = detail::PatchMode::Optimized);
+    detail::PatchMode mode = detail::PatchMode::Optimized,
+    size_t tableSlack = 0);
 
 }  // namespace fbrequest::detail
