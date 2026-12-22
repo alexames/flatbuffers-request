@@ -50,10 +50,8 @@ std::expected<Destination, Error> validatePath(const reflection::Schema* schema,
                                                std::string* spelling = nullptr);
 
 // Consume the path prefix, leaving request delimiters for the caller.
-// Write permissions are checked separately by validatePath. Without
-// diagnose, a failure carries only its code so probes avoid allocating.
+// Write permissions are checked separately by validatePath.
 std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
                                               const reflection::Object& scope,
-                                              std::string_view& text,
-                                              bool diagnose = true);
+                                              std::string_view& text);
 }  // namespace fbrequest::detail

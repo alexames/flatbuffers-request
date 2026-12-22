@@ -626,7 +626,7 @@ TEST_F(TableCopyTest, ReadsVector64ElementsWithoutPermittingWrites) {
   EXPECT_EQ(vector->type(), reflection::Vector64);
   const auto element = vector->append("[1]");
   ASSERT_TRUE(element);
-  EXPECT_EQ(element, resolvePath(*schema_, "holder.counts[1]"));
+  EXPECT_EQ(*element, resolvePath(*schema_, "holder.counts[1]"));
   EXPECT_TRUE(element->isElement());
   EXPECT_EQ(element->type(), reflection::UInt);
   auto value = get(*element, input);
