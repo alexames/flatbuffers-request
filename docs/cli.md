@@ -52,6 +52,9 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] R
 | `--ignore-missing` | Preserve input bytes when a standalone delete finds no target. |
 | `-h, --help` | Show usage and exit. |
 
+Boolean flags accept explicit values. For example, `--in-place=false` leaves
+the input unchanged and sends output to stdout unless an output path is supplied.
+
 ## Positional arguments
 
 | Argument | Description |
