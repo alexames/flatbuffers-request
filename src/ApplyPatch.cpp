@@ -391,7 +391,8 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
                                     write.payload, write.path, offsets, index);
   }
   FLATBUFFERS_ASSERT(index == offsets.size());
-  return fbrequest::ApplyResult{fbb.EndTable(start), ApplyOutcome::Applied};
+  return fbrequest::ApplyResult{endTable(fbb, start, build),
+                                ApplyOutcome::Applied};
 }
 
 // A scoped patch over one existing child can keep its intermediates local

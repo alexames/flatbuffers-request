@@ -3206,3 +3206,159 @@ TEST(ApplicationDiagnostics, PreservesFailurePrecedenceAndNestedLocations) {
   static_assert(toString(ErrorCode::NotStored) == "NotStored");
   static_assert(toString(ApplyOutcome::Refused) == "Refused");
 }
+
+namespace {
+// Root holds `a` and two structs of `count` ints. It takes 8 * count + 8
+// bytes inline, so 8190 is the largest count that fits both.
+struct WideTable {
+  flatbuffers::Parser parser;
+  ByteBuffer input;
+  std::string big;
+
+  explicit WideTable(int count) {
+    const auto text = "struct Big { v:[int:" + std::to_string(count)
+                      + "]; } table Root { a:int; b:Big; c:Big; d:Root; "
+                        "ds:[Root]; } root_type Root;";
+    EXPECT_TRUE(parser.Parse(text.c_str()));
+    parser.Serialize();
+    const std::vector<uint8_t> zeros(size_t(count) * 4);
+    flatbuffers::FlatBufferBuilder b;
+    const auto start = b.StartTable();
+    b.AddElement<int32_t>(4, 42);
+    b.PushBytes(zeros.data(), zeros.size());
+    b.TrackField(6, b.GetSize());
+    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+    input.assign(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+    big = "{v:[456";
+    for (int i = 1; i < count; ++i) big += ",456";
+    big += "]}";
+  }
+  const reflection::Schema& schema() const {
+    return *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  }
+  int64_t read(std::span<const uint8_t> bytes, const char* path) const {
+    return std::get<int64_t>(
+        get(*resolvePath(schema(), path), bytes).value().value);
+  }
+};
+constexpr std::string_view kWide = "table exceeds 64 KiB of inline fields";
+}  // namespace
+
+TEST(TableSize, RefusesFieldsPastTheVtableRange) {
+  for (int count : {8190, 8191, 8192}) {
+    SCOPED_TRACE(count);
+    const WideTable wide(count);
+    for (const auto& limits : {Limits{}, Limits::external()}) {
+      auto result = edit(wide.schema(), wide.input, "put c " + wide.big,
+                         {.limits = limits});
+      if (count == 8190) {
+        ASSERT_TRUE(result) << toString(result.error());
+        EXPECT_EQ(wide.read(*result, "a"), 42);
+        EXPECT_EQ(wide.read(*result, "b.v[0]"), 0);
+        EXPECT_EQ(wide.read(*result, "c.v[8189]"), 456);
+        EXPECT_TRUE(copyBuffer(wide.schema(), *result));
+        continue;
+      }
+      ASSERT_FALSE(result);
+      EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+      EXPECT_EQ(result.error().message, kWide);
+      EXPECT_EQ(result.error().path, "c");
+    }
+  }
+}
+
+TEST(TableSize, PatchesNameTheOperationThatOverflows) {
+  const WideTable wide(8192);
+  for (const auto& [text, operation] :
+       {std::pair{"patch {put a 7; put c " + wide.big + "; delete b}", 1},
+        std::pair{"patch {put a 7; put a 8; put c " + wide.big + "}", 2}}) {
+    auto result = edit(wide.schema(), wide.input, text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(result.error().operations,
+              std::vector<size_t>{static_cast<size_t>(operation)});
+    EXPECT_EQ(result.error().path, "c");
+  }
+  // Each step has to fit, so make room first.
+  auto swapped = edit(wide.schema(), wide.input,
+                      "patch {delete b; put c " + wide.big + "}");
+  ASSERT_TRUE(swapped) << toString(swapped.error());
+  EXPECT_EQ(wide.read(*swapped, "a"), 42);
+  EXPECT_EQ(wide.read(*swapped, "c.v[0]"), 456);
+}
+
+TEST(TableSize, RefusesOversizedTableJson) {
+  const WideTable wide(8192);
+  const auto table = "{a:42,b:" + wide.big + ",c:" + wide.big + "}";
+  for (const auto& text :
+       {"put d " + table, "put ds [{a:1}," + table + "]",
+        "put d {d:" + table + "}", "patch {put a 1; put d " + table + "}"}) {
+    auto request = parse(wide.schema(), text);
+    ASSERT_FALSE(request);
+    EXPECT_EQ(request.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(request.error().message, kWide);
+  }
+  EXPECT_TRUE(parse(wide.schema(), "put d {a:42,b:" + wide.big + "}"));
+  // A later, unrelated failure keeps its own diagnostic.
+  auto other = parse(wide.schema(), "put d {a:\"x\"}");
+  ASSERT_FALSE(other);
+  EXPECT_EQ(other.error().code, ErrorCode::InvalidValue);
+}
+
+TEST(TableSize, FailuresLeaveBuildersUsable) {
+  const WideTable wide(8192);
+  auto request = parse(wide.schema(), "put c " + wide.big);
+  ASSERT_TRUE(request);
+  flatbuffers::FlatBufferBuilder builder;
+  builder.CreateString("existing");
+  const auto size = builder.GetSize();
+  const auto* source =
+      flatbuffers::GetRoot<flatbuffers::Table>(wide.input.data());
+  const auto applied =
+      tryApplyRequest(builder, wide.schema(), *source, request->view());
+  EXPECT_EQ(applied.outcome, ApplyOutcome::Refused);
+  EXPECT_TRUE(applied.root.IsNull());
+  EXPECT_EQ(builder.GetSize(), size);
+  builder.CreateString("more");
+
+  flatbuffers::FlatBufferBuilder destination;
+  EXPECT_FALSE(
+      editInto(destination, wide.schema(), wide.input, request->view()));
+  destination.CreateString("reused");
+  EXPECT_GT(destination.GetSize(), 0u);
+}
+
+TEST(TableSize, RefusesCopiesWhosePaddingOutgrowsTheTable) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("struct Big { v:[long:4094]; } table Root { a:ubyte; b:Big; "
+                   "c:ubyte; d:Big; e:ubyte; f:long; g:ubyte; h:long; } "
+                   "root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  // Grouped by alignment the table takes 65528 bytes. A copy writes fields
+  // by name, which pads every other one.
+  const std::vector<uint8_t> big(4094 * 8);
+  flatbuffers::FlatBufferBuilder b;
+  const auto start = b.StartTable();
+  for (flatbuffers::voffset_t field : {6, 10}) {
+    b.PushBytes(big.data(), big.size());
+    b.TrackField(field, b.GetSize());
+  }
+  for (flatbuffers::voffset_t field : {14, 18}) b.AddElement<int64_t>(field, 1);
+  for (flatbuffers::voffset_t field : {4, 8, 12, 16})
+    b.AddElement<uint8_t>(field, 1);
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+  const ByteBuffer input(b.GetBufferPointer(),
+                         b.GetBufferPointer() + b.GetSize());
+  ASSERT_TRUE(verifyBuffer(schema, input));
+
+  auto copy = copyBuffer(schema, input);
+  ASSERT_FALSE(copy);
+  EXPECT_EQ(copy.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(copy.error().message, kWide);
+  flatbuffers::FlatBufferBuilder builder;
+  EXPECT_TRUE(tryCopyTable(builder, schema, input).IsNull());
+  EXPECT_EQ(builder.GetSize(), 0u);
+}

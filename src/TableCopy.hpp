@@ -120,6 +120,32 @@ bool verifyTableBuffer(const reflection::Schema* schema,
                        const reflection::Object* objectDef,
                        std::span<const uint8_t> bytes, VectorLimit limit);
 
+// A vtable stores the table size and each field position in 16 bits. The
+// builder only asserts that they fit, so a release build would wrap them and
+// alias unrelated fields, which still verifies.
+inline constexpr size_t kTableSizeLimit = 0x10000;
+inline constexpr char kTableSize[] = "table exceeds 64 KiB of inline fields";
+
+// The most bytes a field takes inline in a table, including the worst
+// padding before it.
+size_t widestInlineField(const reflection::Schema* schema,
+                         const reflection::Field* fieldDef);
+
+// The most bytes a table takes besides its fields: its vtable offset and the
+// padding before that.
+inline constexpr size_t kWidestTableHeader = 2 * sizeof(uint32_t) - 1;
+
+// Whether some table `schema` declares could reach kTableSizeLimit with its
+// fields stored. False for nearly every schema, whose edits need no more than
+// endTable's own check.
+bool mayExceedTableSize(const reflection::Schema& schema);
+
+// Ends the table begun at `start`. Throws BuilderBudget::Exceeded, leaving
+// the table under construction, where its size would not fit the vtable.
+flatbuffers::uoffset_t endTable(flatbuffers::FlatBufferBuilder& fbb,
+                                flatbuffers::uoffset_t start,
+                                BuildOptions build);
+
 // Copies `table`, a table of `objectDef`, and everything it holds into `fbb`.
 //
 // @param fbb Builder the copy is built into; no table may be under

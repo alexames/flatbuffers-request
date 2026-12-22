@@ -381,17 +381,80 @@ uoffset_t copyFieldOffset(FlatBufferBuilder& fbb,
   }
 }
 
+namespace {
+struct InlineLayout {
+  size_t size;
+  size_t alignment;
+};
+
+InlineLayout inlineLayout(const reflection::Schema* schema,
+                          const reflection::Field* fieldDef) {
+  if (isOffsetField(schema, fieldDef)) {
+    const auto size =
+        isWideOffsetField(fieldDef) ? sizeof(uoffset64_t) : sizeof(uoffset_t);
+    return {size, size};
+  }
+  const auto* type = fieldDef->type();
+  if (type->base_type() == reflection::Obj) {
+    const auto* structDef = objectOf(schema, type);
+    return {static_cast<size_t>(structDef->bytesize()),
+            static_cast<size_t>(structDef->minalign())};
+  }
+  const auto size = GetTypeSize(type->base_type());
+  return {size, size};
+}
+}  // namespace
+
+size_t widestInlineField(const reflection::Schema* schema,
+                         const reflection::Field* fieldDef) {
+  const auto [size, alignment] = inlineLayout(schema, fieldDef);
+  return size + alignment - 1;
+}
+
+bool mayExceedTableSize(const reflection::Schema& schema) {
+  // Bound every field by the widest one first. That rules out most schemas
+  // without reading a field.
+  auto widest = 2 * sizeof(uoffset64_t) - 1;
+  for (const auto* objectDef : *schema.objects()) {
+    if (objectDef->is_struct()) {
+      widest = std::max(widest, static_cast<size_t>(objectDef->bytesize())
+                                    + static_cast<size_t>(objectDef->minalign())
+                                    - 1);
+    }
+  }
+  for (const auto* objectDef : *schema.objects()) {
+    const auto count = size_t{objectDef->fields()->size()};
+    if (objectDef->is_struct()
+        or count <= (kTableSizeLimit - 1 - kWidestTableHeader) / widest) {
+      continue;
+    }
+    auto size = kWidestTableHeader;
+    for (const auto* fieldDef : *objectDef->fields()) {
+      size += widestInlineField(&schema, fieldDef);
+      if (size >= kTableSizeLimit) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+uoffset_t endTable(FlatBufferBuilder& fbb, uoffset_t start,
+                   BuildOptions build) {
+  // EndTable aligns and pushes the vtable offset before measuring the table.
+  constexpr auto kHeader = sizeof(flatbuffers::soffset_t);
+  const auto size = size_t{fbb.GetSizeRelative32BitRegion() - start}
+                    + flatbuffers::PaddingBytes(fbb.GetSize(), kHeader)
+                    + kHeader;
+  if (size + build.tableSlack >= kTableSizeLimit) {
+    throw BuilderBudget::Exceeded{{}, kTableSize};
+  }
+  return fbb.EndTable(start);
+}
+
 void writeInlineField(FlatBufferBuilder& fbb, const reflection::Schema* schema,
                       const reflection::Field* fieldDef, const uint8_t* data) {
-  const auto* type = fieldDef->type();
-  const auto* structDef =
-      (type->base_type() == reflection::Obj) ? objectOf(schema, type) : nullptr;
-  const auto size = (structDef != nullptr)
-                        ? static_cast<size_t>(structDef->bytesize())
-                        : GetTypeSize(type->base_type());
-  const auto alignment = (structDef != nullptr)
-                             ? static_cast<size_t>(structDef->minalign())
-                             : size;
+  const auto [size, alignment] = inlineLayout(schema, fieldDef);
   fbb.Align(alignment);
   fbb.PushBytes(data, size);
   fbb.TrackField(fieldDef->offset(), fbb.GetSize());
@@ -432,7 +495,7 @@ uoffset_t copyTableDeep(FlatBufferBuilder& fbb,
     writeInlineField(fbb, schema, fieldDef,
                      table->GetAddressOf(fieldDef->offset()));
   }
-  return fbb.EndTable(start);
+  return endTable(fbb, start, build);
 }
 
 }  // namespace fbrequest::detail

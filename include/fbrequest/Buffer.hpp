@@ -18,7 +18,8 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
 
 // Verify a finished source and build a faithful copy without finishing
 // the caller's builder. The source must be independent of the builder.
-// An invalid or lossy copy returns a null offset and writes nothing.
+// An invalid or lossy copy returns a null offset and writes nothing. So does
+// one whose tables would come within 32 bytes of 64 KiB of inline fields.
 [[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> tryCopyTable(
     flatbuffers::FlatBufferBuilder& builder, const reflection::Schema& schema,
     std::span<const uint8_t> source, bool useStringPooling = false);
@@ -36,7 +37,8 @@ struct CopyOptions {
 // Return an owned, finished copy. InvalidSchema and InvalidSource identify
 // verification failures. Refused means the copy would lose information.
 // Only maxBuilderBytes and maxOutputBytes apply. Exceeding either returns
-// ResourceLimit. A DocumentView reuses structural verification.
+// ResourceLimit, as does a table of 64 KiB or more of inline fields. A
+// DocumentView reuses structural verification.
 [[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     CopyOptions options = {});

@@ -711,7 +711,7 @@ static uoffset_t applyRequestPut_BuildTable(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const Table* sourceTable,
     std::span<const uint8_t> payload, std::span<const uint32_t> path,
-    std::span<const uoffset_t> offsets) {
+    std::span<const uoffset_t> offsets, BuildOptions build) {
   auto start = tableDef->is_struct() ? fbb.StartStruct(tableDef->minalign())
                                      : fbb.StartTable();
   auto offsetIndex = size_t{0};
@@ -725,7 +725,7 @@ static uoffset_t applyRequestPut_BuildTable(
     fbb.ClearOffsets();
     return fbb.EndStruct();
   }
-  return fbb.EndTable(start);
+  return endTable(fbb, start, build);
 }
 
 // Rebuilds `sourceTable` with `payload` written at `path`, copying every
@@ -747,7 +747,7 @@ uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
 
   // Now we can build the actual table from either offsets or scalar data.
   return applyRequestPut_BuildTable(fbb, schema, tableDef, sourceTable,
-                                    payload.bytes, path, offsets);
+                                    payload.bytes, path, offsets, build);
 }
 
 }  // namespace fbrequest::detail

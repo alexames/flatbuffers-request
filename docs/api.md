@@ -752,6 +752,15 @@ For a bounded copy, pass `copyBuffer(view, {.limits = limits})` or
 pass `CopyOptions{.useStringPooling = true, .limits = limits}` to either
 form. Only the output and builder caps apply to copies.
 Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
+
+One limit is part of the FlatBuffers format and always applies. A table
+holds less than 64 KiB of inline data: its scalars, structs, offsets and
+padding. Edits and copies past that return `ResourceLimit`. A patch checks
+each step, so delete a large struct before adding its replacement. Table
+JSON counts the worst padding, so `parse` can refuse a table within a few
+bytes per field of the limit. The low-level functions return `Refused` or a
+null offset, and leave the builder unchanged.
+
 Descriptions check request limits, formatted text and builder capacity.
 For shared tables the builder allowance can run out before the text cap.
 See [budget accounting](design.md#edit-budgets) and

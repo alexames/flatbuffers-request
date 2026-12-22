@@ -168,6 +168,10 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
     payload = parseFlatbufferPut_ParsePrimitive(
         fbb, requestString, schema, *path, operation == Operation::Insert);
   }
+  if (!payload && context.tables.oversized()) {
+    context.error.code = fbrequest::ErrorCode::ResourceLimit;
+    context.error.message = fbrequest::detail::kTableSize;
+  }
   if (!payload) return std::nullopt;
   if (operation == Operation::Insert)
     return fbrequest::wire::CreateInsert(fbb, offsets, *payload).Union();

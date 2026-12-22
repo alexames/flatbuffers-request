@@ -125,7 +125,11 @@ static std::expected<void, Error> buildEdit(
               "changed vector keys must be in nondecreasing order"});
   return {};
 } catch (detail::BuilderBudget::Exceeded& failure) {
-  Error error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"};
+  // An oversized table leaves the caller's builder inside that table.
+  if (!storage) destination.Clear();
+  Error error{
+      ErrorCode::ResourceLimit,
+      failure.message ? failure.message : "builder storage exceeds byte limit"};
   error.operations = std::move(failure.operations);
   detail::locateError(view.schema(), request, error);
   return std::unexpected(std::move(error));

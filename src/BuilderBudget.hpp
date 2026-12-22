@@ -19,8 +19,10 @@ namespace fbrequest::detail {
 // capacity until the last use, even when the next builder is already live.
 class BuilderBudget final : public flatbuffers::Allocator {
  public:
+  // Also thrown by endTable, which names its own limit in `message`.
   struct Exceeded {
     std::vector<size_t> operations;
+    const char* message = nullptr;
   };
 
   explicit BuilderBudget(const fbrequest::Limits& limits)
@@ -79,6 +81,8 @@ struct BuildOptions {
   bool pool;
   bool optimizePatches = true;
   BuilderBudget* budget = nullptr;
+  // Bytes every table must leave free below the inline size limit.
+  size_t tableSlack = 0;
 };
 
 // Only element storage counts. In particular, MSVC debug vectors allocate

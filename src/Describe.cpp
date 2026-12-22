@@ -374,9 +374,11 @@ std::expected<RequestDescription, Error> describeOperation(
 } catch (const DescriptionLimit&) {
   return std::unexpected(
       Error{ErrorCode::ResourceLimit, "description exceeds byte limit"});
-} catch (const BuilderBudget::Exceeded&) {
+} catch (const BuilderBudget::Exceeded& failure) {
   return std::unexpected(Error{ErrorCode::ResourceLimit,
-                               "description builder exceeds byte limit"});
+                               failure.message
+                                   ? failure.message
+                                   : "description builder exceeds byte limit"});
 }
 }  // namespace
 
