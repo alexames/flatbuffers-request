@@ -63,6 +63,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- When a wire path resolves but the operation is forbidden, editing and
+  description now report the full relative path. This identifies the
+  selected union member or indexed element even if its parent disallows
+  the operation.
+
 - **Breaking:** `split`, `Request::fromBytes` and `RequestView::fromBytes`
   return `std::expected<T, Error>` with diagnostics on failure.
   Check the result before borrowing text or request storage.

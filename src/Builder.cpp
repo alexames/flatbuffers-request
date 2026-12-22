@@ -44,30 +44,26 @@ struct detail::ValueEncoder {
         },
         input.data_);
   }
-  static bool encode(const Value& input, const Path& path,
-                     const reflection::Object* target, ByteBuffer& payload) {
-    const auto& schema = path.schema();
+  static bool encode(const Value& input, const reflection::Schema& schema,
+                     const Destination& target, ByteBuffer& payload) {
     if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
-      if (!target || target->is_struct()
-          || !verifyTableBuffer(&schema, target, *table, {}))
+      if (target.payloadKind() != PayloadKind::Table
+          || !verifyTableBuffer(&schema, target.object, *table, {}))
         return false;
       payload = *table;
       return true;
     }
-    const auto* type = path.field().type();
+    const auto* type = target.field->type();
     flexbuffers::Builder b;
     const bool valid = std::visit(
         [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
           if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
-            const auto* element = path.object();
-            if (path.isElement() || type->base_type() != reflection::Vector
-                || type->element() != reflection::Obj || !element
-                || element->is_struct())
-              return false;
+            if (target.payloadKind() != PayloadKind::TableVector) return false;
             const auto start = b.StartVector();
             for (const auto& bytes : value) {
-              if (!verifyTableBuffer(&schema, element, bytes, {})) return false;
+              if (!verifyTableBuffer(&schema, target.object, bytes, {}))
+                return false;
               b.Blob(bytes.data(), bytes.size());
             }
             b.EndVector(start, false, false);
@@ -75,7 +71,7 @@ struct detail::ValueEncoder {
                                || std::is_arithmetic_v<T>) {
             scalar(b, value);
           } else {
-            if (path.isElement()
+            if (target.element
                 || (type->base_type() != reflection::Vector
                     && type->base_type() != reflection::Array))
               return false;
@@ -96,7 +92,7 @@ struct detail::ValueEncoder {
     if (!valid) return false;
     b.Finish();
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
-        && !payloadFits(&schema, type, path.isElement(),
+        && !payloadFits(&schema, type, target.element,
                         flexbuffers::GetRoot(b.GetBuffer())))
       return false;
     payload = b.GetBuffer();
@@ -115,18 +111,17 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
     return std::unexpected(
         Error{ErrorCode::InvalidPath,
               "edit must target a descendant of the patch scope"});
-  const auto target = detail::validatePath(&schema, schema.root_table(),
-                                           inserting ? Operation::Insert
-                                           : value   ? Operation::Put
-                                                     : Operation::Delete,
-                                           path.offsets());
-  if (!target) return std::unexpected(target.error());
+  const auto target = detail::Destination::from(path);
+  if (auto error = target.denied(inserting ? Operation::Insert
+                                 : value   ? Operation::Put
+                                           : Operation::Delete))
+    return std::unexpected(std::move(*error));
   const auto offsets = path.offsets().subspan(prefix.size());
   Update update;
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
-    if (!detail::ValueEncoder::encode(*value, path, *target, p.payload))
+    if (!detail::ValueEncoder::encode(*value, schema, target, p.payload))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
     if (inserting) {
@@ -248,7 +243,7 @@ void locateChild(const reflection::Schema& schema,
                                     Operation::Patch, prefix);
   auto* children = &updates;
   for (auto index : error.operations) {
-    if (!scope || !*scope) return;
+    if (!scope || !scope->object) return;
     const auto& child = (*children)[index];
     const auto* patch = child.AsPatch();
     const auto& offsets = patch              ? patch->offsets
@@ -256,8 +251,8 @@ void locateChild(const reflection::Schema& schema,
                           : child.AsPut()    ? child.AsPut()->offsets
                                              : child.AsDelete()->offsets;
     error.path.clear();
-    scope = detail::validatePath(&schema, *scope, child.type, offsets, nullptr,
-                                 &error.path);
+    scope = detail::validatePath(&schema, scope->object, child.type, offsets,
+                                 nullptr, &error.path);
     if (!patch) break;
     children = &patch->updates;
   }
@@ -327,8 +322,7 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
     error_ = std::move(path.error());
     return;
   }
-  if (!detail::validatePath(&schema, schema.root_table(), Operation::Patch,
-                            path->offsets())) {
+  if (detail::Destination::from(*path).denied(Operation::Patch)) {
     error_.emplace(ErrorCode::InvalidPath, "invalid patch scope");
     error_->path = scope;
     return;

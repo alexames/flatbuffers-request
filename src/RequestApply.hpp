@@ -19,12 +19,6 @@ namespace fbrequest::detail {
 struct VectorLimit;
 class BuilderBudget;
 
-// Validate offsets relative to a patch scope. A successful result names
-// the target object, or nullptr for a non-object endpoint.
-std::expected<const reflection::Object*, Error> validatePath(
-    const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path,
-    size_t* tableDepth = nullptr, std::string* spelling = nullptr);
 inline constexpr char kOperationLimit[] = "request exceeds operation limit";
 inline constexpr char kPathLimit[] = "request exceeds path depth limit";
 inline constexpr char kPatchLimit[] = "request exceeds patch depth limit";
