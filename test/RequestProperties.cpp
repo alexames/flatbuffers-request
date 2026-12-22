@@ -13,9 +13,29 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/PayloadLexer.hpp"
 #include "test_schema_generated.h"
 
 namespace {
+TEST(PayloadLexer, PreservesNumericSpellingAndStopsAtDelimiters) {
+  for (std::string_view spelling :
+       {"-0.0", "+1e-3", "0xff", "-inf", "nan", "18446744073709551615"}) {
+    const auto input = std::string(spelling) + ", next";
+    std::string_view rest = input;
+    auto number = fbrequest::detail::takeNumeral(rest);
+    ASSERT_TRUE(number);
+    EXPECT_EQ(number->spelling, spelling);
+    EXPECT_EQ(number->hex, spelling == "0xff");
+    EXPECT_EQ(number->fractional, spelling == "-0.0" || spelling == "+1e-3");
+    EXPECT_EQ(rest, ", next");
+  }
+  for (std::string_view bad : {"0x", "1e+", "5..", "5abc", "-", "+.", "infX"}) {
+    auto remaining = bad;
+    EXPECT_FALSE(fbrequest::detail::takeNumeral(remaining));
+    EXPECT_EQ(remaining, bad);
+  }
+}
+
 TEST(RequestProperties, ReplayedBatchesMatchTypedAndSequentialEdits) {
   std::string bfbs;
   ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
@@ -259,6 +279,36 @@ TEST(RequestProperties, OwnedStructsMergeAndReplaceWithoutNativeLayout) {
     auto refused = put(schema, "p", bad);
     ASSERT_FALSE(refused);
     EXPECT_EQ(refused.error().code, ErrorCode::InvalidValue);
+  }
+}
+
+TEST(RequestProperties, InPlaceRejectsOutOfRangeWireScalarsWithoutTruncating) {
+  flatbuffers::Parser producer;
+  ASSERT_TRUE(producer.Parse("table R { x:int; xs:[int]; } root_type R;"));
+  producer.Serialize();
+  const auto& wide =
+      *reflection::GetSchema(producer.builder_.GetBufferPointer());
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table R { x:byte; xs:[byte]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{x:1,xs:[2]}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto text : {"put x 256", "put xs[0] 256"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(wide, text);
+    ASSERT_TRUE(request);
+    auto result = edit(schema, input, request->view());
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::Refused);
+    auto document = input;
+    auto applied = editInPlace(schema, document, request->view());
+    ASSERT_TRUE(applied);
+    EXPECT_FALSE(*applied);
+    EXPECT_EQ(document, input);
   }
 }
 

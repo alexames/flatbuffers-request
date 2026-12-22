@@ -101,7 +101,7 @@ template <class Visit>
 bool visitTables(const reflection::Schema& schema,
                  const reflection::Object& def, flexbuffers::Reference root,
                  VectorLimit limit, Visit visit) {
-  if (root.GetType() != flexbuffers::FBT_VECTOR) return false;
+  if (!isList(root)) return false;
   const auto elements = root.AsVector();
   std::vector<PayloadWord> storage;
   for (size_t i = 0; i < elements.size(); ++i) {
