@@ -225,9 +225,10 @@ combined live peak.
 | 1 MiB | overlap | 1129.86 | 1091.30 | 4202944 | 4202944 | 2100248 |
 | 1 MiB | sequential | 1106.22 | 1126.07 | 4202936 | 4202936 | 2100248 |
 
-Repeated writes to one target and sequential deletes stay on the ordered
-path. Their allocation counts and bytes are unchanged. Timings include
-normal run-to-run variation.
+At the time of this comparison, repeated writes to one target and
+sequential deletes stayed on the ordered path. Their allocation counts
+and bytes were unchanged. See the later
+[repeated delete measurements](#repeated-scalar-vector-deletes).
 
 ## Final writes in ordered patches
 
@@ -290,9 +291,9 @@ The 4 KiB cases also emitted by the benchmark expose overhead on small inputs.
 
 ## Independent scalar writes
 
-A patch with 2 to 32 distinct root scalar puts now validates all payloads
-before building the root once. Overlapping fields, nested paths and deletes
-retain ordered execution. In a follow-up run on the same Windows host, the
+A patch with 2 to 32 distinct root scalar puts validates all payloads
+before building the root once. At the time of this measurement,
+overlapping fields, nested paths and deletes retained ordered execution. In a follow-up run on the same Windows host, the
 1 MiB case averaged 615 microseconds for two independent puts and 641 for
 four. Destination allocations stayed unchanged. Treat this as a local
 observation since the benchmark also measures allocator and machine load.
@@ -341,13 +342,38 @@ the private final builder.
 | Vector | Operations | Checked peak | Late-limit peak | Builder-limit peak | Checked scratch writes | Published bytes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | 4 KiB | Nested writes | 11,288 | 11,288 | 1,036 | 4,164 | 4,164 |
-| 4 KiB | Sequential deletes | 11,276 | 11,276 | 1,048 | 12,492 | 4,160 |
+| 4 KiB | Sequential deletes | 9,280 | 6,156 | 1,080 | 0 | 4,160 |
 | 1 MiB | Nested writes | 2,100,248 | 2,100,248 | 1,036 | 1,048,644 | 1,048,644 |
-| 1 MiB | Sequential deletes | 2,100,236 | 2,100,236 | 1,048 | 3,145,932 | 1,048,640 |
+| 1 MiB | Sequential deletes | 2,098,240 | 1,050,636 | 1,080 | 0 | 1,048,640 |
 
-The one-byte output shortfall still permits building each intermediate.
-With the 2 KiB capacity limit, both scenarios stopped before the first
-intermediate finished. The destination allocator saw no allocations
+The one-byte output shortfall allows the private final document to finish
+before the size check fails. Nested writes also build an intermediate.
+The repeated deletes need none. With the 2 KiB capacity limit, both
+scenarios stopped before completing their first buffer.
+The destination allocator saw no allocations
 on either refusal. These measurements exclude the source and prebuilt
 request. See [edit budgets](design.md#edit-budgets) for the distinction
 between live construction capacity and total memory.
+
+## Repeated scalar vector deletes
+
+A root patch that repeatedly deletes the same scalar vector index removes
+one contiguous range. For example, deleting index 1 twice from `[1,2,3,4]`
+leaves `[1,4]`. The executor checks the first delete and sibling fidelity,
+checks that the entire range exists and compares every remaining operation
+and path before emitting the result once. A short vector, changing indices,
+mixed operations, nested patches, wide offsets and roots with union
+discriminators keep the ordered path.
+
+Run `PatchBenchmark` as above and select `sequential,4` rows. These are
+medians of three runs of 20 iterations on Windows x64, MSVC 19.44 Release,
+against `04b1f0c`. The four deletes target index zero. Scratch bytes count
+finished intermediate documents. The checked path still stages the final
+document under the external builder budget.
+
+| Vector | Phase | Before (us) | After (us) | Scratch before (bytes) | Scratch after (bytes) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4 KiB | apply | 4.13 | 1.45 | 12,492 | 0 |
+| 4 KiB | checked | 5.21 | 2.32 | 12,492 | 0 |
+| 1 MiB | apply | 1,045.89 | 298.66 | 3,145,932 | 0 |
+| 1 MiB | checked | 1,311.26 | 615.16 | 3,145,932 | 0 |

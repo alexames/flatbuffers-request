@@ -39,13 +39,14 @@ static bool deletesWholeUnionElement(const Vector<Offset<Table>>* vector,
 }
 
 // Rebuild an inline-element vector (scalars, UType, or fixed-size structs)
-// without the element at `index`. `elementSize`/`alignment` are the element's
-// byte size and alignment. A null vector or out-of-range index yields the
-// (unchanged) copy.
+// without the range beginning at `index`. `elementSize`/`alignment` are the
+// element's byte size and alignment. A null vector or out-of-range index yields
+// the (unchanged) copy.
 static uoffset_t deleteInlineVectorElement(FlatBufferBuilder& fbb,
                                            const VectorOfAny* vector,
                                            size_t index, size_t elementSize,
-                                           size_t alignment) {
+                                           size_t alignment,
+                                           uoffset_t count = 1) {
   const auto existingSize = (vector != nullptr) ? vector->size() : uoffset_t{0};
   const auto* data = (vector != nullptr) ? vector->Data() : nullptr;
   if (index >= existingSize) {
@@ -54,12 +55,14 @@ static uoffset_t deleteInlineVectorElement(FlatBufferBuilder& fbb,
     fbb.PushBytes(data, elementSize * existingSize);
     return fbb.EndVector(existingSize);
   }
-  const auto newSize = existingSize - 1;
+  FLATBUFFERS_ASSERT(count && count <= existingSize - index);
+  const auto newSize = existingSize - count;
   fbb.StartVector(newSize, elementSize, alignment);
   // Elements are pushed back-to-front: trailing elements first, then leading.
-  const auto trailing = existingSize - index - 1;
+  const auto trailing = existingSize - index - count;
   if (trailing != 0U) {
-    fbb.PushBytes(data + (elementSize * (index + 1)), elementSize * trailing);
+    fbb.PushBytes(data + (elementSize * (index + count)),
+                  elementSize * trailing);
   }
   fbb.PushBytes(data, elementSize * index);
   return fbb.EndVector(newSize);
@@ -148,7 +151,7 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const reflection::Field* fieldDef,
     const Table* sourceTable, std::span<const uint32_t> path,
-    BuildOptions build) {
+    BuildOptions build, uoffset_t scalarCount) {
   const auto baseType = fieldDef->type()->base_type();
 
   // Union type scalars/vectors are emitted alongside their union field.
@@ -234,9 +237,9 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
           default: {
             const auto* vector =
                 sourceTable->GetPointer<const VectorOfAny*>(fieldDef->offset());
-            return deleteInlineVectorElement(fbb, vector, index,
-                                             GetTypeSize(elementType),
-                                             vectorAlignment(schema, fieldDef));
+            return deleteInlineVectorElement(
+                fbb, vector, index, GetTypeSize(elementType),
+                vectorAlignment(schema, fieldDef), scalarCount);
           }
         }
       }
@@ -255,11 +258,11 @@ static uoffset_t applyRequestDelete_GenerateFieldOffset(
 static OffsetVector<uoffset_t> applyRequestDelete_GenerateOffsets(
     FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const reflection::Object* tableDef, const Table* sourceTable,
-    std::span<const uint32_t> path, BuildOptions build) {
+    std::span<const uint32_t> path, BuildOptions build, uoffset_t scalarCount) {
   auto offsets = OffsetVector<uoffset_t>{build.budget};
   for (const auto* fieldDef : *tableDef->fields()) {
     auto offset = applyRequestDelete_GenerateFieldOffset(
-        fbb, schema, tableDef, fieldDef, sourceTable, path, build);
+        fbb, schema, tableDef, fieldDef, sourceTable, path, build, scalarCount);
 
     // A surviving union vector needs a matching type vector rebuilt too.
     if (offset != 0 and fieldDef->type()->base_type() == reflection::Vector
@@ -343,10 +346,10 @@ uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
                              const reflection::Schema* schema,
                              const reflection::Object* tableDef,
                              const Table* sourceTable,
-                             std::span<const uint32_t> path,
-                             BuildOptions build) {
-  auto offsets = applyRequestDelete_GenerateOffsets(fbb, schema, tableDef,
-                                                    sourceTable, path, build);
+                             std::span<const uint32_t> path, BuildOptions build,
+                             uoffset_t scalarCount) {
+  auto offsets = applyRequestDelete_GenerateOffsets(
+      fbb, schema, tableDef, sourceTable, path, build, scalarCount);
   auto start = fbb.StartTable();
   auto offsetIndex = size_t{0};
   for (const auto* fieldDef : *tableDef->fields()) {

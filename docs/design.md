@@ -375,6 +375,12 @@ It covers FlatBuffers backing capacity and field and vector offset arrays.
 The allocator checks each block before growth, including both blocks during
 resize and all retained patch intermediates. Releasing a block restores its
 allowance. Repeated references consume space each time they are copied.
+The budget charges actual allocations. A batch that emits its final
+document directly keeps no intermediate documents alive. For example,
+repeated deletes of the same root scalar vector index can fit a builder
+cap that would refuse rebuilding the document after every delete.
+The finished output must still fit `maxOutputBytes`.
+
 Pooled strings can reuse a body, though the builder may temporarily write
 another copy while looking for a match. A refusal gives `ResourceLimit`.
 
