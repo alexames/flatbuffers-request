@@ -9,6 +9,29 @@
 #include "test_schema_generated.h"
 using namespace fbrequest;
 
+TEST(EnumNames, FlagNamesAreSingleFlagsAndTypedStringsStayLiteral) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "enum F:ubyte (bit_flags) { A, B, C } table R { f:F; } root_type R;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto named = parse(schema, "put f C");
+  auto value = parse(schema, "put f 4");
+  ASSERT_TRUE(named);
+  ASSERT_TRUE(value);
+  EXPECT_EQ(describe(schema, named->view())->format(),
+            describe(schema, value->view())->format());
+  // Combined flags take a numeric mask, as in table JSON.
+  EXPECT_FALSE(parse(schema, R"(put f "A B")"));
+  EXPECT_FALSE(parse(schema, "put f A|B"));
+  // A typed string is literal text, never an enum name.
+  auto path = resolvePath(schema, "f");
+  ASSERT_TRUE(path);
+  EXPECT_FALSE(put(*path, "C"));
+  EXPECT_TRUE(put(*path, 4));
+}
+
 TEST(SchemaBuffer, VerifiesRootAndPreservesBorrowedPathsAcrossMoves) {
   static_assert(!std::is_copy_constructible_v<SchemaBuffer>);
   auto serialize = [](const char* definition) {

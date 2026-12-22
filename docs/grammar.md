@@ -78,9 +78,12 @@ Embedded NULs are invalid. Nothing may follow the operation but whitespace.
 tables, union members and lists of tables are checked against the reflected
 field types before FlatBuffers converts the JSON. The same scalar rules
 apply inside nested objects, structs and arrays. For example, `b:2`,
-`i32:"21"` and `f32:1e39` fail with `InvalidValue`. Direct enum
-puts take ordinals. Inside table JSON an enum
-also accepts one declared name, quoted or bare. Combined flag names are
+`i32:"21"` and `f32:1e39` fail with `InvalidValue`. An enum, whether a
+direct put, a vector element, a struct member or inside table JSON,
+accepts its ordinal or one declared name, quoted or bare: `put color Green`,
+`put color_vector [Blue, 4]`. Names are case-sensitive, and an undeclared
+name gives `InvalidValue`. A direct put stores the name's value, so its
+wire form and description match the ordinal spelling. Combined flag names are
 unsupported. Use a numeric mask instead. Union discriminators can name a member, as in
 `{number_type:"Integer",number:{value:3}}`. Other values are encoded
 directly as FlexBuffers.
@@ -137,7 +140,7 @@ array. Anything else is refused.
 | Target | Takes |
 |--------|-------|
 | bool | `true`, `false`, `0` or `1`. |
-| integer, enum | A whole numeral, decimal or `0x` hex, with an optional sign, within the target's width: `put i8 300`, `put ui8 -1` and `put color 256` are refused, not wrapped. A uint64 takes all of `0` to `18446744073709551615`. A fraction, an exponent (`1e2`), a bool or a non-finite value is not an integer. |
+| integer, enum | An enum also takes one declared name, quoted or bare. A whole numeral, decimal or `0x` hex, with an optional sign, within the target's width: `put i8 300`, `put ui8 -1` and `put color 256` are refused, not wrapped. A uint64 takes all of `0` to `18446744073709551615`. A fraction, an exponent (`1e2`), a bool or a non-finite value is not an integer. |
 | float32 | A decimal numeral that rounds to a finite float32, including whole numbers beyond 64-bit integer range and exponent notation. `1e39` is refused. Also accepts `inf`, `infinity` or `nan` with an optional sign. |
 | float64 | Any number a double holds, as for a float32. A numeral too large for a double (`1e309`) is refused; one too small for its type (`1e-400`) is written as the nearest value it holds, 0 or a subnormal. Hex floats (`0x1p3`) are not read. |
 | string | A string quoted with `"` or `'`. Unescaped text must be valid UTF-8 without control characters. Escapes include `\"`, `\'`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX` (a surrogate pair as two) and `\xXX` (one byte). |

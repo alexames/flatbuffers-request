@@ -314,6 +314,18 @@ struct Destination {
     if (!type) return reflection::None;
     return element ? type->element() : type->base_type();
   }
+  // The enum an integer destination is declared with, if any. Union tags
+  // are never written directly.
+  const reflection::Enum* enumType() const {
+    const auto base = kind();
+    if (!flatbuffers::IsInteger(base) || base == reflection::UType
+        || type->index() < 0
+        || static_cast<flatbuffers::uoffset_t>(type->index())
+               >= schema->enums()->size())
+      return nullptr;
+    return schema->enums()->Get(
+        static_cast<flatbuffers::uoffset_t>(type->index()));
+  }
   Destination member(const std::string& key) const {
     if (kind() != reflection::Obj) return {};
     const auto* object = fbrequest::layout::objectOf(schema, type);
@@ -435,6 +447,22 @@ bool takeNumber(std::string_view& text, flexbuffers::Builder& builder,
   return true;
 }
 
+// Write the value of the member of `enumDef` spelled `name`, as table JSON
+// accepts one declared name. A bit_flags enum takes one flag at a time.
+bool takeEnumName(const reflection::Enum& enumDef, std::string_view name,
+                  flexbuffers::Builder& builder) {
+  for (const auto* member : *enumDef.values()) {
+    if (member->name()->string_view() != name) continue;
+    const auto value = member->value();
+    if (enumDef.underlying_type()->base_type() == reflection::ULong)
+      builder.UInt(static_cast<uint64_t>(value));
+    else
+      builder.Int(value);
+    return true;
+  }
+  return false;
+}
+
 bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
                bool tableJson = false, Destination target = {}) {
   skipWhitespace(text);
@@ -481,11 +509,15 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
     builder.EndVector(start, false, false);
     return true;
   }
+  // Direct puts read an enum name as its value, quoted or bare. Table JSON
+  // leaves names to the FlatBuffers parser.
+  const auto* enumDef = tableJson ? nullptr : target.enumType();
   if (c == '"' or c == '\'') {
     auto string = std::string{};
     if (not takeString(text, string)) {
       return false;
     }
+    if (enumDef) return takeEnumName(*enumDef, string, builder);
     builder.String(string);
     return true;
   }
@@ -494,6 +526,11 @@ bool takeValue(std::string_view& text, flexbuffers::Builder& builder, int depth,
   }
   auto rest = text;
   const auto name = takeIdentifier(rest);
+  if (enumDef && !name.empty()) {
+    if (!takeEnumName(*enumDef, name, builder)) return false;
+    text = rest;
+    return true;
+  }
   if (name == "true" or name == "false") {
     builder.Bool(name == "true");
     text = rest;

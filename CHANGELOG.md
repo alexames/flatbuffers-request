@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Request text accepts declared enum names, quoted or bare, wherever an
+  enum value is written directly: `put color Green`, vector elements and
+  struct members. A name is stored as its value. Bit-flag enums take one
+  flag name, as in table JSON; combine flags with a numeric mask.
+
 - `resolvePathChecked` reports the first failing segment and its byte
   offset. The optional `resolvePath` probe remains available.
 
