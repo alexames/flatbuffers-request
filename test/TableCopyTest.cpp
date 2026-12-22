@@ -1025,25 +1025,68 @@ TEST_F(TableCopyTest, RefusesToCopyADiscriminantWithoutItsUnion) {
 
 TEST(CopyFidelity, CountsPopulatedSlotsWithExplicitFieldIds) {
   flatbuffers::Parser parser;
-  ASSERT_TRUE(
-      parser.Parse("table Row { a:int (id:2); z:int (id:0); m:int (id:1); } "
-                   "root_type Row;"));
+  ASSERT_TRUE(parser.Parse(
+      "table Child { x:int; } union U { Child } table Row { a:int (id:2); "
+      "z:int (id:0); m:int (id:1, deprecated); u:U (id:4); } root_type Row;"))
+      << parser.error_;
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (bool newer : {false, true}) {
-    flatbuffers::FlatBufferBuilder b;
-    const auto start = b.StartTable();
-    b.AddElement<int32_t>(4, 1);
-    b.AddElement<int32_t>(8, 2);
-    if (newer) b.AddElement<int32_t>(12, 3);
-    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
-    const std::span<const uint8_t> bytes(b.GetBufferPointer(), b.GetSize());
-    ASSERT_TRUE(fbrequest::verifyBuffer(schema, bytes));
-    EXPECT_EQ(fbrequest::copyBuffer(schema, bytes).has_value(), !newer);
-    EXPECT_EQ(fbrequest::edit(schema, bytes, "put z 4").has_value(), !newer);
-    EXPECT_EQ(fbrequest::edit(schema, bytes, "delete a").has_value(), !newer);
+  for (bool deprecated : {false, true})
+    for (bool member : {false, true})
+      for (bool newer : {false, true}) {
+        flatbuffers::FlatBufferBuilder b;
+        const auto child = b.EndTable(b.StartTable());
+        const auto start = b.StartTable();
+        b.AddElement<int32_t>(4, 1);
+        if (deprecated) b.AddElement<int32_t>(6, 7);
+        b.AddElement<int32_t>(8, 2);
+        if (member) {
+          b.AddElement<uint8_t>(10, 1);
+          b.AddOffset(12, flatbuffers::Offset<void>(child));
+        }
+        if (newer) b.AddElement<int32_t>(14, 3);
+        b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+        const std::span<const uint8_t> bytes(b.GetBufferPointer(), b.GetSize());
+        ASSERT_TRUE(fbrequest::verifyBuffer(schema, bytes));
+        auto copy = fbrequest::copyBuffer(schema, bytes);
+        ASSERT_EQ(copy.has_value(), !newer);
+        if (copy) {
+          const auto* table = flatbuffers::GetAnyRoot(copy->data());
+          EXPECT_EQ(table->GetField<int32_t>(6, 0), deprecated ? 7 : 0);
+          EXPECT_EQ(table->GetField<uint8_t>(10, 0), member ? 1 : 0);
+        }
+        EXPECT_EQ(fbrequest::edit(schema, bytes, "put z 4").has_value(),
+                  !newer);
+        EXPECT_EQ(fbrequest::edit(schema, bytes, "delete a").has_value(),
+                  !newer);
+      }
+}
+
+TEST(CopyFidelity, RepeatedWideLookupsKeepObjectAndOffsetIdentity) {
+  flatbuffers::Parser parser;
+  std::string definition = "table Leaf { n:int; }";
+  for (std::string table : {"A", "B"}) {
+    definition += "table " + std::string(table) + " {";
+    for (int i = 0; i < 40; ++i) {
+      const bool leaf = (table == "B" && i == 0) || (table == "A" && i == 16);
+      definition += "x" + std::to_string(39 - i) + (leaf ? ":Leaf;" : ":int;");
+    }
+    definition += "}";
   }
+  definition += "table Root { a:A; b:B; } root_type Root;";
+  ASSERT_TRUE(parser.Parse(definition.c_str()));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  constexpr auto patch =
+      "patch {put a.x39 1; put a.x39 2; put b.x39.n 3; put a.x23.n 4; put "
+      "a.x39 5}";
+  auto request = fbrequest::parse(schema, patch);
+  ASSERT_TRUE(request);
+  auto description = fbrequest::describe(schema, request->view());
+  ASSERT_TRUE(description);
+  EXPECT_EQ(description->format(), patch);
 }
 
 // A copy driven by the schema cannot keep a field the schema does not

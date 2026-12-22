@@ -634,6 +634,7 @@ struct OperationValidator {
   ValidationPhase phase;
   const Limits* limits = nullptr;
   size_t remaining = 0;
+  layout::FieldIndex fields{};
 
   std::expected<void, Error> visit(const reflection::Object* scope,
                                    Operation type, const void* operation,
@@ -659,7 +660,8 @@ struct OperationValidator {
       if (path.size() > pathLeft) return exceeded();
       pathLeft -= path.size();
     } else {
-      auto target = validatePath(&schema, scope, type, path, &tableDepth);
+      auto target = validatePath(&schema, scope, type, path, &tableDepth,
+                                 nullptr, &fields);
       if (!target) return std::unexpected(std::move(target.error()));
       scope = *target;
       if (phase == ValidationPhase::Application

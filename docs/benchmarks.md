@@ -12,23 +12,29 @@ Only `PatchBenchmark` and `SubtreeBenchmark` link the allocation tracker.
 Build with `FBREQUEST_BUILD_BENCHMARKS=ON` and run `DocumentBenchmark`.
 For the dense and sparse rows the first column counts declared integer
 fields. Dense tables store every field. Sparse tables store the two ends.
-Each sample warms up once and averages ten calls in microseconds using an
-already verified view. Edits use a prebuilt put on the first field.
+After warmup, each cell reports the median of seven batches of 100 calls
+in microseconds per call using an already verified view. Edits use a prebuilt put on the first field.
 
 | Fields | Dense copy | Dense edit | Sparse copy | Sparse edit |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 0.43 → 0.35 | 0.76 → 0.71 | 0.28 → 0.25 | 0.60 → 0.51 |
-| 64 | 4.87 → 1.49 | 6.10 → 2.81 | 0.86 → 0.66 | 1.92 → 1.51 |
-| 256 | 40.37 → 5.56 | 44.27 → 10.08 | 2.15 → 1.49 | 5.55 → 4.36 |
-| 1024 | 515.21 → 21.28 | 503.83 → 40.96 | 6.99 → 5.25 | 18.48 → 15.18 |
+| 8 | 0.59 → 0.41 | 1.13 → 0.79 | 0.41 → 0.26 | 0.73 → 0.49 |
+| 64 | 7.03 → 1.56 | 9.30 → 2.99 | 1.84 → 0.58 | 4.28 → 1.59 |
+| 128 | 21.85 → 3.12 | 34.76 → 5.71 | 1.72 → 0.91 | 7.78 → 2.59 |
+| 256 | 72.64 → 6.08 | 72.55 → 10.98 | 3.18 → 1.51 | 8.34 → 4.70 |
+| 512 | 324.06 → 11.61 | 242.84 → 21.17 | 6.85 → 2.88 | 16.54 → 9.75 |
+| 1024 | 858.23 → 23.28 | 776.49 → 49.08 | 11.36 → 6.51 | 39.54 → 22.13 |
 
-These Windows x64 MSVC Release samples compare the same benchmark on
-`a9f3af0` and after replacing the nested field search with a count of
-populated slots and a count of present declared fields. Distinct field
-offsets in a trusted schema make the comparison exact. Both passes are
-linear and need constant extra space. An offset index would add allocation
-and construction work to this check. Individual path steps still scan the
-fields, a separate cost for workloads dominated by repeated path lookup.
+These Windows x64 MSVC Release samples use the updated DocumentBenchmark.cpp
+carried back to `a9f3af0` for the baseline. The new copy check compares
+populated slots with present declared fields. Distinct field offsets in a
+trusted schema make the comparison exact. Both passes are linear and need
+constant extra space.
+
+Path lookup first checks the field at the position implied by the vtable
+offset when applicable. Since fields are sorted by name, a miss still
+requires a scan. For objects with at least 32 fields the request validator
+caches those scan results in 16 slots, checking both object and offset
+on every hit. This bounds memory without allocating an index per schema.
 
 ## Table parser reuse
 

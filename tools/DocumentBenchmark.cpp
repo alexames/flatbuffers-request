@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -15,21 +17,26 @@ extern thread_local size_t verificationPasses;
 
 namespace {
 constexpr int steps = 16;
-constexpr int trials = 10;
+constexpr int trials = 100;
 void measure(size_t count, const char* scenario, bool reuse, size_t expected,
              auto run) {
   using fbrequest::detail::verificationPasses;
   if (!run()) std::exit(EXIT_FAILURE);
-  verificationPasses = 0;
-  const auto start = std::chrono::steady_clock::now();
-  for (int i = 0; i < trials; ++i)
-    if (!run()) std::exit(EXIT_FAILURE);
-  const auto elapsed = std::chrono::duration<double, std::micro>(
-      std::chrono::steady_clock::now() - start);
-  if (verificationPasses != trials * expected) std::exit(EXIT_FAILURE);
+  std::array<double, 7> samples{};
+  for (double& sample : samples) {
+    verificationPasses = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < trials; ++i)
+      if (!run()) std::exit(EXIT_FAILURE);
+    const auto elapsed = std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now() - start);
+    if (verificationPasses != trials * expected) std::exit(EXIT_FAILURE);
+    sample = elapsed.count() / trials;
+  }
+  std::ranges::sort(samples);
   std::cout << count << ',' << scenario << ',' << (reuse ? "view" : "span")
             << ',' << verificationPasses / trials << ','
-            << elapsed.count() / trials << '\n';
+            << samples[samples.size() / 2] << '\n';
 }
 // Keep source verification and schema construction out of the timed loop.
 // Sparse rows store both end fields so the vtable still spans the schema.

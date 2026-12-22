@@ -300,7 +300,7 @@ bool copiesFaithfully(const reflection::Schema* schema,
   if (table == nullptr) {
     return true;
   }
-  // Valid table fields have distinct vtable offsets, even with explicit
+  // Trusted schemas have distinct, even vtable offsets >= 4, including explicit
   // IDs. Count every declared slot present, including the edited field
   // and its tag. A newer writer may have populated additional slots.
   size_t declared = 0;

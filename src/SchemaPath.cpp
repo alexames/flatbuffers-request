@@ -91,7 +91,7 @@ std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
 std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
     Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
-    std::string* spelling) {
+    std::string* spelling, layout::FieldIndex* fields) {
   const auto invalid = [] {
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
@@ -100,7 +100,7 @@ std::expected<const reflection::Object*, Error> validatePath(
   if (path.empty() && (removing || inserting)) return invalid();
   while (!path.empty()) {
     if (removing && scope->is_struct()) return invalid();
-    const auto* field = fieldAtOffset(scope, path.front());
+    const auto* field = fieldAtOffset(scope, path.front(), fields);
     if (!field || layout::isDiscriminant(field)) {
       if (spelling)
         *spelling += "<offset " + std::to_string(path.front()) + ">";

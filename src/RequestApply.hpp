@@ -12,6 +12,9 @@ struct VectorLimit;
 class BuilderBudget;
 
 namespace fbrequest {
+namespace layout {
+struct FieldIndex;
+}
 
 namespace detail {
 // Validate offsets relative to a patch scope. A successful result names
@@ -19,7 +22,8 @@ namespace detail {
 std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
     Operation operation, std::span<const uint32_t> path,
-    size_t* tableDepth = nullptr, std::string* spelling = nullptr);
+    size_t* tableDepth = nullptr, std::string* spelling = nullptr,
+    layout::FieldIndex* index = nullptr);
 // Recover a canonical path relative to the failing operation's patch.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error);

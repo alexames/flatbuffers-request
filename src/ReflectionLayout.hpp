@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -51,13 +52,40 @@ inline const reflection::Field* discriminatedField(
       std::string(name.substr(0, name.size() - suffix.size())).c_str());
 }
 
+// Bounded per-operation index for repeated path steps. A hit must
+// match both the borrowed object identity and the complete offset.
+// An isolated lookup does not need an index or any allocation.
+struct FieldIndex {
+  struct Entry {
+    const reflection::Object* object = nullptr;
+    const reflection::Field* field = nullptr;
+  };
+  std::array<Entry, 16> entries{};
+};
+
 // The field of `objectDef` at vtable offset (or, in a struct, byte offset)
 // `offset`, or null where it declares none.
 inline const reflection::Field* fieldAtOffset(
-    const reflection::Object* objectDef, uint32_t offset) {
-  for (const auto* fieldDef : *objectDef->fields()) {
-    if (fieldDef->offset() == offset) {
-      return fieldDef;
+    const reflection::Object* objectDef, uint32_t offset,
+    FieldIndex* index = nullptr) {
+  const auto* fields = objectDef->fields();
+  FieldIndex::Entry* slot = nullptr;
+  if (index && fields->size() >= 32) {
+    slot = &index->entries[(offset / 2) % index->entries.size()];
+    if (slot->object == objectDef && slot->field->offset() == offset)
+      return slot->field;
+  }
+  // Fields are sorted by name. When declaration order agrees, the
+  // vtable slot is also the field's position. Always check the hint.
+  if (!objectDef->is_struct() && offset >= 4) {
+    const auto pos = (offset - 4) / 2;
+    if (pos < fields->size() && fields->Get(pos)->offset() == offset)
+      return fields->Get(pos);
+  }
+  for (const auto* field : *fields) {
+    if (field->offset() == offset) {
+      if (slot) *slot = {objectDef, field};
+      return field;
     }
   }
   return nullptr;
