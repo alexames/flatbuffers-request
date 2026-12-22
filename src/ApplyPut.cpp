@@ -45,7 +45,7 @@ static std::optional<std::vector<uint8_t>> buildStructImage(
 // ---------------------------------------------------------------------------
 
 // Builds the vector `fieldDef` names from `elements`, a whole-vector payload
-// the classify pass accepted (see writeStructVectorPayload).
+// the classify pass accepted (complete struct images).
 static uoffset_t createStructVector(FlatBufferBuilder& fbb,
                                     const reflection::Schema* schema,
                                     const reflection::Field* fieldDef,
@@ -56,8 +56,8 @@ static uoffset_t createStructVector(FlatBufferBuilder& fbb,
   fbb.StartVector(elements.size(), size, vectorAlignment(schema, fieldDef));
   for (auto i = elements.size(); i > 0;) {
     std::ranges::fill(image, uint8_t{0});
-    [[maybe_unused]] const auto written =
-        writeStructVectorPayload(schema, structDef, image, elements[--i]);
+    [[maybe_unused]] const auto written = writeStructPayload(
+        schema, structDef, image, {}, elements[--i], StructWrite::Complete);
     assert(written);
     fbb.PushBytes(image.data(), size);
   }
@@ -84,10 +84,9 @@ static uoffset_t applyRequestPut_GenerateStructVectorOffset(
     std::memcpy(image.data(), data + (index * size), size);
   }
   const auto value = payloadFlexRoot(payload.bytes);
-  if (!(payload.inserting
-            ? writeStructVectorPayload(schema, structDef, image, value)
-            : writeStructElementPayload(schema, structDef, image,
-                                        path.subspan(1), value))) {
+  if (!writeStructPayload(
+          schema, structDef, image, path.subspan(1), value,
+          payload.inserting ? StructWrite::Complete : StructWrite::Element)) {
     return 0;
   }
   const auto newSize =
