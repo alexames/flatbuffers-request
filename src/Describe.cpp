@@ -278,8 +278,6 @@ bool tableText(TableParser& parser, const reflection::Schema& schema,
       || !parser.parse(def, std::string_view(out.value).substr(start)))
     return false;
   auto rebuilt = parser.bytes();
-  if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {}))
-    return false;
   auto a = normalized(schema, def, bytes.data(), out.budget);
   auto b = normalized(schema, def, rebuilt.data(), out.budget);
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;

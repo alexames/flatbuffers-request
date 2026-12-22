@@ -503,6 +503,39 @@ TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
   }
 }
 
+TEST(RequestProperties, RejectsOrphanedTagsWhileConstructingTables) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  for (std::string_view value :
+       {"{number_type:Integer}", "{number_type:Integer,number:null}",
+        "{number_vector_type:[Integer]}", "{object:{number_type:Integer}}"}) {
+    SCOPED_TRACE(value);
+    for (auto prefix : {"put object ", "insert object_vector[0] "}) {
+      const auto text = std::string(prefix) + std::string(value);
+      auto result = parse(schema, text);
+      ASSERT_FALSE(result);
+      EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+      EXPECT_EQ(result.error().position, text.find('{'));
+    }
+    const std::string batch =
+        "patch {put i8 1; patch object {put object_vector [{},"
+        + std::string(value) + "]}}";
+    auto nested = parse(schema, batch);
+    ASSERT_FALSE(nested);
+    EXPECT_EQ(nested.error().code, ErrorCode::InvalidValue);
+    EXPECT_EQ(nested.error().operations, (std::vector<size_t>{1, 0}));
+    EXPECT_EQ(nested.error().path, "object_vector");
+    EXPECT_EQ(nested.error().position, batch.find('['));
+  }
+  for (auto text :
+       {"put object {}", "put object {number_type:NONE}",
+        "put object {number_vector_type:[]}",
+        "put object {number_type:Integer,number:{value:3}}",
+        "put object {number_vector_type:[Integer],number_vector:[{}]}"})
+    EXPECT_TRUE(parse(schema, text)) << text;
+}
+
 TEST(RequestProperties, TableScalarsFollowDirectPutRules) {
   std::string bfbs;
   ASSERT_TRUE(test::loadTestSchema(bfbs));
