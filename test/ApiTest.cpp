@@ -291,7 +291,7 @@ TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
   EXPECT_EQ(invalid.error().code, ErrorCode::InvalidPath);
 }
 
-TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
+TEST(PathDiagnostics, ResolvesAndAppendsWithLocalDiagnostics) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
       parser.Parse("table Item { n:int; } union Pick { Item } table Root { "
@@ -299,23 +299,36 @@ TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (std::string_view text :
-       {"list[1].n", "pick.Item.n", "child.child.list", "list", "list.n",
-        "list[1].n x", "pick.Item.n]", "child[0]", "", "unknown"}) {
+  auto list = resolvePath(schema, "list");
+  ASSERT_TRUE(list);
+  auto member = list->append("[1].n");
+  ASSERT_TRUE(member);
+  EXPECT_EQ(member->text(), "list[1].n");
+  EXPECT_EQ(&member->schema(), &schema);
+  EXPECT_EQ(list->append("").error().message, "empty relative path");
+  EXPECT_EQ(list->append("[x]").error().path, "[x]");
+  EXPECT_EQ(list->append("n").error().path, "n");
+  EXPECT_EQ(list->append("[0].unknown.more").error().path, "[0].unknown");
+  auto suffix = list->append("[1]x");
+  ASSERT_FALSE(suffix);
+  EXPECT_EQ(suffix.error().path, "[1]x");
+  EXPECT_EQ(suffix.error().position, 3u);
+  EXPECT_EQ(suffix.error().message, "unexpected text after path");
+  for (auto text : {"", "[x]", "n", "[0].unknown.more"}) {
     SCOPED_TRACE(text);
-    auto probe = resolvePath(schema, text);
-    auto checked = resolvePathChecked(schema, text);
-    ASSERT_EQ(probe.has_value(), checked.has_value());
-    if (probe) {
-      EXPECT_EQ(*probe, *checked);
-      EXPECT_EQ(probe->text(), checked->text());
-    } else {
-      EXPECT_EQ(checked.error().code, ErrorCode::InvalidPath);
-      EXPECT_FALSE(checked.error().message.empty());
-      EXPECT_TRUE(checked.error().position);
-    }
+    auto failed = list->append(text);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(failed.error().position,
+              std::string_view(text).starts_with("[0]") ? 4u : 0u);
   }
-  auto trailing = resolvePathChecked(schema, "list[1].n x");
+  auto child = resolvePath(schema, "child");
+  ASSERT_TRUE(child);
+  auto failed = child->append("list[1].bad.n");
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().path, "list[1].bad");
+  EXPECT_EQ(failed.error().position, 8u);
+  auto trailing = resolvePath(schema, "list[1].n x");
   ASSERT_FALSE(trailing);
   EXPECT_EQ(trailing.error().message, "unexpected text after path");
   EXPECT_EQ(trailing.error().position, 9u);
@@ -325,9 +338,10 @@ TEST(PathDiagnostics, ProbeAndCheckedResolutionAgree) {
   structs.Serialize();
   const auto& rootless =
       *reflection::GetSchema(structs.builder_.GetBufferPointer());
-  EXPECT_FALSE(resolvePath(rootless, "x"));
-  EXPECT_EQ(resolvePathChecked(rootless, "x").error().code,
-            ErrorCode::InvalidSchema);
+  auto unresolved = resolvePath(rootless, "x");
+  ASSERT_FALSE(unresolved);
+  EXPECT_EQ(unresolved.error().code, ErrorCode::InvalidSchema);
+  EXPECT_EQ(unresolved.error().message, "schema needs a root table");
 }
 
 TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
@@ -344,8 +358,7 @@ TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
   auto check = [&](std::string name, size_t start, std::string prefix) {
     SCOPED_TRACE(name);
-    EXPECT_FALSE(resolvePath(schema, name));
-    auto path = resolvePathChecked(schema, name);
+    auto path = resolvePath(schema, name);
     ASSERT_FALSE(path);
     EXPECT_EQ(path.error().path, prefix);
     EXPECT_EQ(path.error().position, start);

@@ -18,9 +18,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   struct members. A name is stored as its value. Bit-flag enums take one
   flag name, as in table JSON; combine flags with a numeric mask.
 
-- `resolvePathChecked` reports the first failing segment and its byte
-  offset. The optional `resolvePath` probe remains available.
-
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
@@ -65,6 +62,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking:** `split`, `Request::fromBytes` and `RequestView::fromBytes`
   return `std::expected<T, Error>` with diagnostics on failure.
   Check the result before borrowing text or request storage.
+
+- **Breaking:** `resolvePath` and `Path::append` return
+  `std::expected<Path, Error>`. Append diagnostics are relative to the
+  argument. `append("")` reports "empty relative path" at byte zero.
+  Failed lookups now build diagnostics, including the failing path when
+  available, so unsuccessful probes may allocate.
 
 - `SchemaBuffer::fromBytes` refuses a `.bfbs` whose type or enum indices
   name missing definitions, or whose structs hold non-struct objects or
