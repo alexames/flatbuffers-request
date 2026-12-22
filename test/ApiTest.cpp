@@ -268,10 +268,49 @@ TEST(Replay, RejectsEmptyStoredIdentityAndMalformedNestedRequests) {
     EXPECT_EQ(result.error().code, ErrorCode::InvalidRequest);
     EXPECT_EQ(readBound(bytes, "other").error().code,
               ErrorCode::SchemaMismatch);
-    if (!empty)
-      EXPECT_EQ(readBound(bytes, "example/1").error().code,
-                ErrorCode::InvalidRequest);
+    if (!empty) {
+      auto nested = readBound(bytes, "example/1");
+      ASSERT_FALSE(nested);
+      EXPECT_EQ(nested.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(nested.error().message,
+                "invalid embedded request: invalid request size");
+      EXPECT_EQ(result.error().message, nested.error().message);
+    }
+    EXPECT_EQ(RequestView::fromBytes(bytes).error().message,
+              "bound request requires readBound or BoundRequestView");
+    EXPECT_EQ(Request::fromBytes(ByteBuffer(bytes.begin(), bytes.end()))
+                  .error()
+                  .message,
+              "bound request requires readBound or BoundRequestView");
   }
+}
+
+TEST(Replay, PreservesLoaderDiagnosticsForOwnedAndBorrowedRequests) {
+  auto check = [](std::span<const uint8_t> bytes, std::string_view message) {
+    auto view = RequestView::fromBytes(bytes);
+    ASSERT_FALSE(view);
+    EXPECT_EQ(view.error().code, ErrorCode::InvalidRequest);
+    EXPECT_EQ(view.error().message, message);
+    auto owner = Request::fromBytes(ByteBuffer(bytes.begin(), bytes.end()));
+    ASSERT_FALSE(owner);
+    EXPECT_EQ(owner.error().code, view.error().code);
+    EXPECT_EQ(owner.error().message, message);
+  };
+  alignas(8) uint8_t buffer[16]{};
+  auto misaligned =
+      RequestView::fromBytes(std::span<const uint8_t>(buffer).subspan(1));
+  ASSERT_FALSE(misaligned);
+  EXPECT_EQ(misaligned.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(misaligned.error().message, "unaligned request storage");
+  check(buffer, "invalid request envelope");
+  flatbuffers::FlatBufferBuilder b;
+  wire::FinishRequestBuffer(b, wire::CreateRequest(b));
+  check({b.GetBufferPointer(), b.GetSize()}, "missing request operation");
+  b.Clear();
+  wire::FinishRequestBuffer(b,
+                            wire::CreateRequest(b, static_cast<Operation>(255),
+                                                wire::CreateDelete(b).Union()));
+  check({b.GetBufferPointer(), b.GetSize()}, "unknown request operation");
 }
 
 TEST(Diagnostics, OwnsDynamicMessagesAndPreservesInvalidReadPaths) {
@@ -1716,7 +1755,10 @@ TEST(PatchComposition, BuilderAppendRetainsChildVerifierDepthLimit) {
   ASSERT_TRUE(child.finish());
   PatchBuilder deep(schema);
   deep.append(child);
-  EXPECT_FALSE(deep.finish());
+  auto tooDeep = deep.finish();
+  ASSERT_FALSE(tooDeep);
+  EXPECT_EQ(tooDeep.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(tooDeep.error().message, "invalid request envelope");
   auto rejected =
       PatchBuilder(schema).put("x", 1).append(deep).remove("bad").finish();
   ASSERT_FALSE(rejected);

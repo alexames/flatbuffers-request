@@ -18,7 +18,7 @@ The 0.7 C++ API removes deprecated entry points and the global
 `serialized` alias. Rebuild callers and use `fbrequest::wire` for generated
 types. The request and replay wire formats are unchanged. See the
 [migration guide](docs/api.md#migrating-from-06) for replacements and
-the new checked copy and edit results.
+the new checked path, text splitting, request loading, copy and edit results.
 
 ## Install (vcpkg)
 

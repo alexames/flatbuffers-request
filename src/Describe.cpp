@@ -89,8 +89,14 @@ void numberText(T number, Text& out) {
 }
 
 // payloadFits has already checked every value against its destination.
-void flexText(flexbuffers::Reference value, Text& out) {
-  if (value.IsString()) {
+void flexText(flexbuffers::Reference value, Text& out,
+              const reflection::Schema& schema, const reflection::Type& type,
+              bool element) {
+  // A shortest decimal for a double at a float midpoint can land on
+  // either side when read directly as float. Print the stored float.
+  if ((element ? type.element() : type.base_type()) == reflection::Float) {
+    numberText(asFloat32(value), out);
+  } else if (value.IsString()) {
     const auto s = value.AsString();
     quote({s.c_str(), s.size()}, out);
   } else if (value.IsBool()) {
@@ -108,10 +114,15 @@ void flexText(flexbuffers::Reference value, Text& out) {
     for (size_t i = 0; i < values.size(); ++i) {
       if (i) out += ',';
       if (map) {
-        quote(value.AsMap().Keys()[i].AsKey(), out);
+        const auto* key = value.AsMap().Keys()[i].AsKey();
+        quote(key, out);
         out += ':';
+        const auto* object = layout::objectOf(&schema, &type);
+        const auto* field = object->fields()->LookupByKey(key);
+        flexText(values[i], out, schema, *field->type(), false);
+      } else {
+        flexText(values[i], out, schema, type, true);
       }
-      flexText(values[i], out);
     }
     out += map ? '}' : ']';
   }
@@ -278,8 +289,6 @@ bool tableText(TableParser& parser, const reflection::Schema& schema,
       || !parser.parse(def, std::string_view(out.value).substr(start)))
     return false;
   auto rebuilt = parser.bytes();
-  if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {}))
-    return false;
   auto a = normalized(schema, def, bytes.data(), out.budget);
   auto b = normalized(schema, def, rebuilt.data(), out.budget);
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
@@ -300,7 +309,7 @@ bool writeText(TableParser& parser, const reflection::Schema& schema,
     if (!payloadFits(&schema, target.field->type(), target.element, value,
                      type == Operation::Insert))
       return false;
-    flexText(value, out);
+    flexText(value, out, path.schema(), *path.field().type(), path.isElement());
     return true;
   }
   if (value.GetType() != flexbuffers::FBT_VECTOR) return false;
