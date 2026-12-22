@@ -124,6 +124,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
   and hard link behavior.
 
+- Typed and wire integer writes to float32 now round once. Previously,
+  conversion through double could change the stored bits. For example,
+  `9007199791611905LL` now stores `0x5a000001` instead of `0x5a000000`.
+  Request descriptions print the resulting float32 at its own precision.
+  For example, `1.1f` formats as `1.1` and `UINT64_MAX` as `1.8446744e+19`.
+
 - Direct float32 writes round decimal text once at the field width.
   Floating fields preserve the sign of `-0` and reject hexadecimal
   integers, consistent with table JSON.
