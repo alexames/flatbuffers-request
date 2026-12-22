@@ -32,7 +32,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The CLI supports `--external-limits` and separate file, document,
   request, builder and binary output caps. `describe` accepts request limits.
   Checked edits and the new `copyBuffer` overloads accept `maxBuilderBytes`
-  for live builder capacity and offset arrays. A reduced `maxOutputBytes`
+  for live builder capacity and offset arrays. Description generation
+  limits formatted bytes with `maxDescriptionBytes` (4 MiB in the external
+  preset) and table round-trip builders with `maxBuilderBytes`. The CLI
+  accepts `--max-description-bytes` with `--describe`. A reduced `maxOutputBytes`
   activates an automatic [construction budget](docs/design.md#edit-budgets).
 
 ### Removed

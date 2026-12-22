@@ -659,6 +659,13 @@ TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
     ASSERT_TRUE(description) << description.error().message;
     auto formatted = description->format();
     SCOPED_TRACE(formatted);
+    Limits limits;
+    limits.maxDescriptionBytes = formatted.size();
+    EXPECT_TRUE(describe(schema, request->view(), limits));
+    --limits.maxDescriptionBytes;
+    auto shortText = describe(schema, request->view(), limits);
+    ASSERT_FALSE(shortText);
+    EXPECT_EQ(shortText.error().code, ErrorCode::ResourceLimit);
     EXPECT_LT(formatted.size(), 200u);
     if (formatted.starts_with("patch {put child.value")) {
       ASSERT_EQ(description->children.size(), 2u);
@@ -681,6 +688,46 @@ TEST(RequestProperties, DescribesNestedOperationsAndEscapesValues) {
     ASSERT_TRUE(before) << before.error().message;
     expectSame(before, edit(schema, input, replay->view()));
     EXPECT_EQ(describe(schema, replay->view()).value().format(), formatted);
+  }
+}
+
+TEST(RequestProperties, BoundsSharedDescriptionAndTableBuilders) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Child { names:[string]; } table Root { c:Child; } "
+                   "root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder b;
+  auto s = b.CreateString(std::string(2048, 'a'));
+  auto names = b.CreateVector(std::vector(2304, s));
+  auto start = b.StartTable();
+  b.AddOffset(4, names);
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+  auto request =
+      put(schema, "c", Value::table({b.GetBufferPointer(), b.GetSize()}));
+  ASSERT_TRUE(request);
+  auto limits = Limits::external();
+  ASSERT_LT(request->bytes().size(), limits.maxRequestBytes);
+  auto expanded = describe(schema, request->view(), limits);
+  ASSERT_FALSE(expanded);
+  EXPECT_EQ(expanded.error().code, ErrorCode::ResourceLimit);
+
+  // A multi-byte codepoint spans the escaping chunk boundary.
+  auto small = parse(schema, "patch {put c {names:[\"" + std::string(1023, 'a')
+                                 + "\\u20AC\"]}}");
+  ASSERT_TRUE(small);
+  limits.maxOutputBytes = 0;
+  auto result = describe(schema, small->view(), limits);
+  ASSERT_TRUE(result);
+  EXPECT_NE(result->format().find("\\u20AC"), std::string::npos);
+  for (size_t bytes : {0u, 4096u}) {
+    limits.maxBuilderBytes = bytes;
+    auto refused = describe(schema, small->view(), limits);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(refused.error().operations, std::vector<size_t>{0});
   }
 }
 

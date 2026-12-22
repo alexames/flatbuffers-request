@@ -22,6 +22,8 @@ struct RequestDescription {
 [[nodiscard]] std::expected<RequestDescription, Error> describe(
     const reflection::Schema& schema, RequestView request);
 // Apply the supplied request byte, operation, path and patch depth limits.
+// Bound format() bytes with maxDescriptionBytes and table builders with
+// maxBuilderBytes. Returns ResourceLimit before publishing a partial result.
 [[nodiscard]] std::expected<RequestDescription, Error> describe(
     const reflection::Schema& schema, RequestView request,
     const Limits& limits);

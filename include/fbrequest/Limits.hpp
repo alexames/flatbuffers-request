@@ -17,11 +17,15 @@ struct Limits {
   // Element bytes per new, replaced or grown vector, including vectors in
   // table payloads. Offset targets and patch scratch are separate.
   uint64_t maxVectorBytes = FLATBUFFERS_MAX_BUFFER_SIZE / 2;
-  // Peak live construction capacity across checked edit/copy builders,
-  // patch intermediates and offset arrays. With a reduced output limit,
-  // nullopt selects eight times that limit (at least 4 KiB). Otherwise
-  // nullopt leaves capacity unrestricted. An explicit zero allows no growth.
+  // Peak live construction capacity across checked edit/copy or description
+  // builders, patch intermediates and offset arrays. With a reduced output (or
+  // description) limit, nullopt selects eight times that limit (at least 4
+  // KiB). Otherwise nullopt leaves capacity unrestricted. An explicit zero
+  // allows no growth.
   std::optional<std::size_t> maxBuilderBytes{};
+
+  // Bytes in the formatted description, including patch syntax.
+  std::size_t maxDescriptionBytes = FLATBUFFERS_MAX_BUFFER_SIZE - 1;
 
   // Starting point for small externally supplied edits. The source,
   // parser allocations and other non-builder storage need separate budgets.
@@ -31,7 +35,8 @@ struct Limits {
             .maxOperations = 64,
             .maxPathDepth = 32,
             .maxPatchDepth = 8,
-            .maxVectorBytes = 1024 * 1024};
+            .maxVectorBytes = 1024 * 1024,
+            .maxDescriptionBytes = 4 * 1024 * 1024};
   }
 };
 }  // namespace fbrequest

@@ -120,7 +120,8 @@ byte count from 0 through 2147483646.
 | `--max-document-bytes N` | The document from a file or stdin |
 | `--max-request-bytes N` | Request text and serialized operation, excluding envelope metadata |
 | `--max-output-bytes N` | Binary output, including envelopes and an unchanged document under `--ignore-missing` |
-| `--max-builder-bytes N` | Live edit builder capacity and offset arrays, including patch intermediates |
+| `--max-description-bytes N` | Formatted text for `--describe`, excluding the final newline |
+| `--max-builder-bytes N` | Live edit or description builder capacity and offset arrays, including patch intermediates |
 
 All applicable caps must pass. Reads stop at the first excess byte.
 The preset also limits requests to 64 KiB, 64 operations, 32 path
@@ -128,8 +129,9 @@ steps and 8 patch levels. Edits use the same preset with a 1 MiB
 per-vector budget and a 4 MiB output budget. A reduced output budget
 sets the builder allowance to eight times that size (minimum 4 KiB)
 unless explicitly overridden. These limits apply to
-bound replay too. Description checks request limits before formatting.
-Text output and overall process memory have no byte cap here.
+bound replay too. The preset caps `--describe` at 4 MiB of text and
+derives its builder allowance from the description cap. Limit failures
+leave stdout empty. Overall process memory remains uncapped.
 Without flags the usual library defaults apply.
 
 Invalid or inapplicable overrides exit with status 2. Limit failures

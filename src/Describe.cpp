@@ -33,8 +33,29 @@ void appendText(const RequestDescription& description, std::string& out) {
   }
 }
 
+struct DescriptionLimit {};
+
+struct Text {
+  std::string& value;
+  size_t& remaining;
+  BuilderBudget* budget;
+
+  void charge(size_t size) {
+    if (size > remaining) throw DescriptionLimit{};
+    remaining -= size;
+  }
+  void operator+=(std::string_view s) {
+    charge(s.size());
+    value += s;
+  }
+  void operator+=(char c) {
+    charge(1);
+    value += c;
+  }
+};
+
 // Escape raw bytes too. Typed string puts can contain invalid UTF-8.
-void quote(std::string_view value, std::string& out) {
+void quote(std::string_view value, Text& out) {
   constexpr std::string_view hex = "0123456789ABCDEF";
   out += '"';
   for (char byte : value) {
@@ -52,7 +73,7 @@ void quote(std::string_view value, std::string& out) {
 }
 
 template <typename T>
-void numberText(T number, std::string& out) {
+void numberText(T number, Text& out) {
   if (!std::isfinite(number)) {
     if (std::signbit(number)) out += '-';
     out += std::isnan(number) ? "nan" : "inf";
@@ -68,7 +89,7 @@ void numberText(T number, std::string& out) {
 }
 
 // payloadFits has already checked every value against its destination.
-void flexText(flexbuffers::Reference value, std::string& out) {
+void flexText(flexbuffers::Reference value, Text& out) {
   if (value.IsString()) {
     const auto s = value.AsString();
     quote({s.c_str(), s.size()}, out);
@@ -101,7 +122,7 @@ void flexText(flexbuffers::Reference value, std::string& out) {
 class TableText {
  public:
   const reflection::Schema& schema;
-  std::string& out;
+  Text& out;
 
   bool object(const reflection::Object& def, const uint8_t* bytes) {
     const auto* table =
@@ -193,8 +214,24 @@ class TableText {
         return object(*layout::objectOf(&schema, &type), data);
       case reflection::String: {
         const auto* text = reinterpret_cast<const String*>(data);
-        return flatbuffers::EscapeString(text->c_str(), text->size(), &out,
-                                         false, false);
+        // Escape bounded chunks so even the temporary string stays small.
+        // Never split a UTF-8 sequence between calls to EscapeString.
+        auto rest = text->string_view();
+        out += '"';
+        std::string escaped;
+        while (!rest.empty()) {
+          size_t n = std::min<size_t>(rest.size(), 1024);
+          while (n && n < rest.size() && (rest[n] & 0xc0) == 0x80) --n;
+          escaped.clear();
+          if (!n
+              || !flatbuffers::EscapeString(rest.data(), n, &escaped, false,
+                                            false))
+            return false;
+          out += std::string_view(escaped).substr(1, escaped.size() - 2);
+          rest.remove_prefix(n);
+        }
+        out += '"';
+        return true;
       }
       case reflection::Bool:
         out += *data ? "true" : "false";
@@ -218,36 +255,38 @@ class TableText {
 
 // Compare stored fields and values after a JSON round trip. Use copies
 // in a common field order, independent of vtable and string sharing.
-ByteBuffer normalized(const reflection::Schema& schema,
-                      const reflection::Object& def, const uint8_t* bytes) {
-  FlatBufferBuilder b;
-  auto offset = copyTableDeep(b, &schema, &def, GetAnyRoot(bytes), {false});
+flatbuffers::DetachedBuffer normalized(const reflection::Schema& schema,
+                                       const reflection::Object& def,
+                                       const uint8_t* bytes,
+                                       BuilderBudget* budget) {
+  FlatBufferBuilder b(1024, budget);
+  auto offset =
+      copyTableDeep(b, &schema, &def, GetAnyRoot(bytes), {false, budget});
   b.Finish(Offset<Table>(offset));
-  return {b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()};
+  return b.Release();
 }
 
 bool tableText(TableParser& parser, const reflection::Schema& schema,
                const reflection::Object& def, std::span<const uint8_t> bytes,
-               std::string& out) {
+               Text& out) {
   std::vector<PayloadWord> storage;
   bytes = alignPayload(bytes, storage);
   if (!verifyTableBuffer(&schema, &def, bytes, {})) return false;
-  std::string json;
-  if (!TableText{schema, json}.object(
+  const auto start = out.value.size();
+  if (!TableText{schema, out}.object(
           def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
-      || !parser.parse(def, json))
+      || !parser.parse(def, std::string_view(out.value).substr(start)))
     return false;
   auto rebuilt = parser.bytes();
-  if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {})
-      || normalized(schema, def, bytes.data())
-             != normalized(schema, def, rebuilt.data()))
+  if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {}))
     return false;
-  out += json;
-  return true;
+  auto a = normalized(schema, def, bytes.data(), out.budget);
+  auto b = normalized(schema, def, rebuilt.data(), out.budget);
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
 bool writeText(TableParser& parser, const Path& path, Operation type,
-               const void* op, std::string& out) {
+               const void* op, Text& out) {
   std::vector<PayloadWord> storage;
   const auto bytes = alignPayload(wireWrite(type, op).bytes(), storage);
   const auto* def = path.object();
@@ -282,12 +321,28 @@ bool writeText(TableParser& parser, const Path& path, Operation type,
 std::expected<RequestDescription, Error> describeOperation(
     TableParser& parser, const reflection::Schema& schema,
     const reflection::Object* scope, std::string prefix, Operation type,
-    const void* op) {
+    const void* op, size_t& remaining, BuilderBudget* budget) try {
   RequestDescription result{type, {}, {}, {}};
   const auto node = decodeOperation(type, op);
   auto target = validatePath(&schema, scope, type, operationPath(node.offsets),
                              nullptr, &result.path);
   if (!target) return std::unexpected(target.error());
+  Text out{result.value, remaining, budget};
+  out.charge(result.path.size());
+  // Include exactly the punctuation and keywords emitted by appendText.
+  switch (type) {
+    case Operation::Put:
+      out.charge(sizeof("put  ") - 1);
+      break;
+    case Operation::Insert:
+      out.charge(sizeof("insert  ") - 1);
+      break;
+    case Operation::Delete:
+      out.charge(sizeof("delete ") - 1);
+      break;
+    default:
+      out.charge(sizeof("patch {}") - 1 + !result.path.empty());
+  }
   if (!result.path.empty()) {
     if (!prefix.empty()) prefix += '.';
     prefix += result.path;
@@ -297,7 +352,7 @@ std::expected<RequestDescription, Error> describeOperation(
     if (!path || result.path.empty())
       return std::unexpected(
           Error{ErrorCode::InvalidPath, "put needs a named target"});
-    if (!writeText(parser, *path, type, op, result.value)) {
+    if (!writeText(parser, *path, type, op, out)) {
       Error error{
           ErrorCode::InvalidValue,
           "invalid payload or value cannot be represented without loss"};
@@ -307,9 +362,10 @@ std::expected<RequestDescription, Error> describeOperation(
   } else if (type == Operation::Patch) {
     const auto* patch = node.patch;
     for (uoffset_t i = 0; i < patch->updates()->size(); ++i) {
-      auto child = describeOperation(parser, schema, *target, prefix,
-                                     patch->updates_type()->Get(i),
-                                     patch->updates()->Get(i));
+      if (i) out.charge(2);
+      auto child = describeOperation(
+          parser, schema, *target, prefix, patch->updates_type()->Get(i),
+          patch->updates()->Get(i), remaining, budget);
       if (!child) {
         child.error().operations.insert(child.error().operations.begin(), i);
         return std::unexpected(std::move(child.error()));
@@ -318,6 +374,12 @@ std::expected<RequestDescription, Error> describeOperation(
     }
   }
   return result;
+} catch (const DescriptionLimit&) {
+  return std::unexpected(
+      Error{ErrorCode::ResourceLimit, "description exceeds byte limit"});
+} catch (const BuilderBudget::Exceeded&) {
+  return std::unexpected(Error{ErrorCode::ResourceLimit,
+                               "description builder exceeds byte limit"});
 }
 }  // namespace
 
@@ -347,9 +409,13 @@ std::expected<RequestDescription, Error> describe(
     detail::locateError(schema, request, *error);
     return std::unexpected(std::move(*error));
   }
-  TableParser parser(schema, true);
-  return describeOperation(parser, schema, schema.root_table(), {},
-                           request.operation(),
-                           request.serialized().operation());
+  size_t remaining = limits.maxDescriptionBytes;
+  auto construction = limits;
+  construction.maxOutputBytes = remaining;
+  BuilderBudget storage(construction);
+  TableParser parser(schema, true, storage.active());
+  return describeOperation(
+      parser, schema, schema.root_table(), {}, request.operation(),
+      request.serialized().operation(), remaining, storage.active());
 }
 }  // namespace fbrequest

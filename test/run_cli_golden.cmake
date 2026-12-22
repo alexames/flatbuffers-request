@@ -243,8 +243,12 @@ if(MODE STREQUAL "file")
   set(line "patch {insert i32_vector[0] 7; patch {put i8 99}}")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 "${line}"
                   OUTPUT_FILE "${bound}" COMMAND_ERROR_IS_FATAL ANY)
+  string(LENGTH "${line}" description_bytes)
+  math(EXPR shorter "${description_bytes}-1")
+  expect_file_failure(1 --max-description-bytes "${shorter}" --describe matcher/1 "${bound}")
+  expect_file_failure(2 --max-description-bytes 100 "${REQUEST}" "${document}")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --describe matcher/1 "${bound}"
-                  OUTPUT_VARIABLE formatted COMMAND_ERROR_IS_FATAL ANY)
+                  --max-description-bytes "${description_bytes}" OUTPUT_VARIABLE formatted COMMAND_ERROR_IS_FATAL ANY)
   if(NOT formatted STREQUAL "${line}\n")
     message(FATAL_ERROR "Unexpected description: ${formatted}")
   endif()

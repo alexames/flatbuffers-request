@@ -1047,6 +1047,10 @@ bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
   const auto& schema = schema_;
   if (!parser_) {
     parser_ = std::make_unique<flatbuffers::Parser>();
+    if (allocator_) {
+      flatbuffers::FlatBufferBuilder builder(1024, allocator_);
+      parser_->builder_.Swap(builder);
+    }
     parser_->opts.require_json_eof = requireEnd_;
     if (!prepareTableParser(*parser_, schema)) return false;
   }
