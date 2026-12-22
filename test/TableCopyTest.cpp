@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -1062,6 +1063,24 @@ TEST(CopyFidelity, CountsPopulatedSlotsWithExplicitFieldIds) {
         EXPECT_EQ(fbrequest::edit(schema, bytes, "delete a").has_value(),
                   !newer);
       }
+}
+
+TEST(CopyFidelity, InspectsRepeatedWideTableSteps) {
+  flatbuffers::Parser parser;
+  std::string definition = "table R { x39:R; x38:int;";
+  for (int i = 37; i >= 0; --i) definition += "x" + std::to_string(i) + ":int;";
+  definition += "} root_type R;";
+  ASSERT_TRUE(parser.Parse(definition.c_str()));
+  ASSERT_TRUE(parser.Parse("{x39:{x39:{x38:17}}}"));
+  const fbrequest::ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto value = fbrequest::get(schema, input, "x39.x39.x38");
+  ASSERT_TRUE(value);
+  EXPECT_EQ(std::get<int64_t>(value->value), 17);
 }
 
 TEST(CopyFidelity, RepeatedWideLookupsKeepObjectAndOffsetIdentity) {

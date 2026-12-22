@@ -239,8 +239,10 @@ std::optional<Error> chargeChildren(Limits& remaining,
 void locateChild(const reflection::Schema& schema,
                  std::span<const uint32_t> prefix,
                  const std::vector<Update>& updates, Error& error) {
-  auto scope = detail::validatePath(&schema, schema.root_table(),
-                                    Operation::Patch, prefix);
+  layout::FieldIndex lookup;
+  auto scope =
+      detail::validatePath(&schema, schema.root_table(), Operation::Patch,
+                           prefix, nullptr, nullptr, &lookup);
   auto* children = &updates;
   for (auto index : error.operations) {
     if (!scope || !scope->object) return;
@@ -252,7 +254,7 @@ void locateChild(const reflection::Schema& schema,
                                              : child.AsDelete()->offsets;
     error.path.clear();
     scope = detail::validatePath(&schema, scope->object, child.type, offsets,
-                                 nullptr, &error.path);
+                                 nullptr, &error.path, &lookup);
     if (!patch) break;
     children = &patch->updates;
   }

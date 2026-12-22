@@ -83,8 +83,7 @@ struct FieldIndex {
 // indexed entry first preserves the original name-ordered scan result.
 // Struct byte offsets, gaps and invalid hints fall back to that scan.
 inline const reflection::Field* fieldAtOffset(
-    const reflection::Object* objectDef, uint32_t offset,
-    FieldIndex* index = nullptr) {
+    const reflection::Object* objectDef, uint32_t offset, FieldIndex* index) {
   const auto* fields = objectDef->fields();
   if (!objectDef->is_struct() && offset >= 4 && offset % 2 == 0) {
     const auto pos = (offset - 4) / 2;

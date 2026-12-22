@@ -180,7 +180,8 @@ bool writeStructPayload(const reflection::Schema* schema,
            and writeStructMap(schema, structDef, image, value.AsMap());
   }
   return writeStructField(
-      schema, fbrequest::layout::fieldAtOffset(structDef, path.front()), image,
+      schema,
+      fbrequest::layout::fieldAtOffset(structDef, path.front(), nullptr), image,
       path.subspan(1), value);
 }
 

@@ -588,6 +588,7 @@ DecodedOperation decodeOperation(Operation type, const void* op) {
 // work even if the request failed the path-length check itself.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error) {
+  layout::FieldIndex lookup;
   const auto* scope = schema.root_table();
   auto type = request.operation();
   const auto* op = request.serialized().operation();
@@ -599,7 +600,8 @@ void locateError(const reflection::Schema& schema, RequestView request,
         || index >= patch->updates_type()->size())
       return;
     const auto target =
-        validatePath(&schema, scope, type, operationPath(patch->offsets()));
+        validatePath(&schema, scope, type, operationPath(patch->offsets()),
+                     nullptr, nullptr, &lookup);
     if (!target || !target->object) return;
     scope = target->object;
     const auto i = static_cast<uoffset_t>(index);
@@ -615,7 +617,7 @@ void locateError(const reflection::Schema& schema, RequestView request,
   constexpr size_t maxSteps = 256;
   const auto target = validatePath(&schema, scope, type,
                                    path.first(std::min(path.size(), maxSteps)),
-                                   nullptr, &error.path);
+                                   nullptr, &error.path, &lookup);
   if (path.size() > maxSteps) {
     error.path += "...";
     return;

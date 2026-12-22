@@ -62,9 +62,8 @@ struct SchemaPath : Destination {
 // An empty path targets the scope itself and has no terminal field.
 std::expected<Destination, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path,
-    size_t* tableDepth = nullptr, std::string* spelling = nullptr,
-    layout::FieldIndex* fields = nullptr);
+    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
+    std::string* spelling, layout::FieldIndex* fields);
 
 // Consume the path prefix, leaving request delimiters for the caller.
 // Check write permissions on the returned destination.
