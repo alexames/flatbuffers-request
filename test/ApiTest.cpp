@@ -716,9 +716,9 @@ TEST(RequestValidation, BoundsSharedVectorVisitsAndContainerDepth) {
   oddKeys[start - 2 * width] = 3;
   EXPECT_FALSE(detail::FlexShape(oddKeys).valid());
 
-  // Every use of a shared child counts towards one entry per byte. A
-  // flat vector spends about two bytes per entry, so eight uses of a
-  // wide child exceed the budget.
+  // Every use of a shared child counts towards one entry per byte. This
+  // child spends three bytes per entry, so even a few uses of it exceed
+  // the budget.
   flexbuffers::Builder builder;
   auto outer = builder.StartVector();
   auto inner = builder.StartVector();
@@ -729,6 +729,76 @@ TEST(RequestValidation, BoundsSharedVectorVisitsAndContainerDepth) {
   builder.EndVector(outer, false, false);
   builder.Finish();
   EXPECT_FALSE(detail::verifyFlexBuffer(builder.GetBuffer()));
+}
+
+namespace {
+void putUint(ByteBuffer& bytes, size_t pos, uint64_t value, size_t width) {
+  for (size_t i = 0; i < width; ++i)
+    bytes[pos + i] = static_cast<uint8_t>(value >> (8 * i));
+}
+}  // namespace
+
+// The library checks a key by scanning past zero bytes and loops over
+// every element of each distinct key vector, even overlapping ones. The
+// walk charges both and requires each key to end inside the buffer.
+TEST(RequestValidation, BoundsKeyVerificationWork) {
+  // No zero byte follows the key at offset 0.
+  const ByteBuffer unterminated{'a', 1, 2, 1, 1, 1, 5, 4, 2, 36, 1};
+  EXPECT_FALSE(detail::verifyFlexBuffer(unterminated));
+
+  // A root key vector whose keys start at successive bytes of one run of
+  // zeros, so the library would scan the rest of the run for each key.
+  constexpr size_t run = 4096;
+  constexpr size_t count = run / 4 + 1;
+  ByteBuffer scan(run + 4 + 4 * count + 6, 0);
+  putUint(scan, run, count, 4);
+  for (size_t i = 0; i < count; ++i)
+    putUint(scan, run + 4 + 4 * i, run + 4 + 4 * i - i, 4);
+  putUint(scan, run + 4 + 4 * count, 4 * count, 4);
+  scan[scan.size() - 2] = (flexbuffers::FBT_VECTOR_KEY << 2) | 2;
+  scan[scan.size() - 1] = 4;
+  EXPECT_FALSE(detail::FlexShape(scan).valid());
+  // With few enough keys, the same layout fits the budget.
+  ByteBuffer few(run + 4 + 4 + 6, 0);
+  putUint(few, run, 1, 4);
+  putUint(few, run + 4, run + 4 - run / 2, 4);
+  putUint(few, run + 8, 4, 4);
+  few[few.size() - 2] = (flexbuffers::FBT_VECTOR_KEY << 2) | 2;
+  few[few.size() - 1] = 4;
+  EXPECT_TRUE(detail::FlexShape(few).valid());
+
+  // Many key vectors whose lengths and offsets overlap in one region of
+  // equal words, each claiming about half of the region.
+  constexpr size_t words = 4096;
+  constexpr size_t length = (words / 2 & ~size_t{3}) | 1;
+  constexpr size_t first = length / 4 + 1;
+  constexpr size_t children = words - 1 - length - first;
+  constexpr size_t start = 4 * words + 4;
+  ByteBuffer overlap(start + 5 * children + 6, 0);
+  for (size_t w = 0; w < words; ++w) putUint(overlap, 4 * w, length, 4);
+  putUint(overlap, 4 * words, children, 4);
+  for (size_t i = 0; i < children; ++i) {
+    const auto slot = start + 4 * i;
+    putUint(overlap, slot, slot - (4 * (first + i) + 4), 4);
+    overlap[start + 4 * children + i] = (flexbuffers::FBT_VECTOR_KEY << 2) | 2;
+  }
+  putUint(overlap, start + 5 * children, 5 * children, 4);
+  overlap[overlap.size() - 2] = (flexbuffers::FBT_VECTOR << 2) | 2;
+  overlap[overlap.size() - 1] = 4;
+  EXPECT_FALSE(detail::FlexShape(overlap).valid());
+
+  // Builder output that shares keys and key vectors among many maps.
+  flexbuffers::Builder shared(256, flexbuffers::BUILDER_FLAG_SHARE_ALL);
+  auto list = shared.StartVector();
+  for (int i = 0; i < 1000; ++i) {
+    auto map = shared.StartMap();
+    shared.Int("identifier", i);
+    shared.Int("timestamp", i);
+    shared.EndMap(map);
+  }
+  shared.EndVector(list, false, false);
+  shared.Finish();
+  EXPECT_TRUE(detail::verifyFlexBuffer(shared.GetBuffer()));
 }
 
 // FlatBuffers 25.12 leaves its nesting counter raised after each hit on a
@@ -768,8 +838,8 @@ TEST(RequestValidation, AcceptsManyReferencesToSharedChildren) {
     builder.Finish();
     std::vector<uint8_t> seen;
     EXPECT_EQ(detail::verifyFlexBuffer(builder.GetBuffer(), seen), width == 2);
-    // The library verifier visits each distinct value once: the map, its
-    // keys vector, 200 keys and the two shared vectors.
+    // The tracked verifier marks each distinct value: the map, its keys
+    // vector, 200 keys and the two shared vectors.
     if (width == 2)
       EXPECT_EQ(std::ranges::count_if(seen, [](auto mark) { return mark; }),
                 204);

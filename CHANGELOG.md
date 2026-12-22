@@ -204,8 +204,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   output share one verifier. A shared child counts each time it is used
   towards a limit of one map or vector entry per encoded byte, so payloads
   that share wide vectors many times now fail with `InvalidValue`, or fail
-  `verifyBuffer` for documents. Shared strings, keys and typed vectors are
-  not limited, and the 64-level nesting limit is unchanged.
+  `verifyBuffer` for documents. Keys must end inside the buffer, and the
+  key work the verifier would spend is bounded in the same way. Builder
+  output that shares strings, keys or key vectors still verifies, and the
+  64-level nesting limit is unchanged.
 
 - Reject malformed FlexBuffers maps with unequal key and value counts.
   Describing them could crash and edits could silently drop values.
