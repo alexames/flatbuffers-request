@@ -2668,7 +2668,7 @@ TEST_F(StructVectorTest, RefusesAWholeVectorOfAnotherShape) {
            withTail("[]", "4"),
            withTail("1", "4"),
            R"(put marker_vector [{"on": 2, "color": 0}])",
-           R"(put marker_vector [{"on": true, "color": "Blue"}])",
+           R"(put marker_vector [{"on": true, "color": "Purple"}])",
            R"(put marker_vector [{"on": true, "color": 256}])",
            wide("[-1, 0]", "[0, 0]"),
            wide("[18446744073709551616, 0]", "[0, 0]"),
@@ -2712,7 +2712,7 @@ TEST_F(StructVectorTest, RefusesAnElementValueOfTheWrongKind) {
            "put struct_vector[0].ui64 -1",
            "put struct_vector[0].ui64 18446744073709551616",
            "put marker_vector[0].on 2",
-           R"(put marker_vector[0].color "Blue")",
+           R"(put marker_vector[0].color "Purple")",
            "put marker_vector[0].color 256",
        }) {
     EXPECT_FALSE(parses(request)) << request;

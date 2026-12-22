@@ -64,10 +64,14 @@ patch       = "patch"  [ path ] "{" [ operation { ";" operation } ] "}" ;
 
 path        = segment { "." segment } ;
 segment     = field-name [ "[" index "]" ] [ "." union-member ] ;
-value       = json-scalar | json-string | json-object | json-array ;
+value       = json-scalar | json-string | json-object | json-array
+            | enum-name ;
 ```
 
-`field-name` and `union-member` are identifiers from the target schema. `index`
+`field-name` and `union-member` are identifiers from the target schema.
+`enum-name` is a bare identifier declared by the enum a value is written to,
+anywhere a scalar of that enum is expected, including list elements and
+struct members. `index`
 is a non-negative decimal integer that fits 32 bits; a sign, a bracket that does
 not hold a whole index, and an index into something that is not a vector or an
 array are refused. Put, insert and delete require whitespace before the path. Put and insert require

@@ -453,8 +453,11 @@ bool takeEnumName(const reflection::Enum& enumDef, std::string_view name,
                   flexbuffers::Builder& builder) {
   for (const auto* member : *enumDef.values()) {
     if (member->name()->string_view() != name) continue;
+    // Encode exactly as the same numeral: Int through INT64_MAX, and UInt
+    // only for a ulong value past it, which reflection stores wrapped.
     const auto value = member->value();
-    if (enumDef.underlying_type()->base_type() == reflection::ULong)
+    if (enumDef.underlying_type()->base_type() == reflection::ULong
+        && value < 0)
       builder.UInt(static_cast<uint64_t>(value));
     else
       builder.Int(value);
