@@ -13,9 +13,30 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/PayloadLexer.hpp"
+#include "src/RequestApply.hpp"
 #include "test_schema_generated.h"
 
 namespace {
+TEST(PayloadLexer, PreservesNumericSpellingAndStopsAtDelimiters) {
+  for (std::string_view spelling :
+       {"-0.0", "+1e-3", "0xff", "-inf", "nan", "18446744073709551615"}) {
+    const auto input = std::string(spelling) + ", next";
+    std::string_view rest = input;
+    auto number = fbrequest::detail::takeNumeral(rest);
+    ASSERT_TRUE(number);
+    EXPECT_EQ(number->spelling, spelling);
+    EXPECT_EQ(number->hex, spelling == "0xff");
+    EXPECT_EQ(number->fractional, spelling == "-0.0" || spelling == "+1e-3");
+    EXPECT_EQ(rest, ", next");
+  }
+  for (std::string_view bad : {"0x", "1e+", "5..", "5abc", "-", "+.", "infX"}) {
+    auto remaining = bad;
+    EXPECT_FALSE(fbrequest::detail::takeNumeral(remaining));
+    EXPECT_EQ(remaining, bad);
+  }
+}
+
 TEST(RequestProperties, ReplayedBatchesMatchTypedAndSequentialEdits) {
   std::string bfbs;
   ASSERT_TRUE(fbrequest::test::loadTestSchema(bfbs));
@@ -142,6 +163,153 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
     } else {
       EXPECT_EQ(into.error().code, expected.error().code);
     }
+  }
+}
+
+TEST(RequestProperties, TypedStructDepthMatchesWireVerification) {
+  for (int depth : {64, 65, 70}) {
+    SCOPED_TRACE(depth);
+    std::string definition = "struct L0 { x:int; }";
+    auto value = Value::structure({{"x", 1}});
+    std::string text = "{x:1}";
+    for (int i = 1; i < depth; ++i) {
+      definition += "struct L" + std::to_string(i) + " { a:L"
+                    + std::to_string(i - 1) + "; }";
+      value = Value::structure({{"a", value}});
+      text = "{a:" + text + "}";
+    }
+    auto name = "L" + std::to_string(depth - 1);
+    definition +=
+        "table R { s:" + name + "; items:[" + name + "]; } root_type R;";
+    flatbuffers::Parser parser;
+    ASSERT_TRUE(parser.Parse(definition.c_str()));
+    ASSERT_TRUE(parser.Parse("{}"));
+    ByteBuffer input(
+        parser.builder_.GetBufferPointer(),
+        parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+    parser.Serialize();
+    const auto& schema =
+        *reflection::GetSchema(parser.builder_.GetBufferPointer());
+    for (bool inserting : {false, true}) {
+      auto typed = inserting ? insert(schema, "items[0]", value)
+                             : put(schema, "s", value);
+      auto parsed =
+          parse(schema, (inserting ? "insert items[0] " : "put s ") + text);
+      ASSERT_EQ(typed.has_value(), depth == 64);
+      ASSERT_EQ(typed.has_value(), parsed.has_value());
+      if (typed) {
+        EXPECT_TRUE(edit(schema, input, typed->view()));
+        EXPECT_TRUE(describe(schema, typed->view()));
+      } else
+        EXPECT_EQ(typed.error().code, ErrorCode::InvalidValue);
+    }
+  }
+}
+
+TEST(RequestProperties, OwnedStructsMergeAndReplaceWithoutNativeLayout) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "struct Pair { data:[byte:2]; } struct P { n:short; pair:Pair; } table R "
+      "{ ps:[P]; p:P; xs:[int]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto make = [] {
+    std::string key = "n";
+    int values[]{2, 3};
+    auto item = Value::structure(
+        {{key, 1}, {"pair", Value::structure({{"data", std::span{values}}})}});
+    key.clear();
+    values[0] = 99;
+    return item;
+  };
+  const auto item = make();
+  const std::array prefix{7};
+  auto merge = Value::structure(
+      {{"pair", Value::structure({{"data", std::span{prefix}}})}});
+  auto typed = PatchBuilder(schema)
+                   .put("p", item)
+                   .put("ps", Value::structures({item}))
+                   .put("ps[0]", merge)
+                   .insert("ps[0]", item)
+                   .finish();
+  ASSERT_TRUE(typed);
+  auto expected = edit(
+      schema, input,
+      "patch {put p {n:1,pair:{data:[2,3]}}; put ps [{n:1,pair:{data:[2,3]}}]; "
+      "put ps[0] {pair:{data:[7]}}; insert ps[0] {n:1,pair:{data:[2,3]}}}");
+  ASSERT_TRUE(expected);
+  flatbuffers::FlatBufferBuilder scratch;
+  checkRequest(schema, input, {}, expected, typed, scratch);
+  checkRequest(schema, input, {}, expected,
+               PatchBuilder(schema).append(typed->view()).finish(), scratch);
+  auto empty = put(schema, "ps", Value::structures({}));
+  ASSERT_TRUE(empty);
+  expectSame(edit(schema, *expected, empty->view()),
+             edit(schema, *expected, "put ps []"));
+  EXPECT_TRUE(put(schema, "ps[0]", Value::structure({})));
+  EXPECT_FALSE(put(schema, "p", Value::structure({})));
+  EXPECT_FALSE(put(schema, "xs", Value::structures({})));
+  EXPECT_FALSE(put(schema, "ps", Value::structures({1})));
+  EXPECT_FALSE(put(schema, "ps", Value::structures({merge})));
+  for (auto bad : {Value::table({}), Value::tables({})}) {
+    auto member = put(schema, "p", Value::structure({{"n", 1}, {"pair", bad}}));
+    ASSERT_FALSE(member);
+    EXPECT_EQ(member.error().code, ErrorCode::InvalidValue);
+    auto element = put(schema, "ps", Value::structures({bad, item}));
+    ASSERT_FALSE(element);
+    EXPECT_EQ(element.error().code, ErrorCode::InvalidValue);
+  }
+  EXPECT_FALSE(insert(schema, "ps[0]", merge));
+  EXPECT_FALSE(
+      insert(schema, "ps[0]",
+             Value::structure(
+                 {{"n", 1},
+                  {"pair", Value::structure({{"data", std::span{prefix}}})}})));
+  for (auto bad :
+       {Value::structure({{"n", 1}, {"n", 2}}),
+        Value::structure({{"n", 40000}}), Value::structure({{"other", 1}}),
+        Value::structure({{std::string("n\0x", 3), 1}}),
+        Value::structure(
+            {{"pair", Value::structure({{"data", std::span{prefix}},
+                                        {"data", std::span{prefix}}})}})}) {
+    auto refused = put(schema, "p", bad);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, ErrorCode::InvalidValue);
+  }
+}
+
+TEST(RequestProperties, InPlaceRejectsOutOfRangeWireScalarsWithoutTruncating) {
+  flatbuffers::Parser producer;
+  ASSERT_TRUE(producer.Parse("table R { x:int; xs:[int]; } root_type R;"));
+  producer.Serialize();
+  const auto& wide =
+      *reflection::GetSchema(producer.builder_.GetBufferPointer());
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table R { x:byte; xs:[byte]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{x:1,xs:[2]}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto text : {"put x 256", "put xs[0] 256"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(wide, text);
+    ASSERT_TRUE(request);
+    auto result = edit(schema, input, request->view());
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::Refused);
+    auto document = input;
+    auto applied = editInPlace(schema, document, request->view());
+    ASSERT_TRUE(applied);
+    EXPECT_FALSE(*applied);
+    EXPECT_EQ(document, input);
   }
 }
 
@@ -1060,6 +1228,342 @@ TEST(RequestProperties, RetainsExplicitDefaultsInTableJson) {
   EXPECT_EQ(result->format(), R"(patch {put child {"n":0}})");
 }
 
+using fbrequest::detail::PatchMode;
+
+void compareErrors(const Error& expected, const Error& actual) {
+  EXPECT_EQ(expected.code, actual.code);
+  EXPECT_EQ(expected.message, actual.message);
+  EXPECT_EQ(expected.position, actual.position);
+  EXPECT_EQ(expected.operations, actual.operations);
+  EXPECT_EQ(expected.path, actual.path);
+}
+
+ByteBuffer contents(const flatbuffers::FlatBufferBuilder& builder) {
+  if (!builder.GetSize()) return {};
+  auto* p = builder.GetCurrentBufferPointer();
+  return {p, p + builder.GetSize()};
+}
+
+// Replay identical bytes through owning, checked destination and trusted
+// builder APIs. The last permits a different layout and has no edit limits.
+void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
+                  RequestView request, EditOptions options) {
+  const auto before = input;
+  auto source = DocumentView::fromBytes(schema, input);
+  ASSERT_TRUE(source);
+  auto reference = fbrequest::detail::editWithMode(*source, request, options,
+                                                   PatchMode::Sequential);
+  auto actual = edit(*source, request, options);
+  ASSERT_EQ(reference.has_value(), actual.has_value());
+  if (actual) {
+    auto a = copyBuffer(schema, *reference);
+    auto b = copyBuffer(schema, *actual);
+    ASSERT_TRUE(a && b);
+    EXPECT_EQ(*a, *b);
+  } else
+    compareErrors(reference.error(), actual.error());
+  flatbuffers::FlatBufferBuilder a, b;
+  a.CreateString("existing");
+  b.CreateString("existing");
+  const auto sentinel = contents(a);
+  auto ordered = fbrequest::detail::editIntoWithMode(
+      a, *source, request, options, PatchMode::Sequential);
+  auto optimized = editInto(b, *source, request, options);
+  ASSERT_EQ(ordered.has_value(), reference.has_value());
+  ASSERT_EQ(optimized.has_value(), actual.has_value());
+  if (optimized) {
+    EXPECT_EQ(contents(a), *reference);
+    EXPECT_EQ(contents(b), *actual);
+  } else {
+    compareErrors(reference.error(), ordered.error());
+    compareErrors(actual.error(), optimized.error());
+    // Bounded edits are staged. Unbounded destinations are scratch
+    // on failure and their layout is not a result of the operation.
+    if (options.limits.maxBuilderBytes
+        || options.limits.maxOutputBytes < Limits{}.maxOutputBytes) {
+      EXPECT_EQ(contents(a), sentinel);
+      EXPECT_EQ(contents(b), sentinel);
+    } else if (actual.error().code == ErrorCode::NotStored) {
+      EXPECT_EQ(a.GetSize(), 0u);
+      EXPECT_EQ(b.GetSize(), 0u);
+    }
+  }
+  a.Clear();
+  b.Clear();
+  a.CreateString("existing");
+  b.CreateString("existing");
+  auto* root = flatbuffers::GetAnyRoot(input.data());
+  auto seq = fbrequest::detail::tryApplyRequestGrowingWithin(
+      a, &schema, root, &request.serialized(), options.useStringPooling,
+      std::numeric_limits<uint64_t>::max(), nullptr, nullptr, nullptr,
+      PatchMode::Sequential);
+  auto fast = tryApplyRequest(b, &schema, root, &request.serialized(),
+                              options.useStringPooling);
+  ASSERT_EQ(seq.outcome, fast.outcome);
+  if (fast.outcome != ApplyOutcome::Applied) {
+    EXPECT_EQ(contents(a), sentinel);
+    EXPECT_EQ(contents(b), sentinel);
+    EXPECT_TRUE(seq.root.IsNull() && fast.root.IsNull());
+  } else {
+    finishBuffer(a, schema, seq.root);
+    finishBuffer(b, schema, fast.root);
+    auto left = copyBuffer(schema, contents(a));
+    auto right = copyBuffer(schema, contents(b));
+    ASSERT_TRUE(left && right);
+    EXPECT_EQ(*left, *right);
+  }
+  EXPECT_EQ(input, before);
+}
+
+void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
+                  std::string_view text, EditOptions options = {}) {
+  SCOPED_TRACE(text);
+  auto request = parse(schema, text);
+  ASSERT_TRUE(request) << toString(request.error());
+  comparePatch(schema, input, request->view(), options);
+}
+
+TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+ table Child { a:string; b:string; }
+ table Root { a:int; b:int; c:int; child:Child; nums:[int]; }
+ root_type Root;
+ )"));
+  ASSERT_TRUE(
+      parser.Parse(R"({a:1,b:2,c:3,child:{a:"old"},nums:[1,2,3,4,5]})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  // Batch and slice each avoid a full 1 KiB builder. Child and final
+  // writes save offset storage whose size depends on the platform.
+  struct BudgetCase {
+    std::string_view text;
+    size_t minimumSaving;
+  };
+  constexpr BudgetCase cases[]{
+      {"patch {put a 7; put b 8}", 1024},
+      {R"(patch child {put a "x"; put b "y"})", sizeof(flatbuffers::uoffset_t)},
+      {"patch {put nums[0] 7; put nums[2] 8}", 0},
+      {"patch {delete b; put a 9}", sizeof(flatbuffers::uoffset_t)},
+      {"patch {put a 9; delete b}", sizeof(flatbuffers::uoffset_t)},
+      {"patch {delete nums[1]; delete nums[1]}", 1024}};
+  for (const auto& [text, minimumSaving] : cases) {
+    comparePatch(schema, input, text);
+    EditOptions limited;
+    // The batch builds the final table in one allocation. The reference
+    // can exhaust storage in a different operation, so compare the category.
+    auto request = parse(schema, text);
+    auto source = DocumentView::fromBytes(schema, input);
+    ASSERT_TRUE(request && source);
+    limited.limits.maxBuilderBytes = 0;
+    for (auto mode : {PatchMode::Optimized, PatchMode::Sequential}) {
+      auto failed = fbrequest::detail::editWithMode(*source, request->view(),
+                                                    limited, mode);
+      ASSERT_FALSE(failed);
+      EXPECT_EQ(failed.error().code, ErrorCode::ResourceLimit);
+    }
+    // Measure the allocation boundary on this platform. Both builder
+    // capacity and the offset scratch space count toward the budget.
+    SCOPED_TRACE(text);
+    const auto run = [&](PatchMode mode, size_t cap) {
+      limited.limits.maxBuilderBytes = cap;
+      return fbrequest::detail::editWithMode(*source, request->view(), limited,
+                                             mode);
+    };
+    const auto minimum = [&](PatchMode mode) {
+      size_t lo = 0, hi = 4096;
+      while (lo + 1 < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        if (run(mode, mid))
+          hi = mid;
+        else
+          lo = mid;
+      }
+      return hi;
+    };
+    const auto fast = minimum(PatchMode::Optimized);
+    const auto ordered = minimum(PatchMode::Sequential);
+    ASSERT_LE(fast + minimumSaving, ordered);
+    auto expected = run(PatchMode::Sequential, ordered);
+    ASSERT_TRUE(expected);
+    for (auto cap : {fast, ordered - 1, ordered, ordered + 1, size_t{4096}}) {
+      SCOPED_TRACE(cap);
+      auto reference = run(PatchMode::Sequential, cap);
+      auto result = run(PatchMode::Optimized, cap);
+      EXPECT_EQ(reference.has_value(), cap >= ordered);
+      if (reference) {
+        ASSERT_TRUE(result);
+      } else {
+        EXPECT_EQ(reference.error().code, ErrorCode::ResourceLimit);
+      }
+      ASSERT_EQ(result.has_value(), cap >= fast);
+      if (result) {
+        EXPECT_EQ(*result, *expected);
+      }
+    }
+    limited.limits.maxBuilderBytes = ordered;
+    limited.limits.maxOutputBytes = expected->size();
+    comparePatch(schema, input, text, limited);
+    --limited.limits.maxOutputBytes;
+    comparePatch(schema, input, text, limited);
+    limited.limits.maxOutputBytes = 8;
+    comparePatch(schema, input, text, limited);
+  }
+  for (auto text :
+       {"patch {delete nums[9]; put a 2}", "patch {delete nums[9]; delete a}",
+        "patch {delete nums[9]; delete nums[0]; delete nums[0]}",
+        "patch {delete nums[3]; delete nums[3]; delete nums[3]}",
+        R"(patch child {delete b; put a "changed"})",
+        R"(patch child {put a "x"; delete b})"})
+    comparePatch(schema, input, text);
+  std::mt19937 random(286);
+  // Before adding the missing-child case, the seeded loop across the three APIs
+  // recorded 144 successful batches, 144 refusals, 144 child edits,
+  // 195 final puts, 159 final deletes, 144 slices and 432 slot reuses.
+  auto batch = parse(schema, "patch {put a 7; put b 8; put c 9}");
+  ASSERT_TRUE(batch);
+  for (int i = 0; i < 48; ++i) {
+    SCOPED_TRACE(i);
+    const auto index = random() % 3;
+    const auto n = std::to_string(10 + random() % 500);
+    const auto slot = std::to_string(random() % 4);
+    const auto del = "delete nums[" + slot + "]";
+    const auto reuse =
+        "patch {put nums[0] " + n + "; put nums[1] 4; put nums[2] 7}";
+    for (const auto& generated :
+         {"patch {put a " + n + "; put b 3; put c 2}",
+          "patch child {put a \"" + n + "\"; put b \"stored\"}",
+          "patch {" + del + "; put b " + n + "}",
+          "patch {put a " + n + "; " + del + "}",
+          "patch {" + del + "; " + del + "}", reuse}) {
+      comparePatch(schema, input, generated);
+    }
+    auto putChild = "put a \"" + n + "\"";
+    comparePatch(
+        schema, input,
+        "patch child {"
+            + (index % 2 ? putChild + "; delete b" : "delete b; " + putChild)
+            + "}");
+    // Corrupt the third payload after the second reused the scratch
+    // buffer. No private write is allowed to leak into the input.
+    auto siblings = parse(schema, reuse);
+    ASSERT_TRUE(siblings);
+    auto broken =
+        ByteBuffer(siblings->bytes().begin(), siblings->bytes().end());
+    auto* third = static_cast<const wire::Put*>(wire::GetRequest(broken.data())
+                                                    ->operation_as_Patch()
+                                                    ->updates()
+                                                    ->Get(2))
+                      ->payload();
+    broken[third->data() - broken.data() + third->size() - 1] = 0;
+    auto late = RequestView::fromBytes(broken);
+    ASSERT_TRUE(late);
+    comparePatch(schema, input, *late, {});
+    auto bytes = ByteBuffer(batch->bytes().begin(), batch->bytes().end());
+    auto* patch = wire::GetRequest(bytes.data())->operation_as_Patch();
+    auto* payload =
+        static_cast<const wire::Put*>(patch->updates()->Get(index))->payload();
+    bytes[payload->data() - bytes.data() + payload->size() - 1] = 0;
+    auto request = RequestView::fromBytes(bytes);
+    ASSERT_TRUE(request);
+    comparePatch(schema, input, *request, {});
+    constexpr std::string_view ops[] = {"put a 2", "delete b", "delete nums[0]",
+                                        "put nums[1] 3", "insert nums[1] 5"};
+    const bool fail = random() % 2 != 0;
+    std::string text = "patch {";
+    for (int j = 0; j < 3; ++j) {
+      if (j) text += "; ";
+      text += fail && j == static_cast<int>(index)
+                  ? "delete nums[9]"
+                  : ops[random() % std::size(ops)];
+    }
+    comparePatch(schema, input, text + "}");
+  }
+}
+
+// The edit builder emits the tag with its payload, but the final copy
+// emits it in field order, after pick_a. Normalization hides that layout
+// difference. Compare the bytes before any extra copy.
+TEST(RequestProperties, PatchStrategiesKeepUnionLayout) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+ table Item { id:int; }
+ union Pick { Item }
+ table Root { a:int; pick:Pick; pick_a:long; }
+ root_type Root;
+ )"));
+  ASSERT_TRUE(parser.Parse(R"({a:1,pick_type:"Item",pick:{id:7},pick_a:77})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto source = DocumentView::fromBytes(schema, input);
+  ASSERT_TRUE(source);
+  for (auto text : {"patch {put a 2}", "patch {delete a}"}) {
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request);
+    auto ordered = fbrequest::detail::editWithMode(*source, request->view(), {},
+                                                   PatchMode::Sequential);
+    auto actual = edit(*source, request->view());
+    ASSERT_TRUE(ordered && actual);
+    EXPECT_EQ(*ordered, *actual);
+  }
+}
+
+TEST(RequestProperties, PatchStrategiesAgreeOnMixedSequences) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Item { k:int (key); x:int; }
+    table Child { a:int; b:int; }
+    union Pick { Child, Other:Child }
+    table Root { a:int; b:int; nums:[int]; items:[Item]; pick:Pick; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse(R"({a:1,b:2,nums:[0,1,2],items:[{k:1},{k:2}]})"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto text :
+       {"patch {put a 0; put b 0}", "patch {put nums[0] 2; put nums[1] 1}",
+        "patch {delete nums[9]; patch {insert nums[8] 1}}",
+        "patch {put items[0].k 3; put a 4}",
+        "patch {put pick.Child.a 1; put pick.Other.b 2}"})
+    comparePatch(schema, input, text);
+  constexpr std::string_view ops[] = {"put a 0",
+                                      "put b 2",
+                                      "delete a",
+                                      "put nums[1] 8",
+                                      "insert nums[0] 9",
+                                      "delete nums[1]",
+                                      "put items[0].k 4",
+                                      "patch items[1] {put k 5; put x 0}",
+                                      "put pick.Child.a 1",
+                                      "put pick.Other.b 0",
+                                      "delete pick.Child",
+                                      "delete nums[9]",
+                                      "patch {put nums[0] 1; put nums[1] 2}",
+                                      "insert nums[5] 8"};
+  std::mt19937 random(286);
+  for (int trial = 0; trial < 100; ++trial) {
+    std::string text = "patch {";
+    for (int i = 0; i < 6; ++i) {
+      if (i) text += "; ";
+      text += ops[random() % std::size(ops)];
+    }
+    comparePatch(schema, input, text + "}",
+                 {.useStringPooling = trial % 2 != 0});
+  }
+}
+
 TEST(RequestProperties, ScopedStringEditsMatchOrderedExecutionAndRollback) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(
@@ -1083,6 +1587,7 @@ TEST(RequestProperties, ScopedStringEditsMatchOrderedExecutionAndRollback) {
         R"(patch child {put a "x"; delete a; put n 0; put b "x"; put a "x"})";
     const auto ordered =
         R"(patch {put child.a "x"; delete child.a; put child.n 0; put child.b "x"; put child.a "x"})";
+    comparePatch(schema, input, local, options);
     auto expected = edit(schema, input, ordered, options);
     ASSERT_TRUE(expected);
     options.limits.maxOutputBytes = expected->size();
@@ -1152,6 +1657,7 @@ TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
       // path while preserving the same final copy and pooling policy.
       auto direct = "patch {" + first + "; " + second + "}";
       auto ordered = "patch {" + first + "; patch {" + second + "}}";
+      comparePatch(schema, input, direct, options);
       const auto expected = edit(schema, input, ordered, options);
       ASSERT_TRUE(expected) << expected.error().message;
       expectSame(expected, edit(schema, input, direct, options));
@@ -1231,7 +1737,8 @@ TEST(RequestProperties, RepeatedVectorDeletesMatchOrderedExecution) {
           "delete nums[1]; put nums[1] 7"}) {
       SCOPED_TRACE(body);
       auto request = std::string("patch {") + body + "}";
-      // A nested list always takes the ordered path.
+      comparePatch(schema, input, request, options);
+      // Also exercise a different scope.
       auto expected = edit(schema, input, "patch {" + request + "}", options);
       ASSERT_TRUE(expected);
       expectSame(expected, edit(schema, input, request, options));
@@ -1242,6 +1749,18 @@ TEST(RequestProperties, RepeatedVectorDeletesMatchOrderedExecution) {
     ASSERT_FALSE(missing);
     EXPECT_EQ(missing.error().code, ErrorCode::NotStored);
     EXPECT_EQ(missing.error().operations, std::vector<size_t>{2});
+    // The slice optimization builds once. Two live 1 KiB builders cannot
+    // fit, so the same bytes distinguish the reference path from the fast one.
+    auto request = parse(schema, "patch {delete nums[1]; delete nums[1]}");
+    auto source = DocumentView::fromBytes(schema, input);
+    ASSERT_TRUE(request && source);
+    options.limits.maxBuilderBytes = 1536;
+    EXPECT_TRUE(edit(*source, request->view(), options));
+    auto sequential = fbrequest::detail::editWithMode(
+        *source, request->view(), options,
+        fbrequest::detail::PatchMode::Sequential);
+    ASSERT_FALSE(sequential);
+    EXPECT_EQ(sequential.error().code, ErrorCode::ResourceLimit);
     options.limits.maxBuilderBytes = 0;
     auto limited =
         edit(schema, input, "patch {delete nums[1]; delete nums[1]}", options);
@@ -1278,6 +1797,7 @@ TEST(RequestProperties,
     for (bool pooled : {false, true}) {
       EditOptions options;
       options.useStringPooling = pooled;
+      comparePatch(schema, input, direct, options);
       auto expected = edit(schema, input, nested, options);
       ASSERT_TRUE(expected);
       expectSame(expected, edit(schema, input, direct, options));

@@ -11,6 +11,20 @@
 #include "SchemaPath.hpp"
 
 namespace fbrequest {
+struct Value::Composite {
+  using Members = std::vector<std::pair<std::string, Value>>;
+  std::variant<Members, std::vector<Value>> contents;
+};
+
+Value Value::structure(std::vector<std::pair<std::string, Value>> members) {
+  return Value(
+      std::make_shared<const Composite>(Composite{std::move(members)}));
+}
+Value Value::structures(std::vector<Value> elements) {
+  return Value(
+      std::make_shared<const Composite>(Composite{std::move(elements)}));
+}
+
 struct detail::ValueEncoder {
   template <class T>
   static void scalar(flexbuffers::Builder& b, const T& value) {
@@ -26,22 +40,90 @@ struct detail::ValueEncoder {
       b.String(value);
   }
 
-  static bool encode(const Value& input, const reflection::Schema& schema,
-                     const Destination& target, ByteBuffer& payload,
-                     bool inserting) {
-    if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
-      if (target.payloadKind() != PayloadKind::Table
-          || !verifyTableBuffer(&schema, target.object, *table, {}))
-        return false;
-      payload = *table;
-      return true;
-    }
-    const auto* type = target.field->type();
-    flexbuffers::Builder b;
-    const bool valid = std::visit(
+  // Reject large values before copying them into the payload. Each scalar
+  // vector slot occupies at least one byte. Encoding may add more overhead.
+  static bool fits(const Value& input, size_t& bytes, int depth = 0) {
+    return std::visit(
         [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
-          if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
+          if constexpr (std::same_as<T, std::vector<ByteBuffer>>
+                        || std::same_as<T, std::vector<std::string>>) {
+            for (const auto& item : value) {
+              if (item.size() >= bytes) return false;
+              bytes -= item.size() + 1;
+            }
+          } else if constexpr (std::same_as<T, Value::OwnedComposite>) {
+            // Leave invalid values to emit. Charge at least one slot per
+            // entry before descending, even for repeated owned children.
+            if (!value || depth >= kMaxPayloadDepth) return true;
+            if (const auto* items =
+                    std::get_if<std::vector<Value>>(&value->contents)) {
+              if (items->size() > bytes) return false;
+              bytes -= items->size();
+              for (const auto& item : *items)
+                if (!fits(item, bytes, depth + 1)) return false;
+            } else {
+              const auto& members =
+                  std::get<Value::Composite::Members>(value->contents);
+              if (members.size() > bytes) return false;
+              bytes -= members.size();
+              // FlexBuffers can pool member names across the entire payload.
+              for (const auto& member : members)
+                if (!fits(member.second, bytes, depth + 1)) return false;
+            }
+          } else if constexpr (!std::is_arithmetic_v<T>) {
+            if (value.size() > bytes) return false;
+            bytes -= value.size();
+          }
+          return true;
+        },
+        input.data_);
+  }
+
+  static bool emit(flexbuffers::Builder& b, const Value& input,
+                   const reflection::Schema& schema, const Destination& target,
+                   int depth = 0) {
+    if (depth > kMaxPayloadDepth) return false;
+    const auto* type = target.field->type();
+    return std::visit(
+        [&](const auto& value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr (std::same_as<T, Value::OwnedComposite>) {
+            if (!value || !target.object || !target.object->is_struct())
+              return false;
+            const bool list =
+                !target.element && type->base_type() == reflection::Vector;
+            if (auto* elements =
+                    std::get_if<std::vector<Value>>(&value->contents)) {
+              if (!list) return false;
+              auto element = target;
+              element.element = true;
+              const auto start = b.StartVector();
+              for (const auto& item : *elements)
+                if (!emit(b, item, schema, element, depth + 1)) return false;
+              b.EndVector(start, false, false);
+            } else {
+              if (list) return false;
+              const auto start = b.StartMap();
+              for (const auto& [key, item] :
+                   std::get<Value::Composite::Members>(value->contents)) {
+                if (key.contains('\0')) return false;
+                const auto* field =
+                    target.object->fields()->LookupByKey(key.c_str());
+                if (!field) return false;
+                Destination member;
+                member.field = field;
+                if (field->type()->base_type() == reflection::Obj)
+                  member.object = layout::objectOf(&schema, field->type());
+                b.Key(key.c_str());
+                if (!emit(b, item, schema, member, depth + 1)) return false;
+              }
+              b.EndMap(start);
+              if (b.HasDuplicateKeys()) return false;
+            }
+          } else if constexpr (std::same_as<T, ByteBuffer>) {
+            return false;
+          } else if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
             if (target.payloadKind() != PayloadKind::TableVector) return false;
             const auto start = b.StartVector();
             for (const auto& bytes : value) {
@@ -72,8 +154,27 @@ struct detail::ValueEncoder {
           return true;
         },
         input.data_);
-    if (!valid) return false;
+  }
+
+  static bool encode(const Value& input, const reflection::Schema& schema,
+                     const Destination& target, ByteBuffer& payload,
+                     bool inserting) {
+    if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
+      if (target.payloadKind() != PayloadKind::Table
+          || !verifyTableBuffer(&schema, target.object, *table, {}))
+        return false;
+      payload = *table;
+      return true;
+    }
+    flexbuffers::Builder b;
+    if (!emit(b, input, schema, target)) return false;
     b.Finish();
+    // The wire verifier also counts nested vectors, including scalar
+    // spans emitted without a recursive call. Check before publication.
+    if (std::holds_alternative<Value::OwnedComposite>(input.data_)
+        && !flexbuffers::VerifyBuffer(b.GetBuffer().data(),
+                                      b.GetBuffer().size()))
+      return false;
     // Keep the operation kind through conversion. Struct inserts require
     // complete images, unlike a put that merges selected members.
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
@@ -132,11 +233,15 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
   if (!path) return std::unexpected(std::move(path.error()));
   return makeUpdate(*path, value, {}, inserting);
 }
-std::expected<Request, Error> finishRequest(flatbuffers::FlatBufferBuilder& b,
-                                            Operation type,
-                                            flatbuffers::Offset<void> op) {
+std::expected<Request, Error> finishRequest(
+    flatbuffers::FlatBufferBuilder& b, Operation type,
+    flatbuffers::Offset<void> op,
+    size_t maxBytes = FLATBUFFERS_MAX_BUFFER_SIZE - 1) {
   fbrequest::wire::FinishRequestBuffer(
       b, fbrequest::wire::CreateRequest(b, type, op));
+  if (b.GetSize() > maxBytes)
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, detail::kRequestBytes});
   return Request::fromBytes(
       ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()));
 }
@@ -184,6 +289,62 @@ bool fitsEnvelope(const std::vector<Update>& updates, size_t depthLeft,
   return true;
 }
 
+// Inspect a builder snapshot before deep-copying it. The child's outer
+// path is already absolute, and descendants store relative offsets.
+std::optional<Error> chargeChildren(Limits& remaining,
+                                    const std::vector<Update>& updates,
+                                    size_t pathDepth, size_t depth) {
+  for (size_t i = 0; i < updates.size(); ++i) {
+    const auto& op = updates[i];
+    std::optional<Error> error;
+    if (auto* patch = op.AsPatch()) {
+      const auto path = pathDepth + patch->offsets.size();
+      error = detail::chargeOperation(remaining, path, depth + 1, 0);
+      if (!error)
+        error = chargeChildren(remaining, patch->updates, path, depth + 1);
+    } else if (auto* insert = op.AsInsert())
+      error =
+          detail::chargeOperation(remaining, pathDepth + insert->offsets.size(),
+                                  depth, insert->payload.size());
+    else if (auto* put = op.AsPut())
+      error =
+          detail::chargeOperation(remaining, pathDepth + put->offsets.size(),
+                                  depth, put->payload.size());
+    else
+      error = detail::chargeOperation(
+          remaining, pathDepth + op.AsDelete()->offsets.size(), depth, 0);
+    if (error) {
+      error->operations.insert(error->operations.begin(), i);
+      return error;
+    }
+  }
+  return {};
+}
+
+// Render only the failing branch of a native snapshot. Each child is
+// already schema-checked and stores a path relative to its parent.
+void locateChild(const reflection::Schema& schema,
+                 std::span<const uint32_t> prefix,
+                 const std::vector<Update>& updates, Error& error) {
+  auto scope = detail::validatePath(&schema, schema.root_table(),
+                                    Operation::Patch, prefix);
+  auto* children = &updates;
+  for (auto index : error.operations) {
+    if (!scope || !scope->object) return;
+    const auto& child = (*children)[index];
+    const auto* patch = child.AsPatch();
+    const auto& offsets = patch              ? patch->offsets
+                          : child.AsInsert() ? child.AsInsert()->offsets
+                          : child.AsPut()    ? child.AsPut()->offsets
+                                             : child.AsDelete()->offsets;
+    error.path.clear();
+    scope = detail::validatePath(&schema, scope->object, child.type, offsets,
+                                 nullptr, &error.path);
+    if (!patch) break;
+    children = &patch->updates;
+  }
+}
+
 // Old requests may contain a put replacing its enclosing patch. Such
 // bytes remain replayable, but have no relative path to spell in text.
 std::optional<Error> checkChildren(const wire::PatchT& patch) {
@@ -228,11 +389,19 @@ std::expected<Request, Error> remove(const Path& path) {
 }
 
 PatchBuilder::PatchBuilder(const reflection::Schema& schema,
-                           std::string_view scope)
-    : schema_(&schema), scope_(scope) {
+                           std::string_view scope, std::optional<Limits> limits)
+    : schema_(&schema),
+      scope_(scope),
+      remaining_(limits),
+      maxBytes_(limits ? limits->maxRequestBytes
+                       : FLATBUFFERS_MAX_BUFFER_SIZE - 1) {
   if (auto error = detail::rootError(schema)) {
     error_ = std::move(error);
     return;
+  }
+  if (remaining_) {
+    error_ = detail::chargeOperation(*remaining_, 0, 1, 0);
+    if (error_) return;
   }
   if (scope.empty()) return;
   auto path = resolvePath(schema, scope);
@@ -245,11 +414,18 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
     error_->path = scope;
     return;
   }
+  if (remaining_ && path->offsets().size() > remaining_->maxPathDepth) {
+    error_.emplace(ErrorCode::ResourceLimit, detail::kPathLimit);
+    error_->path = scope;
+    return;
+  }
   prefix_.assign(path->offsets().begin(), path->offsets().end());
 }
 PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value,
                                 bool inserting) {
   if (error_) return *this;
+  if (remaining_ && !remaining_->maxOperations)
+    return fail({ErrorCode::ResourceLimit, detail::kOperationLimit});
   auto full = scope_;
   if (!full.empty()) full += '.';
   full.append(path);
@@ -271,10 +447,31 @@ PatchBuilder& PatchBuilder::add(const Path& path, const Value* value,
     error.path = spelling;
     return fail(std::move(error));
   }
+  if (remaining_) {
+    auto error =
+        detail::chargeOperation(*remaining_, path.offsets().size(), 1, 0);
+    auto available = remaining_->maxRequestBytes;
+    if (!error && value && !detail::ValueEncoder::fits(*value, available))
+      error.emplace(ErrorCode::ResourceLimit, detail::kRequestBytes);
+    if (error) {
+      error->path = spelling;
+      return fail(std::move(*error));
+    }
+  }
   auto op = makeUpdate(path, value, prefix_, inserting);
   if (!op) {
     op.error().path = spelling;
     return fail(std::move(op.error()));
+  }
+  if (remaining_ && value) {
+    const auto bytes = inserting ? op->AsInsert()->payload.size()
+                                 : op->AsPut()->payload.size();
+    if (bytes > remaining_->maxRequestBytes) {
+      Error error{ErrorCode::ResourceLimit, detail::kRequestBytes};
+      error.path = spelling;
+      return fail(std::move(error));
+    }
+    remaining_->maxRequestBytes -= bytes;
   }
   updates_.push_back(std::move(*op));
   return *this;
@@ -330,6 +527,11 @@ PatchBuilder& PatchBuilder::appendRoot(Update update) {
 
 PatchBuilder& PatchBuilder::append(RequestView request) {
   if (error_) return *this;
+  if (remaining_) {
+    if (auto check = detail::chargeRequest(*schema_, request, *remaining_, 1);
+        !check)
+      return fail(std::move(check.error()));
+  }
   const auto& wireRequest = request.serialized();
   std::optional<Error> error;
   if (!detail::wellFormed(schema_, schema_->root_table(), request.operation(),
@@ -349,6 +551,18 @@ PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
     return fail(
         {ErrorCode::SchemaMismatch, "nested builder uses a different schema"});
   if (child.error_) return fail(*child.error_);
+  if (remaining_) {
+    if (auto error =
+            detail::chargeOperation(*remaining_, child.prefix_.size(), 2, 0)) {
+      error->path = child.scope_;
+      return fail(std::move(*error));
+    }
+    if (auto error = chargeChildren(*remaining_, child.updates_,
+                                    child.prefix_.size(), 2)) {
+      locateChild(*schema_, child.prefix_, child.updates_, *error);
+      return fail(std::move(*error));
+    }
+  }
   const flatbuffers::Verifier::Options limits;
   // Reserve the child's Request and its root Patch.
   size_t tablesLeft = limits.max_tables - 2;
@@ -367,6 +581,6 @@ std::expected<Request, Error> PatchBuilder::finish() const {
   if (error_) return std::unexpected(*error_);
   flatbuffers::FlatBufferBuilder b;
   const auto patch = packPatch(b, prefix_, updates_);
-  return finishRequest(b, Operation::Patch, patch.Union());
+  return finishRequest(b, Operation::Patch, patch.Union(), maxBytes_);
 }
 }  // namespace fbrequest

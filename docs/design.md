@@ -57,9 +57,12 @@ identify those values.
 
 Plan.cpp checks operation shape, resolves stored values and classifies edits
 before the caller's builder is touched. ApplyPut.cpp and ApplyDelete.cpp
-write individual operations. ApplyPatch.cpp handles sequential execution
-and the independent scalar fast path. ApplyInternal.hpp is private to these
-implementations. The installed API remains in the fbrequest headers.
+write individual operations. ApplyPatch.cpp executes ordered updates and
+can batch scalar puts, edit a child locally, reuse stored scalars, write a
+final put or delete directly, or remove a scalar slice. Private sequential
+mode bypasses these shortcuts, including in nested patches.
+ApplyInternal.hpp is private to these implementations. The installed API
+remains in the fbrequest headers.
 
 ## Reporting what was written
 
@@ -252,6 +255,23 @@ out-of-range value could not be told from a 0 the request spelled.
 A struct payload, and each element of a whole vector of structs, is carried
 as a **flexbuffer map**, not as a table: a struct cannot be a parser root
 type, and apply writes its members by name into the image.
+
+### Payload implementation
+
+`PayloadLexer.cpp` scans identifiers, escaped strings and numeric tokens
+without schema access. `PayloadText.cpp` parses maps and lists and tracks
+the selected field. It gives `takeNumber` the remaining text and the field
+type. `PayloadNumber.cpp` calls the lexer to consume one numeral, converts
+it at the destination width and handles enum names, scalar range checks
+and stored bytes.
+
+`TableJson.cpp` checks table tokens after union tags determine the field
+types. The parser retains its schema and builder across elements.
+`PayloadValue.cpp` checks decoded values and lists. `StructPayload.cpp`
+validates members and writes partial or complete struct images using
+the same scalar rules. Both units use `PayloadList.hpp` for list checks.
+Replay requires no text conversion.
+The helper headers stay private to the library.
 
 ## Coupling to FlatBuffers internals
 

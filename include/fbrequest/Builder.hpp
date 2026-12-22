@@ -1,6 +1,7 @@
 #pragma once
 #include <concepts>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "fbrequest/Error.hpp"
+#include "fbrequest/Limits.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
@@ -48,6 +50,13 @@ class Value {
              || std::same_as<std::remove_cv_t<T>, std::string_view>)
   Value(std::span<T, N> values) : data_(copyElements(values)) {}
 
+  // Own names and values, including nested structures and scalar spans.
+  // Puts merge selected members. Inserts and vector replacements need
+  // complete structures. Check names and shapes at the destination.
+  [[nodiscard]] static Value structure(
+      std::vector<std::pair<std::string, Value>> members);
+  [[nodiscard]] static Value structures(std::vector<Value> elements);
+
   // One finished table buffer. The destination schema is checked at put.
   [[nodiscard]] static Value table(std::span<const uint8_t> bytes) {
     return Value(ByteBuffer(bytes.begin(), bytes.end()));
@@ -59,6 +68,9 @@ class Value {
 
  private:
   friend struct detail::ValueEncoder;
+  struct Composite;
+  using OwnedComposite = std::shared_ptr<const Composite>;
+  explicit Value(OwnedComposite value) : data_(std::move(value)) {}
   explicit Value(ByteBuffer table) : data_(std::move(table)) {}
   explicit Value(std::vector<ByteBuffer> tables) : data_(std::move(tables)) {}
 
@@ -86,7 +98,8 @@ class Value {
 
   std::variant<bool, int64_t, uint64_t, double, std::string, std::vector<bool>,
                std::vector<int64_t>, std::vector<uint64_t>, std::vector<double>,
-               std::vector<std::string>, ByteBuffer, std::vector<ByteBuffer>>
+               std::vector<std::string>, ByteBuffer, std::vector<ByteBuffer>,
+               OwnedComposite>
       data_;
 };
 
@@ -111,8 +124,11 @@ class Value {
 // entire patch. finish reports the first error instead of silently omitting it.
 class PatchBuilder {
  public:
+  // Omit limits (or pass std::nullopt) to skip construction budgets.
+  // Pass Limits{} explicitly to enforce the default request budgets.
   explicit PatchBuilder(const reflection::Schema& schema,
-                        std::string_view scope = {});
+                        std::string_view scope = {},
+                        std::optional<Limits> limits = std::nullopt);
   PatchBuilder& put(std::string_view path, const Value& value);
   PatchBuilder& insert(std::string_view path, const Value& value);
   PatchBuilder& remove(std::string_view path);
@@ -140,5 +156,7 @@ class PatchBuilder {
   std::vector<uint32_t> prefix_;
   std::vector<fbrequest::wire::OperationUnion> updates_;
   std::optional<Error> error_;
+  std::optional<Limits> remaining_;
+  size_t maxBytes_;
 };
 }  // namespace fbrequest

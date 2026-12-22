@@ -277,8 +277,8 @@ flatbuffers::DetachedBuffer normalized(const reflection::Schema& schema,
                                        const uint8_t* bytes,
                                        BuilderBudget* budget) {
   FlatBufferBuilder b(1024, budget);
-  auto offset =
-      copyTableDeep(b, &schema, &def, GetAnyRoot(bytes), {false, budget});
+  auto offset = copyTableDeep(b, &schema, &def, GetAnyRoot(bytes),
+                              {.pool = false, .budget = budget});
   b.Finish(Offset<Table>(offset));
   return b.Release();
 }

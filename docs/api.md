@@ -183,7 +183,7 @@ second score. Resolve the indexed path once for `insert(*path, 20)`.
 `PatchBuilder(schema, "player").insert("scores[1]", 20)` uses a relative
 path. With a resolved path, pass the full root-relative path, including
 the scope. For a table or a table member of a union, pass `Value::table(bytes)`.
-Use text for complete struct elements. The insertion index is checked when
+For a struct, pass a complete `Value::structure`. The insertion index is checked when
 applying the request. [Wire tag 4](insertion.md) requires a compatible reader.
 
 ### Replace vectors and tables
@@ -222,11 +222,34 @@ write. An empty list stores an empty vector. The checked editor applies
 vector limits and checks final key order, allowing duplicate keys.
 The wire representation matches a parsed table list.
 
-Struct maps currently update selected members, while replacing a whole
-vector of structs requires complete images. Combine typed member writes
-with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
-Use a parsed request for struct maps and whole struct lists. Arrays of
-structs are unsupported.
+### Write a struct or a vector of structs
+
+`Value::structure` owns its name and value pairs. Pass nested structures
+and spans for fixed scalar arrays. A put merges only the supplied members,
+including a nonempty prefix of an array. Insertion and whole-vector
+replacement require every member and the full length of each array.
+
+```cpp
+using fbrequest::Value;
+auto point = Value::structure({{"x", 2}, {"y", 3}});
+auto change = fbrequest::PatchBuilder(schema)
+    .put("points", Value::structures({point}))
+    .put("points[0]", Value::structure({{"y", 4}}))
+    .insert("points[0]", point)
+    .finish();
+```
+
+`Value::structures({})` stores an empty vector. Schema checking happens
+at the write, including duplicate names, unknown fields and numeric ranges.
+Arrays of structs are unsupported. See the [drawing example](../examples/installed/structs.cpp)
+for nested structures and fixed arrays.
+
+Typed floating-point values retain double precision in the request. Text
+numbers are read at the destination width. For a float field the two
+requests may have different bytes even when editing and formatting give
+the same result. Near the overflow boundary, a decimal can round to the
+largest finite float while the nearest double rounds to infinity as a
+float. In that case the typed write is rejected.
 
 ## Validate a request without a document
 
@@ -325,6 +348,23 @@ gives `InvalidPath`. Errors preserve the spelling supplied by the caller.
 For example, a failed write to that field reports `n` for `put("n", value)`
 and `items[1].n` for `put(*path, value)`.
 The finished request owns its data and does not retain the `Path`.
+
+Pass `PatchBuilder(schema, scope, limits)` to apply `Limits` while building.
+Use `{}` for the root scope. The root patch counts as one operation and one
+patch level. Nested patches share the operation budget, and path depth
+includes the scope once. Without a policy the existing verifier limits apply.
+The builder follows binary replay for nesting. Both honor the configured
+patch depth within the FlatBuffers verifier envelope. Text parsing also caps
+recursion at 60 levels to bound the parser stack, even with a higher policy.
+
+Construction uses a conservative lower bound on serialized bytes before
+retaining children. It counts payloads and minimum per-operation overhead,
+then checks the exact serialized size at `finish()`. Appended builders and
+views are inspected before copying their contents. Values already own their
+inputs. Path resolution, payload encoding and final serialization can allocate
+scratch space before the exact byte count is known. Output, vector growth,
+builder capacity and description budgets apply during editing, copying or
+description, outside request construction.
 
 Appended
 requests and builders already have root-relative paths. Their outer
@@ -690,11 +730,11 @@ auto result = fbrequest::edit(schema, input, text, options);
 
 | Allowance | Preset | When checked |
 | --- | ---: | --- |
-| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, wire after serialization and before checked replay |
+| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, lower bound during typed patch construction, exact wire size at serialization and before checked replay |
 | `maxDescriptionBytes` | 4 MiB | While generating a description, before formatting it |
-| `maxOperations` | 64 | Includes patch containers, during parsing and before checked execution |
-| `maxPatchDepth` | 8 | Nested patches, during parsing and before checked execution |
-| `maxPathDepth` | 32 | Composed wire offsets after serialization and before checked execution |
+| `maxOperations` | 64 | Includes patch containers, during parsing, typed patch construction and before checked execution |
+| `maxPatchDepth` | 8 | Nested patches, during parsing, typed patch construction and before checked execution |
+| `maxPathDepth` | 32 | Composed offsets during typed patch construction, after parsing and before checked execution |
 | `maxVectorBytes` | 1 MiB | Element storage per new, replaced or grown vector before rebuilding that put |
 | `maxOutputBytes` | 4 MiB | Cumulative new vector storage during execution and finished size after building |
 | `maxBuilderBytes` | 32 MiB automatic | Live builder capacity and offset arrays before each allocation |
