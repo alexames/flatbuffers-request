@@ -13,10 +13,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   struct members. A name is stored as its value. Bit-flag enums take one
   flag name, as in table JSON; combine flags with a numeric mask.
 
-- **Breaking** `resolvePath` and `Path::append` return `std::expected<Path, Error>`.
-  Use `resolvePath` for success checks and diagnostics. Append errors refer to
-  the relative argument.
-
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
@@ -57,6 +53,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lists replacements. Rebuild C++ callers. Existing operation tags are unchanged.
 
 ### Changed
+
+- **Breaking:** `resolvePath` and `Path::append` return
+  `std::expected<Path, Error>`. Append diagnostics are relative to the
+  argument. `append("")` reports "empty relative path" at byte zero.
+  Failed lookups now build diagnostics, including the failing path when
+  available, so unsuccessful probes may allocate.
 
 - `SchemaBuffer::fromBytes` refuses a `.bfbs` whose type or enum indices
   name missing definitions, or whose structs hold non-struct objects or

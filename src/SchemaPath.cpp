@@ -226,7 +226,12 @@ std::expected<fbrequest::Path, fbrequest::Error> fbrequest::Path::append(
   auto result = resolvePath(*schema_, combined);
   if (!result) {
     auto& error = result.error();
-    error.path.erase(0, prefix);
+    // An error on the separator we inserted belongs to the first
+    // relative segment, e.g. a field name on an unindexed vector.
+    if (error.position && *error.position < prefix)
+      error.path = relative.substr(0, relative.find_first_of(". \t\r\n{;}"));
+    else
+      error.path.erase(0, prefix);
     if (error.position) *error.position -= std::min(prefix, *error.position);
   }
   return result;

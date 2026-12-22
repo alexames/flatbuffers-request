@@ -136,14 +136,15 @@ bracket. Resolution does not require a stored value.
 `Path::append` reports the path and byte position relative to its argument.
 For example, appending `[1].bad` to `list` points at byte 4.
 
-When migrating, replace calls to `resolvePathChecked` with `resolvePath`.
-Update explicit optional path variables to `std::expected<Path, Error>`.
-Existing success checks and dereferences work unchanged.
+An empty argument gives `InvalidPath` at byte zero. If a valid path is
+followed by unexpected text, the error retains the whole input and points
+to the first extra byte. For example, `list.append("[1]x")` reports
+`[1]x` at byte 3. See [Migrating from 0.6](#migrating-from-06).
 
 Checked string reads and writes use the same lookup. A scoped builder
 reports the child's relative spelling and position. In a parsed patch
 the path is still local to the operation and the byte position is
-relative to the complete request. Existing probes keep their signatures.
+relative to the complete request.
 
 ## Typed values
 
@@ -722,7 +723,18 @@ Version 0.7 changes C++ interfaces. Rebuild dependents and request version
 | `verifyBuffer(pointer, bytes)` | Check the pointer and pass `*pointer` |
 | `expected<void, Error>` from span-based `editInto` | Check the returned `expected<DocumentView, Error>` and release any borrows before builder reuse |
 | `copyBuffer(schema, bytes, true)` | `copyBuffer(schema, bytes, {.useStringPooling = true})` |
+| `optional<Path>` from `resolvePath` or `Path::append` | Use `expected<Path, Error>` and inspect `error()` on failure |
 | `optional<ByteBuffer>` from `copyBuffer` | Check the returned `expected<ByteBuffer, Error>` and use `error().code` on failure |
+
+Use `auto` or `std::expected<Path, Error>` for the path result. Existing
+boolean checks, `has_value()`, `*` and `->` still work. Compare paths
+after checking both results, for example `a && b && *a == *b`. Direct
+result equality requires equality for `Error`, which it does not supply.
+Replace `result == std::nullopt` with `!result`. If a cache needs an empty
+state, keep a separate optional and assign it a successful path. An
+expected result cannot be reset or assigned `std::nullopt`. Calling
+`value()` on failure throws `std::bad_expected_access<Error>` in place
+of `std::bad_optional_access`.
 
 ### Parse and edit finished bytes
 

@@ -304,6 +304,16 @@ TEST(PathDiagnostics, ResolvesAndAppendsWithLocalDiagnostics) {
   auto member = list->append("[1].n");
   ASSERT_TRUE(member);
   EXPECT_EQ(member->text(), "list[1].n");
+  EXPECT_EQ(&member->schema(), &schema);
+  EXPECT_EQ(list->append("").error().message, "empty relative path");
+  EXPECT_EQ(list->append("[x]").error().path, "[x]");
+  EXPECT_EQ(list->append("n").error().path, "n");
+  EXPECT_EQ(list->append("[0].unknown.more").error().path, "[0].unknown");
+  auto suffix = list->append("[1]x");
+  ASSERT_FALSE(suffix);
+  EXPECT_EQ(suffix.error().path, "[1]x");
+  EXPECT_EQ(suffix.error().position, 3u);
+  EXPECT_EQ(suffix.error().message, "unexpected text after path");
   for (auto text : {"", "[x]", "n", "[0].unknown.more"}) {
     SCOPED_TRACE(text);
     auto failed = list->append(text);
@@ -328,7 +338,10 @@ TEST(PathDiagnostics, ResolvesAndAppendsWithLocalDiagnostics) {
   structs.Serialize();
   const auto& rootless =
       *reflection::GetSchema(structs.builder_.GetBufferPointer());
-  EXPECT_EQ(resolvePath(rootless, "x").error().code, ErrorCode::InvalidSchema);
+  auto unresolved = resolvePath(rootless, "x");
+  ASSERT_FALSE(unresolved);
+  EXPECT_EQ(unresolved.error().code, ErrorCode::InvalidSchema);
+  EXPECT_EQ(unresolved.error().message, "schema needs a root table");
 }
 
 TEST(PathDiagnostics, LocatesSegmentsInLocalAndRequestText) {
