@@ -8,6 +8,7 @@
 #include "fbrequest/Limits.hpp"
 #include "flatbuffers/allocator.h"
 
+namespace fbrequest::detail {
 // Refusals unwind through FlatBuffers' builder to the checked entry points.
 #if !defined(__cpp_exceptions) && !defined(_CPPUNWIND)
 #error "flatbuffers-request requires C++ exceptions for builder budgets"
@@ -110,3 +111,5 @@ struct OffsetAllocator {
 
 template <class T>
 using OffsetVector = std::vector<T, OffsetAllocator<T>>;
+
+}  // namespace fbrequest::detail

@@ -7,6 +7,7 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/reflection.h"
 
+namespace fbrequest::detail {
 // What a put's flexbuffer payload may hold, decided once for the parser, which
 // refuses a request whose payload does not fit, and for the apply, which
 // refuses a hand-built request the parser would not have produced. Internal
@@ -91,3 +92,5 @@ bool writeStructVectorPayload(const reflection::Schema* schema,
 bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
                  bool element, flexbuffers::Reference value,
                  bool inserting = false);
+
+}  // namespace fbrequest::detail

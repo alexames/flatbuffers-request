@@ -250,6 +250,8 @@ TEST(KeyOrderUnion, FollowsShiftsAtMultipleLevelsAndComparesOriginalTags) {
   ASSERT_FALSE(refused);
   EXPECT_EQ(refused.error().code, ErrorCode::Refused);
 }
+using fbrequest::detail::IndexChanges;
+
 void expectMatchesReplay(const IndexChanges& changes, uint32_t length) {
   const auto mapped = changes.currentOriginals(length);
   ASSERT_EQ(mapped.size(), length);

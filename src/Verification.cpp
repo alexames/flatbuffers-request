@@ -7,6 +7,7 @@
 #include "TableCopy.hpp"
 #include "flatbuffers/flexbuffers.h"
 
+namespace fbrequest::detail {
 using namespace fbrequest::layout;
 using flatbuffers::Offset;
 using flatbuffers::Vector;
@@ -452,9 +453,7 @@ bool verifyRoot(const reflection::Schema* schema,
 }  // namespace
 
 #ifdef FBREQUEST_MEASURE_VERIFICATION
-namespace fbrequest::detail {
 thread_local size_t verificationPasses = 0;
-}
 #endif
 
 bool verifyTableStructure(const reflection::Schema* schema,
@@ -476,3 +475,5 @@ bool verifyTableBuffer(const reflection::Schema* schema,
          and copiesFaithfully(schema, objectDef,
                               flatbuffers::GetAnyRoot(bytes.data()));
 }
+
+}  // namespace fbrequest::detail

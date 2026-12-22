@@ -16,10 +16,12 @@
 #include "ElementIndex.hpp"
 #include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
+#include "TableCopy.hpp"
 #include "TableJson.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/util.h"
 
+namespace fbrequest::detail {
 using flatbuffers::GetTypeSize;
 using flatbuffers::IsScalar;
 
@@ -1082,8 +1084,7 @@ bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
   return takeValue(text, builder, 0, false, {&schema, &type, element});
 }
 
-bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
-                                           std::string_view text) {
+bool TableParser::parse(const reflection::Object& root, std::string_view text) {
   const auto& schema = schema_;
   if (!parser_) {
     parser_ = std::make_unique<flatbuffers::Parser>();
@@ -1115,3 +1116,5 @@ bool fbrequest::detail::TableParser::parse(const reflection::Object& root,
          || check.object(root, value,
                          flatbuffers::GetMutableRoot<uint8_t>(data));
 }
+
+}  // namespace fbrequest::detail
