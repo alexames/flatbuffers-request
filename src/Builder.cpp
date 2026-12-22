@@ -94,7 +94,7 @@ struct detail::ValueEncoder {
     if (!valid) return false;
     b.Finish();
     // Preserve the operation for symmetry with text and wire conversion.
-    // It only affects struct maps, which typed scalar values cannot carry.
+    // It only affects struct maps, which typed values cannot carry.
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
         && !valueFits(schema, target, flexbuffers::GetRoot(b.GetBuffer()),
                       inserting))

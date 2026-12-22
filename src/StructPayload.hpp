@@ -5,9 +5,10 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/reflection.h"
 namespace fbrequest::detail {
-// Field writes merge named members. A vector element may also be
-// created by an empty map. Inserts and whole-vector replacements require
-// complete images, including nested structures and fixed arrays.
+// Field merges named members and refuses {}. Element also accepts {}.
+// Both modes accept a non-empty prefix for a fixed scalar array and
+// refuse an empty list. Complete requires every member, including all
+// nested structures and full fixed arrays, for inserts and replacements.
 enum class StructWrite { Field, Element, Complete };
 
 // The path names byte offsets through nested structs and optionally a
