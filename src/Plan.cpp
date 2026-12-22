@@ -639,39 +639,68 @@ void locateError(const reflection::Schema& schema, RequestView request,
   }
 }
 
+std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
+                                     size_t patchDepth,
+                                     std::optional<size_t> payloadBytes) {
+  // Each packed operation has at least a table offset and a path vector
+  // length, even when its path is empty. Replay can alias these objects.
+  constexpr size_t minimumBytes =
+      sizeof(flatbuffers::soffset_t) + sizeof(flatbuffers::uoffset_t);
+  if (!remaining.maxOperations)
+    return Error{ErrorCode::ResourceLimit, kOperationLimit};
+  if (pathDepth > remaining.maxPathDepth)
+    return Error{ErrorCode::ResourceLimit, kPathLimit};
+  if (patchDepth > remaining.maxPatchDepth)
+    return Error{ErrorCode::ResourceLimit, kPatchLimit};
+  if (payloadBytes) {
+    if (remaining.maxRequestBytes < minimumBytes
+        || *payloadBytes > remaining.maxRequestBytes - minimumBytes)
+      return Error{ErrorCode::ResourceLimit, kRequestBytes};
+    remaining.maxRequestBytes -= minimumBytes + *payloadBytes;
+  }
+  --remaining.maxOperations;
+  return {};
+}
+
 namespace {
 // Run separate passes so structural errors and configured limits still
 // precede schema validation. Only application checks created table depth.
 struct OperationValidator {
   const reflection::Schema& schema;
   ValidationPhase phase;
-  const Limits* limits = nullptr;
-  size_t remaining = 0;
+  Limits* limits = nullptr;
+  bool copying = false;
   layout::FieldIndex* fields = nullptr;
 
   std::expected<void, Error> visit(const reflection::Object* scope,
                                    Operation type, const void* operation,
-                                   size_t pathLeft = 0, size_t depth = 0,
+                                   size_t pathDepth = 0, size_t depth = 0,
                                    size_t tableDepth = 1) {
     const auto malformed = [] {
       return std::unexpected(Error{ErrorCode::InvalidRequest,
                                    "missing or invalid operation data"});
     };
-    const auto exceeded = [] {
-      return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                   "request exceeds operation or path limits"});
-    };
     if (!operation) return malformed();
-    if (limits) {
-      if (!remaining) return exceeded();
-      --remaining;
-    }
+    if (limits && !limits->maxOperations)
+      return std::unexpected(Error{ErrorCode::ResourceLimit, kOperationLimit});
     const auto node = decodeOperation(type, operation);
     if (!node.offsets || node.missingPayload) return malformed();
     const auto path = operationPath(node.offsets);
+    if (node.patch
+        && (!node.patch->updates() || !node.patch->updates_type()
+            || node.patch->updates()->size()
+                   != node.patch->updates_type()->size()))
+      return malformed();
     if (limits) {
-      if (path.size() > pathLeft) return exceeded();
-      pathLeft -= path.size();
+      pathDepth += path.size();
+      const size_t bytes =
+          copying && (type == Operation::Put || type == Operation::Insert)
+              ? wireWrite(type, operation).bytes().size()
+              : 0;
+      if (auto error = chargeOperation(
+              *limits, pathDepth, depth + (node.patch != nullptr),
+              copying ? std::optional{bytes} : std::nullopt))
+        return std::unexpected(std::move(*error));
     } else {
       auto target = validatePath(&schema, scope, type, path, &tableDepth,
                                  nullptr, fields);
@@ -689,11 +718,8 @@ struct OperationValidator {
     if (!node.patch) return {};
     const auto* types = node.patch->updates_type();
     const auto* updates = node.patch->updates();
-    if (!types || !updates || types->size() != updates->size())
-      return malformed();
-    if (limits && depth >= limits->maxPatchDepth) return exceeded();
     for (uoffset_t i = 0; i < updates->size(); ++i) {
-      auto child = visit(scope, types->Get(i), updates->Get(i), pathLeft,
+      auto child = visit(scope, types->Get(i), updates->Get(i), pathDepth,
                          depth + 1, tableDepth);
       if (!child) {
         auto& indices = child.error().operations;
@@ -710,8 +736,9 @@ bool wellFormed(layout::FieldIndex& lookup, const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
                 std::optional<Error>* error) {
-  auto result = OperationValidator{*schema, phase, nullptr, 0, &lookup}.visit(
-      objectDef, type, operation);
+  auto result =
+      OperationValidator{*schema, phase, nullptr, false, &lookup}.visit(
+          objectDef, type, operation);
   if (!result && error) *error = std::move(result.error());
   return result.has_value();
 }
@@ -719,14 +746,21 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                               RequestView request,
                                               const Limits& limits) {
   if (request.bytes().size() > limits.maxRequestBytes)
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "serialized request exceeds byte limit"});
-  detail::OperationValidator validator{schema,
-                                       detail::ValidationPhase::Construction,
-                                       &limits, limits.maxOperations};
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, detail::kRequestBytes});
+  // The input size is exact. Only charge bytes when creating new copies.
+  auto remaining = limits;
+  return chargeRequest(schema, request, remaining, 0);
+}
+
+std::expected<void, Error> chargeRequest(const reflection::Schema& schema,
+                                         RequestView request, Limits& remaining,
+                                         size_t enclosingPatches) {
+  OperationValidator validator{schema, ValidationPhase::Construction,
+                               &remaining, enclosingPatches != 0};
   auto check =
       validator.visit(schema.root_table(), request.operation(),
-                      request.serialized().operation(), limits.maxPathDepth);
+                      request.serialized().operation(), 0, enclosingPatches);
   if (!check) detail::locateError(schema, request, check.error());
   return check;
 }

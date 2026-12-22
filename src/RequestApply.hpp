@@ -19,6 +19,19 @@ namespace fbrequest::detail {
 struct VectorLimit;
 class BuilderBudget;
 
+inline constexpr char kOperationLimit[] = "request exceeds operation limit";
+inline constexpr char kPathLimit[] = "request exceeds path depth limit";
+inline constexpr char kPatchLimit[] = "request exceeds patch depth limit";
+inline constexpr char kRequestBytes[] = "request exceeds byte limit";
+
+// Charge one node against the remaining operations and payload bytes.
+// Path and patch depth apply independently to each branch.
+std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
+                                     size_t patchDepth,
+                                     std::optional<size_t> payloadBytes);
+std::expected<void, Error> chargeRequest(const reflection::Schema& schema,
+                                         RequestView request, Limits& remaining,
+                                         size_t enclosingPatches);
 // Recover a canonical path relative to the failing operation's patch.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error);
