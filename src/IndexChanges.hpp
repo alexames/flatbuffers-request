@@ -4,6 +4,7 @@
 #include <optional>
 #include <vector>
 
+namespace fbrequest::detail {
 // Sparse paths use original element indices. Each shift is expressed in
 // the indices visible immediately before that operation.
 struct IndexChanges {
@@ -45,3 +46,5 @@ struct IndexChanges {
   // are only a few shifts.
   std::vector<uint32_t> currentOriginals(uint32_t length) const;
 };
+
+}  // namespace fbrequest::detail
