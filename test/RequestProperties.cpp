@@ -132,6 +132,45 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
+TEST(RequestProperties, DestinationRulesMatchForTypedParsedAndAppendedWrites) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("struct P { n:short; x:[byte:2]; } table R { ps:[P]; "
+                   "rows:[R]; values:[ubyte]; x:float; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{ps:[{n:1,x:[2,3]}]}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const std::vector<ByteBuffer> rows{input, input};
+  const std::vector<int> values{0, 255};
+  const std::vector<int> prefix{-1};
+  auto typed = PatchBuilder(schema)
+                   .put("rows", Value::tables(rows))
+                   .put("values", std::span{values})
+                   .put("ps[0].x", std::span{prefix})
+                   .put("x", 0.1f)
+                   .finish();
+  auto parsed =
+      parse(schema,
+            "patch {put rows [{ps:[{n:1,x:[2,3]}]},{ps:[{n:1,x:[2,3]}]}]; put "
+            "values [0,255]; put ps[0].x [-1]; put x 0.1}");
+  ASSERT_TRUE(parsed && typed);
+  auto expected = edit(schema, input, parsed->view());
+  ASSERT_TRUE(expected);
+  flatbuffers::FlatBufferBuilder scratch;
+  checkRequest(schema, input, {}, expected, typed, scratch);
+  checkRequest(schema, input, {}, expected, parsed, scratch);
+  checkRequest(schema, input, {}, expected,
+               PatchBuilder(schema).append(typed->view()).finish(), scratch);
+  EXPECT_FALSE(put(schema, "values[0]", 256));
+  EXPECT_FALSE(parse(schema, "put values[0] 256"));
+  EXPECT_FALSE(parse(schema, "insert ps[0] {n:1}"));
+  EXPECT_TRUE(parse(schema, "put ps[0] {n:1}"));
+}
+
 TEST(WireCompatibility, RejectsUnknownOperationAtomically) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { xs:[int]; } root_type Root;"));

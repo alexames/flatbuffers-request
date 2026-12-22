@@ -1,4 +1,5 @@
 #include "ApplyInternal.hpp"
+#include "PayloadPolicy.hpp"
 #include "SchemaPath.hpp"
 namespace fbrequest::detail {
 // ---------------------------------------------------------------------------
@@ -20,15 +21,6 @@ static bool storesField(const Table* table, const reflection::Field* fieldDef) {
 static const Table* storedSubtable(const Table* table,
                                    const reflection::Field* fieldDef) {
   return storesField(table, fieldDef) ? GetFieldT(*table, *fieldDef) : nullptr;
-}
-
-// Whether `payload` is a well-formed flexbuffer whose root `fits` accepts. A
-// hand-built payload is read only once it verifies.
-template <typename Fits>
-static bool flexPayloadFits(std::span<const uint8_t> payload, Fits fits) {
-  return not payload.empty()
-         and flexbuffers::VerifyBuffer(payload.data(), payload.size())
-         and fits(payloadFlexRoot(payload));
 }
 
 static ApplyOutcome appliedIf(bool applied) {
@@ -253,41 +245,6 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
                          WritePayload payload, std::span<const uint32_t> path,
                          GrowthBudget budget);
 
-// Whether `payload` is a flatbuffer whose root is a table of `tableDef` that
-// the builders copy as it was written (see verifyTableBuffer). `payload` must
-// already be aligned (see alignPayload).
-static bool tablePayloadFits(const reflection::Schema* schema,
-                             const reflection::Object* tableDef,
-                             std::span<const uint8_t> payload,
-                             VectorLimit limit) {
-  return verifyTableBuffer(schema, tableDef, payload, limit);
-}
-
-// Whether a whole-vector payload for a vector of tables of `tableDef` is a
-// list of the flatbuffers that build its elements.
-static bool tableListFits(const reflection::Schema* schema,
-                          const reflection::Object* tableDef,
-                          flexbuffers::Reference root, VectorLimit limit) {
-  if (root.GetType() != flexbuffers::FBT_VECTOR) {
-    return false;
-  }
-  const auto elements = root.AsVector();
-  auto storage = std::vector<PayloadWord>{};
-  for (size_t i = 0; i < elements.size(); i++) {
-    if (not elements[i].IsBlob()) {
-      return false;
-    }
-    const auto blob = elements[i].AsBlob();
-    if (not tablePayloadFits(
-            schema, tableDef,
-            alignPayload(std::span{blob.data(), blob.size()}, storage),
-            limit)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // The most bytes the vector of `type` that `root`, a whole-vector payload the
 // classify pass accepted, builds, which a payload's size does not bound: each
 // of its elements may be an offset to one shared string or table, which the
@@ -372,9 +329,9 @@ static ApplyOutcome classifyPutInVector(
       return ApplyOutcome::Refused;
     }
     return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
+      if (rest.size() == 1)
+        return payloadFits(schema, type, true, root, inserting);
       auto image = std::vector<uint8_t>(elementDef->bytesize());
-      if (inserting)
-        return writeStructVectorPayload(schema, elementDef, image, root);
       return writeStructElementPayload(schema, elementDef, image,
                                        rest.subspan(1), root);
     }));
@@ -387,7 +344,8 @@ static ApplyOutcome classifyPutInVector(
     return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
       const auto fits =
           (elementDef != nullptr)
-              ? tableListFits(schema, elementDef, root, budget.perVector)
+              ? visitTables(*schema, *elementDef, root, budget.perVector,
+                            [](auto, size_t) { return true; })
               : payloadFits(schema, type, false, root);
       return fits and budget.perVector.charge(root.AsVector().size(), stride)
              and wholeVectorBytes(type, root) <= budget.remaining;
@@ -462,6 +420,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
       const auto* subDef = schema->objects()->Get(type->index());
       if (subDef->is_struct()) {
         return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
+          if (rest.empty()) return payloadFits(schema, type, false, root);
           auto image = std::vector<uint8_t>(subDef->bytesize());
           return writeStructPayload(schema, subDef, image, rest, root);
         }));
@@ -524,7 +483,7 @@ ApplyOutcome classifyPut(const reflection::Schema* schema,
                          GrowthBudget budget) {
   if (path.empty()) {
     return appliedIf(
-        tablePayloadFits(schema, tableDef, payload.bytes, budget.perVector));
+        verifyTableBuffer(schema, tableDef, payload.bytes, budget.perVector));
   }
   const auto* fieldDef = fieldAtOffset(tableDef, path.front());
   if (fieldDef == nullptr or layout::isDiscriminant(fieldDef)) {

@@ -3,6 +3,7 @@
 #include <span>
 #include <string>
 
+#include "PayloadPolicy.hpp"
 #include "PayloadValue.hpp"
 #include "RequestApply.hpp"
 #include "SchemaPath.hpp"
@@ -103,13 +104,13 @@ std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseTable(
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParsePrimitive(
     FlatBufferBuilder& fbb, std::string_view* requestString,
-    const reflection::Schema* schema, const reflection::Type* type,
-    bool elementInVector, bool inserting) {
+    const reflection::Schema* schema,
+    const fbrequest::detail::Destination& target, bool inserting) {
   auto flexBuilder = flexbuffers::Builder{};
   // Advances past the payload so a caller (e.g. a patch's update list) can
   // continue parsing after it.
-  if (not parseFlexValue(*requestString, flexBuilder, *schema, *type,
-                         elementInVector)) {
+  if (not parseFlexValue(*requestString, flexBuilder, *schema,
+                         *target.field->type(), target.element)) {
     return std::nullopt;
   }
   flexBuilder.Finish();
@@ -118,8 +119,8 @@ std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParsePrimitive(
   // range, and a struct or an array in one has to take it whole. An enum
   // name was already replaced by its value, since apply would read a string
   // as a number, which answers 0 for every name.
-  if (not payloadFits(schema, type, elementInVector,
-                      flexbuffers::GetRoot(payload), inserting)) {
+  if (not fbrequest::detail::valueFits(
+          *schema, target, flexbuffers::GetRoot(payload), inserting)) {
     return std::nullopt;
   }
   return fbb.CreateVector(payload);
@@ -144,13 +145,9 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
   }
   if (requestString->size() == before) return std::nullopt;
   auto offsets = fbb.CreateVector(path->offsets);
-  const auto* type = path->field->type();
   const auto* typeObject = path->object;
-  const bool elementInVector = path->element;
   context.at(*requestString, fbrequest::ErrorCode::InvalidValue,
              "value does not match the field type or range");
-  assert(not elementInVector or type->base_type() == reflection::Vector
-         or type->base_type() == reflection::Array);
 
   using fbrequest::detail::PayloadKind;
   std::optional<Offset<Vector<uint8_t>>> payload;
@@ -162,9 +159,8 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
       payload = parseFlatbufferPut_ParseTable(fbb, requestString,
                                               context.tables, *typeObject);
   } else {
-    payload = parseFlatbufferPut_ParsePrimitive(fbb, requestString, schema,
-                                                type, elementInVector,
-                                                operation == Operation::Insert);
+    payload = parseFlatbufferPut_ParsePrimitive(
+        fbb, requestString, schema, *path, operation == Operation::Insert);
   }
   if (!payload) return std::nullopt;
   if (operation == Operation::Insert)

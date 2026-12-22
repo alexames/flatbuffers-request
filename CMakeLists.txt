@@ -122,6 +122,7 @@ cpp_library(
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
             PayloadValue.cpp
+            PayloadPolicy.hpp
             PayloadValue.hpp
             Request.cpp
             RequestApply.hpp

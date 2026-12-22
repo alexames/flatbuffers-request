@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "ApplyInternal.hpp"
+#include "PayloadPolicy.hpp"
 #include "PayloadValue.hpp"
 #include "SchemaPath.hpp"
 
@@ -26,7 +27,8 @@ struct detail::ValueEncoder {
   }
 
   static bool encode(const Value& input, const reflection::Schema& schema,
-                     const Destination& target, ByteBuffer& payload) {
+                     const Destination& target, ByteBuffer& payload,
+                     bool inserting) {
     if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
       if (target.payloadKind() != PayloadKind::Table
           || !verifyTableBuffer(&schema, target.object, *table, {}))
@@ -73,8 +75,8 @@ struct detail::ValueEncoder {
     if (!valid) return false;
     b.Finish();
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
-        && !payloadFits(&schema, type, target.element,
-                        flexbuffers::GetRoot(b.GetBuffer())))
+        && !valueFits(schema, target, flexbuffers::GetRoot(b.GetBuffer()),
+                      inserting))
       return false;
     payload = b.GetBuffer();
     return true;
@@ -103,7 +105,8 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
-    if (!detail::ValueEncoder::encode(*value, schema, *target, p.payload))
+    if (!detail::ValueEncoder::encode(*value, schema, *target, p.payload,
+                                      inserting))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
     if (inserting) {
