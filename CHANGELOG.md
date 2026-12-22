@@ -26,6 +26,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checks operation count, nesting, composed path depth and request bytes
   as patches are built and combined.
 
+- `Value::structure` and `Value::structures` build owned struct updates,
+  complete inserted elements and vector replacements from named members.
+
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
@@ -193,6 +196,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   save `auto bytes = loadBytes();` before calling `get(path, bytes)`.
   This also affects scalar reads. Keep a named `Path` when borrowing its
   text or offsets.
+
+### Fixed
+
+- Reject malformed FlexBuffers maps with unequal key and value counts.
+  Describing them could crash and edits could silently drop values.
+  `editInPlace` now returns `InvalidValue` for malformed payloads it decodes,
+  including mismatched maps that could previously return `true` and
+  undecodable bytes that previously returned `false`.
 
 ## [0.6.0] - 2026-12-20
 

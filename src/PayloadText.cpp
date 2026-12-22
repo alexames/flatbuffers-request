@@ -3,15 +3,13 @@
 #include <string>
 
 #include "PayloadLexer.hpp"
+#include "PayloadList.hpp"
 #include "PayloadNumber.hpp"
 #include "ReflectionLayout.hpp"
 #include "StringScan.hpp"
 
 namespace fbrequest::detail {
 namespace {
-// How deeply maps and lists may nest in a payload, as the FlatBuffers parser
-// bounds it, so that a hostile request cannot exhaust the stack.
-constexpr int kMaxPayloadDepth = 64;
 
 // A direct payload can contain nested struct maps and scalar arrays.
 // Table JSON defers field selection until all union tags are available.

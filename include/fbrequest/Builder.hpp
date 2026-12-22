@@ -1,6 +1,7 @@
 #pragma once
 #include <concepts>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -49,6 +50,13 @@ class Value {
              || std::same_as<std::remove_cv_t<T>, std::string_view>)
   Value(std::span<T, N> values) : data_(copyElements(values)) {}
 
+  // Own names and values, including nested structures and scalar spans.
+  // Puts merge selected members. Inserts and vector replacements need
+  // complete structures. Check names and shapes at the destination.
+  [[nodiscard]] static Value structure(
+      std::vector<std::pair<std::string, Value>> members);
+  [[nodiscard]] static Value structures(std::vector<Value> elements);
+
   // One finished table buffer. The destination schema is checked at put.
   [[nodiscard]] static Value table(std::span<const uint8_t> bytes) {
     return Value(ByteBuffer(bytes.begin(), bytes.end()));
@@ -60,6 +68,9 @@ class Value {
 
  private:
   friend struct detail::ValueEncoder;
+  struct Composite;
+  using OwnedComposite = std::shared_ptr<const Composite>;
+  explicit Value(OwnedComposite value) : data_(std::move(value)) {}
   explicit Value(ByteBuffer table) : data_(std::move(table)) {}
   explicit Value(std::vector<ByteBuffer> tables) : data_(std::move(tables)) {}
 
@@ -87,7 +98,8 @@ class Value {
 
   std::variant<bool, int64_t, uint64_t, double, std::string, std::vector<bool>,
                std::vector<int64_t>, std::vector<uint64_t>, std::vector<double>,
-               std::vector<std::string>, ByteBuffer, std::vector<ByteBuffer>>
+               std::vector<std::string>, ByteBuffer, std::vector<ByteBuffer>,
+               OwnedComposite>
       data_;
 };
 

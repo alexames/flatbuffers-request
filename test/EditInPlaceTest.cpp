@@ -364,8 +364,16 @@ TEST_F(EditInPlace, ReadsOnlyVerifiedScalarPayloads) {
         - 1] = 0;
   auto replay = RequestView::fromBytes(bytes);
   ASSERT_TRUE(replay);
-  ASSERT_FALSE(edit(*schema_, original, *replay));
-  expectFallback(*schema_, original, *replay);
+  auto failed = edit(*schema_, original, *replay);
+  ASSERT_FALSE(failed);
+  auto input = original;
+  auto inPlace = editInPlace(*schema_, input, *replay);
+  ASSERT_FALSE(inPlace);
+  EXPECT_EQ(inPlace.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(inPlace.error().message, failed.error().message);
+  EXPECT_EQ(inPlace.error().path, "ui32");
+  EXPECT_EQ(inPlace.error().operations, std::vector<size_t>{1});
+  EXPECT_EQ(input, original);
 
   // A replacement table holds a FlatBuffer, never read as FlexBuffers.
   auto table = parse(*schema_, "put object {i32: 1, string: \"x\"}");

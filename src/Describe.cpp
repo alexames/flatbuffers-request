@@ -90,8 +90,10 @@ void numberText(T number, Text& out) {
   if (digits.find_first_of(".eE") == std::string_view::npos) out += ".0";
 }
 
-// payloadFits has already checked every value against its destination.
-void flexText(flexbuffers::Reference value, Text& out,
+// Payload verification and destination checks have already accepted the
+// entire value tree. The null check and recursive failure propagation are
+// defensive in case a future caller skips those checks.
+bool flexText(flexbuffers::Reference value, Text& out,
               const reflection::Schema& schema, const reflection::Type& type,
               bool element) {
   // A shortest decimal for a double at a float midpoint can land on
@@ -121,13 +123,15 @@ void flexText(flexbuffers::Reference value, Text& out,
         out += ':';
         const auto* object = layout::objectOf(&schema, &type);
         const auto* field = object->fields()->LookupByKey(key);
-        flexText(values[i], out, schema, *field->type(), false);
+        if (!field || !flexText(values[i], out, schema, *field->type(), false))
+          return false;
       } else {
-        flexText(values[i], out, schema, type, true);
+        if (!flexText(values[i], out, schema, type, true)) return false;
       }
     }
     out += map ? '}' : ']';
   }
+  return true;
 }
 
 // GenText rounds table floats. Walk verified fields and use round-trip
@@ -304,8 +308,8 @@ bool writeText(TableParser& parser, const reflection::Schema& schema,
       schema, target, {wireWrite(type, op).bytes(), type == Operation::Insert},
       storage,
       [&](auto value) {
-        flexText(value, out, schema, *target.field->type(), target.element);
-        return true;
+        return flexText(value, out, schema, *target.field->type(),
+                        target.element);
       },
       [&](auto bytes, size_t i) {
         if (i) out += ',';

@@ -1084,6 +1084,55 @@ TEST(RequestValidation,
   EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
 }
 
+TEST(RequestValidation, RejectsMismatchedNestedMapCountsBeforeWriting) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("struct Pair { x:int; y:int; } struct S { p:Pair; } table R "
+                   "{ n:int; s:S; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{n:1,s:{p:{x:1,y:2}}}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto valid = parse(schema, "patch {put n 5; patch {put s {p:{x:7,y:8}}}}");
+  ASSERT_TRUE(valid);
+  auto bytes = std::move(*valid).release();
+  const auto* outer = wire::GetRequest(bytes.data())->operation_as_Patch();
+  const auto* inner = static_cast<const wire::Patch*>(outer->updates()->Get(1));
+  const auto* payload =
+      static_cast<const wire::Put*>(inner->updates()->Get(0))->payload();
+  // In this small map the one-byte key count follows the two C strings.
+  // Keep both values, but make the key vector expose just the first key.
+  const ByteBuffer marker{'x', 0, 'y', 0, 2};
+  auto data =
+      std::span{bytes}.subspan(payload->data() - bytes.data(), payload->size());
+  auto keys = std::ranges::search(data, marker);
+  ASSERT_FALSE(keys.empty());
+  keys.back() = 1;
+  auto request = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(request);
+  auto document = input;
+  const auto check = [](const auto& result) {
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+    EXPECT_EQ(result.error().path, "s");
+    EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 0}));
+  };
+  check(describe(schema, *request));
+  check(validate(schema, *request));
+  check(edit(schema, input, *request));
+  check(editInPlace(schema, document, *request));
+  EXPECT_EQ(document, input);
+  flatbuffers::FlatBufferBuilder builder;
+  EXPECT_EQ(tryApplyRequest(builder, schema,
+                            *flatbuffers::GetAnyRoot(input.data()), *request)
+                .outcome,
+            ApplyOutcome::Refused);
+  EXPECT_EQ(builder.GetSize(), 0u);
+}
+
 TEST(RequestValidation, MatchesEditForWireWritesAndFailureOrder) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(
@@ -2086,6 +2135,36 @@ TEST(PatchComposition, ConstructionLimitsRetainFirstFailure) {
   EXPECT_EQ(viaWire.error().message, total.error().message);
   EXPECT_EQ(viaWire.error().operations, total.error().operations);
   EXPECT_EQ(viaWire.error().path, total.error().path);
+}
+
+TEST(PatchComposition, SharesTheConstructionBudgetAcrossStructElements) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "struct S { a:[int:4]; } table R { items:[S]; } root_type R;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const int data[] = {1, 2, 3, 4};
+  auto item = Value::structure({{"a", Value(std::span{data})}});
+  auto list = Value::structures({item, item});
+  auto patch = PatchBuilder(schema).put("items", list).finish();
+  ASSERT_TRUE(patch);
+  Limits limits;
+  limits.maxRequestBytes = patch->view().bytes().size();
+  EXPECT_TRUE(PatchBuilder(schema, {}, limits).put("items", list).finish());
+
+  // Each item fits alone. Together they exceed the remaining eleven
+  // bytes before encoding can reject the second item's unknown field.
+  limits.maxRequestBytes = 16 + 11;
+  auto bad = Value::structure({{"bad", Value(std::span{data})}});
+  auto mixed = Value::structures({item, bad});
+  auto result = PatchBuilder(schema, {}, limits).put("items", mixed).finish();
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(result.error().path, "items");
+  auto unlimited = PatchBuilder(schema).put("items", mixed).finish();
+  ASSERT_FALSE(unlimited);
+  EXPECT_EQ(unlimited.error().code, ErrorCode::InvalidValue);
 }
 
 TEST(PatchComposition, ChecksLimitsBeforeAndAfterPayloadEncoding) {

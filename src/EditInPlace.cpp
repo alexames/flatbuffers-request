@@ -37,6 +37,8 @@ class InPlacePlan {
       : schema_(schema), doc_(doc) {}
 
   layout::FieldIndex fields;
+  std::optional<Error> failure;
+
   // Resolve every put of `operation`, whose path continues `prefix`.
   bool add(Operation operation, const void* data,
            std::vector<uint32_t>& prefix) {
@@ -49,8 +51,10 @@ class InPlacePlan {
       const auto* types = node.patch->updates_type();
       const auto* updates = node.patch->updates();
       ok = types && updates && types->size() == updates->size();
-      for (uoffset_t i = 0; ok && i < updates->size(); ++i)
+      for (uoffset_t i = 0; ok && i < updates->size(); ++i) {
         ok = add(types->Get(i), updates->Get(i), prefix);
+        if (failure) failure->operations.insert(failure->operations.begin(), i);
+      }
     } else if (operation == Operation::Put) {
       const auto* payload = static_cast<const wire::Put*>(data)->payload();
       ok = payload && put(prefix, {payload->data(), payload->size()});
@@ -331,7 +335,9 @@ class InPlacePlan {
     // and the request envelope does not verify either.
     std::vector<detail::PayloadWord> storage;
     const auto value = [&]() -> std::optional<flexbuffers::Reference> {
-      return detail::verifiedFlex(detail::alignPayload(raw, storage));
+      auto root = detail::verifiedFlex(detail::alignPayload(raw, storage));
+      if (!root) failure = detail::applicationError(ApplyOutcome::Refused);
+      return root;
     };
     const auto* table = flatbuffers::GetAnyRoot(doc_.data());
     const auto* object = schema_.root_table();
@@ -439,9 +445,13 @@ std::expected<bool, Error> editInPlace(const reflection::Schema& schema,
     return std::unexpected(std::move(*invalid));
   }
   std::vector<uint32_t> prefix;
-  if (!plan.add(request.operation(), request.serialized().operation(), prefix)
-      || !plan.independent())
-    return false;
+  if (!plan.add(request.operation(), request.serialized().operation(),
+                prefix)) {
+    if (!plan.failure) return false;
+    detail::locateError(schema, request, *plan.failure);
+    return std::unexpected(std::move(*plan.failure));
+  }
+  if (!plan.independent()) return false;
   for (const auto& write : plan.writes())
     std::memcpy(document.data() + write.at, write.bytes.data(),
                 write.bytes.size());

@@ -11,6 +11,20 @@
 #include "SchemaPath.hpp"
 
 namespace fbrequest {
+struct Value::Composite {
+  using Members = std::vector<std::pair<std::string, Value>>;
+  std::variant<Members, std::vector<Value>> contents;
+};
+
+Value Value::structure(std::vector<std::pair<std::string, Value>> members) {
+  return Value(
+      std::make_shared<const Composite>(Composite{std::move(members)}));
+}
+Value Value::structures(std::vector<Value> elements) {
+  return Value(
+      std::make_shared<const Composite>(Composite{std::move(elements)}));
+}
+
 struct detail::ValueEncoder {
   template <class T>
   static void scalar(flexbuffers::Builder& b, const T& value) {
@@ -28,7 +42,7 @@ struct detail::ValueEncoder {
 
   // Reject large values before copying them into the payload. Each scalar
   // vector slot occupies at least one byte. Encoding may add more overhead.
-  static bool fits(const Value& input, size_t bytes) {
+  static bool fits(const Value& input, size_t& bytes, int depth = 0) {
     return std::visit(
         [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
@@ -38,29 +52,78 @@ struct detail::ValueEncoder {
               if (item.size() >= bytes) return false;
               bytes -= item.size() + 1;
             }
+          } else if constexpr (std::same_as<T, Value::OwnedComposite>) {
+            // Leave invalid values to emit. Charge at least one slot per
+            // entry before descending, even for repeated owned children.
+            if (!value || depth >= kMaxPayloadDepth) return true;
+            if (const auto* items =
+                    std::get_if<std::vector<Value>>(&value->contents)) {
+              if (items->size() > bytes) return false;
+              bytes -= items->size();
+              for (const auto& item : *items)
+                if (!fits(item, bytes, depth + 1)) return false;
+            } else {
+              const auto& members =
+                  std::get<Value::Composite::Members>(value->contents);
+              if (members.size() > bytes) return false;
+              bytes -= members.size();
+              // FlexBuffers can pool member names across the entire payload.
+              for (const auto& member : members)
+                if (!fits(member.second, bytes, depth + 1)) return false;
+            }
           } else if constexpr (!std::is_arithmetic_v<T>) {
-            return value.size() <= bytes;
+            if (value.size() > bytes) return false;
+            bytes -= value.size();
           }
           return true;
         },
         input.data_);
   }
-  static bool encode(const Value& input, const reflection::Schema& schema,
-                     const Destination& target, ByteBuffer& payload,
-                     bool inserting) {
-    if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
-      if (target.payloadKind() != PayloadKind::Table
-          || !verifyTableBuffer(&schema, target.object, *table, {}))
-        return false;
-      payload = *table;
-      return true;
-    }
+
+  static bool emit(flexbuffers::Builder& b, const Value& input,
+                   const reflection::Schema& schema, const Destination& target,
+                   int depth = 0) {
+    if (depth > kMaxPayloadDepth) return false;
     const auto* type = target.field->type();
-    flexbuffers::Builder b;
-    const bool valid = std::visit(
+    return std::visit(
         [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
-          if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
+          if constexpr (std::same_as<T, Value::OwnedComposite>) {
+            if (!value || !target.object || !target.object->is_struct())
+              return false;
+            const bool list =
+                !target.element && type->base_type() == reflection::Vector;
+            if (auto* elements =
+                    std::get_if<std::vector<Value>>(&value->contents)) {
+              if (!list) return false;
+              auto element = target;
+              element.element = true;
+              const auto start = b.StartVector();
+              for (const auto& item : *elements)
+                if (!emit(b, item, schema, element, depth + 1)) return false;
+              b.EndVector(start, false, false);
+            } else {
+              if (list) return false;
+              const auto start = b.StartMap();
+              for (const auto& [key, item] :
+                   std::get<Value::Composite::Members>(value->contents)) {
+                if (key.contains('\0')) return false;
+                const auto* field =
+                    target.object->fields()->LookupByKey(key.c_str());
+                if (!field) return false;
+                Destination member;
+                member.field = field;
+                if (field->type()->base_type() == reflection::Obj)
+                  member.object = layout::objectOf(&schema, field->type());
+                b.Key(key.c_str());
+                if (!emit(b, item, schema, member, depth + 1)) return false;
+              }
+              b.EndMap(start);
+              if (b.HasDuplicateKeys()) return false;
+            }
+          } else if constexpr (std::same_as<T, ByteBuffer>) {
+            return false;
+          } else if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
             if (target.payloadKind() != PayloadKind::TableVector) return false;
             const auto start = b.StartVector();
             for (const auto& bytes : value) {
@@ -91,10 +154,29 @@ struct detail::ValueEncoder {
           return true;
         },
         input.data_);
-    if (!valid) return false;
+  }
+
+  static bool encode(const Value& input, const reflection::Schema& schema,
+                     const Destination& target, ByteBuffer& payload,
+                     bool inserting) {
+    if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
+      if (target.payloadKind() != PayloadKind::Table
+          || !verifyTableBuffer(&schema, target.object, *table, {}))
+        return false;
+      payload = *table;
+      return true;
+    }
+    flexbuffers::Builder b;
+    if (!emit(b, input, schema, target)) return false;
     b.Finish();
-    // Preserve the operation for symmetry with text and wire conversion.
-    // It only affects struct maps, which typed values cannot carry.
+    // The wire verifier also counts nested vectors, including scalar
+    // spans emitted without a recursive call. Check before publication.
+    if (std::holds_alternative<Value::OwnedComposite>(input.data_)
+        && !flexbuffers::VerifyBuffer(b.GetBuffer().data(),
+                                      b.GetBuffer().size()))
+      return false;
+    // Keep the operation kind through conversion. Struct inserts require
+    // complete images, unlike a put that merges selected members.
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
         && !valueFits(schema, target, flexbuffers::GetRoot(b.GetBuffer()),
                       inserting))
@@ -370,8 +452,8 @@ PatchBuilder& PatchBuilder::add(const Path& path, const Value* value,
   if (remaining_) {
     auto error =
         detail::chargeOperation(*remaining_, path.offsets().size(), 1, 0);
-    if (!error && value
-        && !detail::ValueEncoder::fits(*value, remaining_->maxRequestBytes))
+    auto available = remaining_->maxRequestBytes;
+    if (!error && value && !detail::ValueEncoder::fits(*value, available))
       error.emplace(ErrorCode::ResourceLimit, detail::kRequestBytes);
     if (error) {
       error->path = spelling;
