@@ -21,6 +21,14 @@ class IndexCheck {
         schema_(schema) {}
 
   std::optional<Error> run() {
+    // flatc stores the root as one of the objects. A separate root table
+    // would escape the field checks below, and paths start at it.
+    if (const auto* root = schema_.root_table()) {
+      bool member = false;
+      for (const auto* object : *schema_.objects()) member |= object == root;
+      if (!member)
+        return invalid(root->name(), "is not one of the schema's objects");
+    }
     for (const auto* object : *schema_.objects()) {
       for (const auto* field : *object->fields()) {
         if (!typeValid(*field->type()))

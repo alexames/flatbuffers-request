@@ -86,6 +86,33 @@ TEST(SchemaBuffer, RefusesTypeIndicesOutsideTheSchema) {
   }
 }
 
+TEST(SchemaBuffer, RefusesARootTableOutsideTheObjects) {
+  // A valid objects vector, and a separately stored root whose only field
+  // names a missing object. Paths start at the root, so it must be checked.
+  flatbuffers::FlatBufferBuilder fbb;
+  auto intType = reflection::CreateType(fbb, reflection::Int);
+  auto x = reflection::CreateFieldDirect(fbb, "x", intType, 0, 4);
+  std::vector<flatbuffers::Offset<reflection::Field>> fields{x};
+  auto listed = reflection::CreateObjectDirect(fbb, "R", &fields);
+  auto badType =
+      reflection::CreateType(fbb, reflection::Obj, reflection::None, 1000);
+  auto child = reflection::CreateFieldDirect(fbb, "child", badType, 0, 4);
+  std::vector<flatbuffers::Offset<reflection::Field>> rootFields{child};
+  auto separate = reflection::CreateObjectDirect(fbb, "R", &rootFields);
+  std::vector<flatbuffers::Offset<reflection::Object>> objects{listed};
+  std::vector<flatbuffers::Offset<reflection::Enum>> enums;
+  fbb.Finish(reflection::CreateSchemaDirect(fbb, &objects, &enums, nullptr,
+                                            nullptr, separate),
+             reflection::SchemaIdentifier());
+  ByteBuffer bytes(fbb.GetBufferPointer(),
+                   fbb.GetBufferPointer() + fbb.GetSize());
+  flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+  ASSERT_TRUE(reflection::VerifySchemaBuffer(verifier));
+  auto loaded = SchemaBuffer::fromBytes(std::move(bytes));
+  ASSERT_FALSE(loaded);
+  EXPECT_EQ(loaded.error().code, ErrorCode::InvalidSchema);
+}
+
 TEST(SchemaBuffer, VerifiesRootAndPreservesBorrowedPathsAcrossMoves) {
   static_assert(!std::is_copy_constructible_v<SchemaBuffer>);
   auto serialize = [](const char* definition) {
