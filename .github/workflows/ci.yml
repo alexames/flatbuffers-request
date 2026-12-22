@@ -43,6 +43,23 @@ jobs:
         run: cmake --build build --target targets_audit
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Check out the v0.6.0 reader
+        if: matrix.name == 'Linux GCC'
+        uses: actions/checkout@v7
+        with:
+          ref: 0782d788970df91606dc6cb0a043aa39a8bdc80c
+          path: build/reader-src
+          persist-credentials: false
+      - name: Replay frozen requests with v0.6.0
+        if: matrix.name == 'Linux GCC'
+        run: |
+          cmake -G Ninja -S test/compatibility -B build/compat \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/build/vcpkg_installed/x64-linux" \
+            -DREADER_SOURCE="$PWD/build/reader-src" \
+            -DTEST_SCHEMA="$PWD/build/flatbuffers/test_schema.bfbs"
+          cmake --build build/compat --target ReplayCompatibility
+          ctest --test-dir build/compat --output-on-failure --no-tests=error
       - name: Build the standalone installed-package example
         if: matrix.name == 'Linux GCC'
         shell: bash
