@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -23,6 +24,7 @@
 #include "flatbuffers/idl.h"
 #include "flatbuffers/reflection.h"
 #include "gtest/gtest.h"
+#include "src/ReflectionLayout.hpp"
 
 using namespace fbrequest;
 
@@ -1021,6 +1023,245 @@ TEST_F(TableCopyTest, RefusesToCopyADiscriminantWithoutItsUnion) {
   expectLeaf(subtable(holder, "copy_test.Holder", "member"), 3, 0);
   EXPECT_TRUE(refused(loneDiscriminant(schema_, true),
                       "put holder.members[0].Leaf.x 3"));
+}
+
+TEST(CopyFidelity, CountsPopulatedSlotsWithExplicitFieldIds) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "table Child { x:int; } union U { Child } table Row { a:int (id:2); "
+      "z:int (id:0); m:int (id:1, deprecated); u:U (id:4); } root_type Row;"))
+      << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool deprecated : {false, true})
+    for (bool member : {false, true})
+      for (bool newer : {false, true}) {
+        flatbuffers::FlatBufferBuilder b;
+        const auto child = b.EndTable(b.StartTable());
+        const auto start = b.StartTable();
+        b.AddElement<int32_t>(4, 1);
+        if (deprecated) b.AddElement<int32_t>(6, 7);
+        b.AddElement<int32_t>(8, 2);
+        if (member) {
+          b.AddElement<uint8_t>(10, 1);
+          b.AddOffset(12, flatbuffers::Offset<void>(child));
+        }
+        if (newer) b.AddElement<int32_t>(14, 3);
+        b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+        const std::span<const uint8_t> bytes(b.GetBufferPointer(), b.GetSize());
+        ASSERT_TRUE(fbrequest::verifyBuffer(schema, bytes));
+        auto copy = fbrequest::copyBuffer(schema, bytes);
+        ASSERT_EQ(copy.has_value(), !newer);
+        if (copy) {
+          const auto* table = flatbuffers::GetAnyRoot(copy->data());
+          EXPECT_EQ(table->GetField<int32_t>(6, 0), deprecated ? 7 : 0);
+          EXPECT_EQ(table->GetField<uint8_t>(10, 0), member ? 1 : 0);
+        }
+        EXPECT_EQ(fbrequest::edit(schema, bytes, "put z 4").has_value(),
+                  !newer);
+        EXPECT_EQ(fbrequest::edit(schema, bytes, "delete a").has_value(),
+                  !newer);
+      }
+}
+
+TEST(CopyFidelity, InspectsRepeatedWideTableSteps) {
+  flatbuffers::Parser parser;
+  std::string definition = "table R { x39:R; x38:int;";
+  for (int i = 37; i >= 0; --i) definition += "x" + std::to_string(i) + ":int;";
+  definition += "} root_type R;";
+  ASSERT_TRUE(parser.Parse(definition.c_str()));
+  ASSERT_TRUE(parser.Parse("{x39:{x39:{x38:17}}}"));
+  const fbrequest::ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto value = fbrequest::get(schema, input, "x39.x39.x38");
+  ASSERT_TRUE(value);
+  EXPECT_EQ(std::get<int64_t>(value->value), 17);
+}
+
+TEST(CopyFidelity, RepeatedWideLookupsKeepObjectAndOffsetIdentity) {
+  flatbuffers::Parser parser;
+  std::string definition = "table Leaf { n:int; }";
+  for (std::string table : {"A", "B"}) {
+    definition += "table " + std::string(table) + " {";
+    for (int i = 0; i < 40; ++i) {
+      const bool leaf = (table == "B" && i == 0) || (table == "A" && i == 16);
+      definition += "x" + std::to_string(39 - i) + (leaf ? ":Leaf;" : ":int;");
+    }
+    definition += "}";
+  }
+  definition += "table Root { a:A; b:B; } root_type Root;";
+  ASSERT_TRUE(parser.Parse(definition.c_str()));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  fbrequest::layout::FieldIndex fields;
+  auto* object = schema.objects()->LookupByKey("A");
+  ASSERT_NE(object, nullptr);
+  auto* field = object->fields()->LookupByKey("x39");
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(fbrequest::layout::fieldAtOffset(object, field->offset(), &fields),
+            field);
+  ASSERT_EQ(fields.entries[0].object, object);
+  EXPECT_TRUE(fields.entries[0].byId.empty());
+  EXPECT_EQ(fbrequest::layout::fieldAtOffset(object, field->offset(), &fields),
+            field);
+  ASSERT_EQ(fields.entries[0].byId.size(), 40u);
+  EXPECT_EQ(fields.entries[0].byId.at(field->id()), field);
+  constexpr auto patch =
+      "patch {put a.x39 1; put a.x39 2; put b.x39.n 3; put a.x23.n 4; put "
+      "a.x39 5}";
+  auto request = fbrequest::parse(schema, patch);
+  ASSERT_TRUE(request);
+  auto description = fbrequest::describe(schema, request->view());
+  ASSERT_TRUE(description);
+  EXPECT_EQ(description->format(), patch);
+}
+
+// Misses that alternate between two wide tables index both of them.
+TEST(CopyFidelity, AlternatingWideLookupsIndexEachTable) {
+  flatbuffers::Parser parser;
+  std::string definition;
+  for (std::string table : {"A", "B"}) {
+    definition += "table " + table + " {";
+    for (int i = 0; i < 40; ++i)
+      definition += "x" + std::to_string(39 - i) + ":int;";
+    definition += "}";
+  }
+  definition += "root_type A;";
+  ASSERT_TRUE(parser.Parse(definition.c_str()));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto* a = schema.objects()->LookupByKey("A");
+  const auto* b = schema.objects()->LookupByKey("B");
+  const auto* x5 = a->fields()->LookupByKey("x5");
+  ASSERT_NE(x5, nullptr);
+  ASSERT_NE(a->fields()->Get((x5->offset() - 4) / 2), x5);
+  fbrequest::layout::FieldIndex fields;
+  for (int round = 0; round < 3; ++round)
+    for (const auto* object : {a, b}) {
+      const auto* field = object->fields()->LookupByKey("x5");
+      EXPECT_EQ(
+          fbrequest::layout::fieldAtOffset(object, field->offset(), &fields),
+          field);
+    }
+  ASSERT_EQ(fields.entries[0].object, a);
+  ASSERT_EQ(fields.entries[1].object, b);
+  EXPECT_EQ(fields.entries[0].byId.size(), 40u);
+  EXPECT_EQ(fields.entries[1].byId.size(), 40u);
+  // Only the first miss on each table scans.
+  fbrequest::layout::FieldIndex counted;
+  fbrequest::layout::wideFieldScans = 0;
+  for (int round = 0; round < 8; ++round)
+    for (const auto* object : {a, b})
+      fbrequest::layout::fieldAtOffset(
+          object, object->fields()->LookupByKey("x5")->offset(), &counted);
+  EXPECT_EQ(fbrequest::layout::wideFieldScans, 2u);
+}
+
+// Every public path that walks request or document offsets through wide
+// tables supplies an index, including patches that alternate between
+// nested wide tables. Without one each step would scan its table.
+TEST(CopyFidelity, WidePathsScanEachTableOnce) {
+  flatbuffers::Parser parser;
+  std::string definition;
+  for (std::string table : {"A", "B"}) {
+    definition += "table " + table + " {";
+    for (int i = 0; i < 64; ++i)
+      definition += "x" + std::to_string(63 - i) + ":int;";
+    definition += std::string("c:") + (table == "A" ? "B" : "A") + ";}";
+  }
+  definition += "root_type A;";
+  ASSERT_TRUE(parser.Parse(definition.c_str()));
+  // Store every field of the first two levels so in-place edits apply.
+  std::string dense;
+  for (int i = 0; i < 64; ++i) dense += "x" + std::to_string(i) + ":1,";
+  ASSERT_TRUE(parser.Parse(
+      ("{" + dense + "c:{" + dense + "c:{x0:3,c:{x0:4,c:{x0:5}}}}}").c_str()));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  std::string text = "patch {";
+  for (int i = 0; i < 32; ++i)
+    text += (i ? "; put " : "put ") + std::string(i % 2 ? "c." : "") + "x"
+            + std::to_string((i * 7) % 64) + " " + std::to_string(i);
+  text += "}";
+  auto request = parse(schema, text);
+  ASSERT_TRUE(request);
+  using fbrequest::layout::wideFieldScans;
+  // Two tables, each scanned on its first miss. Allow one more pair for
+  // a pass that starts its own index.
+  constexpr size_t bound = 4;
+  auto scans = [&](auto&& run) {
+    wideFieldScans = 0;
+    run();
+    return wideFieldScans;
+  };
+  EXPECT_LE(scans([&] { ASSERT_TRUE(describe(schema, request->view())); }),
+            bound);
+  EXPECT_LE(scans([&] { ASSERT_TRUE(validate(schema, request->view())); }),
+            bound);
+  EXPECT_LE(scans([&] { ASSERT_TRUE(parse(schema, text)); }), bound);
+  EXPECT_LE(scans([&] {
+              PatchBuilder builder(schema);
+              builder.append(request->view());
+              ASSERT_TRUE(builder.finish());
+            }),
+            bound);
+  EXPECT_LE(scans([&] { ASSERT_TRUE(edit(schema, input, request->view())); }),
+            bound);
+  EXPECT_LE(scans([&] {
+              auto document = input;
+              auto applied = editInPlace(schema, document, request->view());
+              ASSERT_TRUE(applied);
+              EXPECT_TRUE(*applied);
+            }),
+            bound);
+  EXPECT_LE(scans([&] {
+              flatbuffers::FlatBufferBuilder builder;
+              auto applied = tryApplyRequest(
+                  builder, schema,
+                  *flatbuffers::GetRoot<flatbuffers::Table>(input.data()),
+                  request->view());
+              EXPECT_EQ(applied.outcome, ApplyOutcome::Applied);
+            }),
+            bound);
+  // Puts that all name root scalars take a shorter path through apply.
+  std::string rootText = "patch {";
+  for (int i = 0; i < 32; ++i)
+    rootText += (i ? "; put x" : "put x") + std::to_string((i * 7) % 64) + " "
+                + std::to_string(i);
+  rootText += "}";
+  auto rootOnly = parse(schema, rootText);
+  ASSERT_TRUE(rootOnly);
+  EXPECT_LE(scans([&] { ASSERT_TRUE(edit(schema, input, rootOnly->view())); }),
+            bound);
+  EXPECT_LE(scans([&] {
+              flatbuffers::FlatBufferBuilder builder;
+              auto applied = tryApplyRequest(
+                  builder, schema,
+                  *flatbuffers::GetRoot<flatbuffers::Table>(input.data()),
+                  rootOnly->view());
+              EXPECT_EQ(applied.outcome, ApplyOutcome::Applied);
+            }),
+            bound);
+  // A document path walks the same pair of tables.
+  auto deep = resolvePath(schema, "c.c.c.c.x0");
+  ASSERT_TRUE(deep);
+  EXPECT_LE(scans([&] {
+              auto read = get(*deep, input);
+              ASSERT_TRUE(read);
+              EXPECT_EQ(std::get<int64_t>(read->value), 5);
+            }),
+            bound);
 }
 
 // A copy driven by the schema cannot keep a field the schema does not

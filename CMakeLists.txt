@@ -257,6 +257,7 @@ if(FBREQUEST_BUILD_TESTS)
           # And the index-shift map for its equivalence test.
           src/IndexChanges.hpp
           src/PayloadLexer.hpp
+          src/ReflectionLayout.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp

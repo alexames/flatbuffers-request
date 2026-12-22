@@ -36,6 +36,7 @@ class InPlacePlan {
   InPlacePlan(const reflection::Schema& schema, std::span<const uint8_t> doc)
       : schema_(schema), doc_(doc) {}
 
+  layout::FieldIndex fields;
   std::optional<Error> failure;
 
   // Resolve every put of `operation`, whose path continues `prefix`.
@@ -306,14 +307,14 @@ class InPlacePlan {
 
   // A key decides an element's place in a sorted vector, which a write in
   // place cannot move it from.
-  static bool writesKey(const reflection::Object& def,
-                        std::span<const uint32_t> path) {
+  bool writesKey(const reflection::Object& def,
+                 std::span<const uint32_t> path) {
     if (path.empty()) {
       for (const auto* field : *def.fields())
         if (field->key()) return true;
       return false;
     }
-    const auto* field = layout::fieldAtOffset(&def, path.front());
+    const auto* field = layout::fieldAtOffset(&def, path.front(), &fields);
     return !field || field->key();
   }
 
@@ -342,7 +343,7 @@ class InPlacePlan {
     const auto* object = schema_.root_table();
     tables_.push_back(reinterpret_cast<const uint8_t*>(table));
     while (!path.empty()) {
-      const auto* field = layout::fieldAtOffset(object, path.front());
+      const auto* field = layout::fieldAtOffset(object, path.front(), &fields);
       // Validation already refused undeclared fields and discriminants.
       if (field->deprecated()) return false;
       path = path.subspan(1);
@@ -434,14 +435,15 @@ std::expected<bool, Error> editInPlace(const reflection::Schema& schema,
   if (!view) return std::unexpected(std::move(view.error()));
   if (auto check = detail::checkRequestLimits(schema, request, limits); !check)
     return std::unexpected(std::move(check.error()));
+  InPlacePlan plan(schema, bytes);
+  auto& lookup = plan.fields;
   if (std::optional<Error> invalid;
-      !detail::wellFormed(&schema, schema.root_table(), request.operation(),
-                          request.serialized().operation(),
+      !detail::wellFormed(lookup, &schema, schema.root_table(),
+                          request.operation(), request.serialized().operation(),
                           detail::ValidationPhase::Application, &invalid)) {
     detail::locateError(schema, request, *invalid);
     return std::unexpected(std::move(*invalid));
   }
-  InPlacePlan plan(schema, bytes);
   std::vector<uint32_t> prefix;
   if (!plan.add(request.operation(), request.serialized().operation(),
                 prefix)) {
