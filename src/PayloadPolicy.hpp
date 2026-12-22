@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -75,21 +76,23 @@ struct WritePayload {
 inline bool valueFits(const reflection::Schema& schema,
                       const Destination& target, flexbuffers::Reference value,
                       bool inserting) {
-  if (target.payloadKind() != PayloadKind::Flex) return false;
-  if (target.field)
-    return payloadFits(&schema, target.field->type(), target.element, value,
-                       inserting);
-  // A legacy empty relative put can update its enclosing struct.
-  if (!target.object || !target.object->is_struct() || inserting) return false;
-  std::vector<uint8_t> image(target.object->bytesize());
-  return writeStructPayload(&schema, target.object, image, {}, value);
+  return target.field
+         && payloadFits(&schema, target.field->type(), target.element, value,
+                        inserting);
+}
+
+// The caller keeps the aligned input alive while using the reference.
+inline std::optional<flexbuffers::Reference> verifiedFlex(
+    std::span<const uint8_t> bytes) {
+  if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
+    return std::nullopt;
+  return payloadFlexRoot(bytes);
 }
 
 template <class Fits>
 bool flexPayloadFits(std::span<const uint8_t> payload, Fits fits) {
-  return !payload.empty()
-         && flexbuffers::VerifyBuffer(payload.data(), payload.size())
-         && fits(payloadFlexRoot(payload));
+  auto root = verifiedFlex(payload);
+  return root && fits(*root);
 }
 
 // The callback sees verified aligned bytes only for the duration of the

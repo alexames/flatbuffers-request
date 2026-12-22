@@ -329,11 +329,7 @@ static ApplyOutcome classifyPutInVector(
       return ApplyOutcome::Refused;
     }
     return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
-      if (rest.size() == 1)
-        return payloadFits(schema, type, true, root, inserting);
-      auto image = std::vector<uint8_t>(elementDef->bytesize());
-      return writeStructElementPayload(schema, elementDef, image,
-                                       rest.subspan(1), root);
+      return payloadFits(schema, type, true, root, inserting, rest.subspan(1));
     }));
   }
   if (rest.empty()) {
@@ -420,9 +416,7 @@ static ApplyOutcome classifyPutField(const reflection::Schema* schema,
       const auto* subDef = schema->objects()->Get(type->index());
       if (subDef->is_struct()) {
         return appliedIf(flexPayloadFits(payload.bytes, [&](auto root) {
-          if (rest.empty()) return payloadFits(schema, type, false, root);
-          auto image = std::vector<uint8_t>(subDef->bytesize());
-          return writeStructPayload(schema, subDef, image, rest, root);
+          return payloadFits(schema, type, false, root, false, rest);
         }));
       }
       return classifyPut(schema, subDef, storedSubtable(table, fieldDef),
@@ -576,8 +570,7 @@ void locateError(const reflection::Schema& schema, RequestView request,
     if (!write.payload) return;
     std::vector<PayloadWord> storage;
     const auto bytes = alignPayload(write.bytes(), storage);
-    if (bytes.empty()
-        || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size())) {
+    if (!verifiedFlex(bytes)) {
       error.code = ErrorCode::InvalidValue;
       error.message = type == Operation::Insert
                           ? "malformed FlexBuffers insert payload"
