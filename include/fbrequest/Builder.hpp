@@ -112,6 +112,8 @@ class Value {
 // entire patch. finish reports the first error instead of silently omitting it.
 class PatchBuilder {
  public:
+  // Omit limits (or pass std::nullopt) to skip construction budgets.
+  // Pass Limits{} explicitly to enforce the default request budgets.
   explicit PatchBuilder(const reflection::Schema& schema,
                         std::string_view scope = {},
                         std::optional<Limits> limits = std::nullopt);
