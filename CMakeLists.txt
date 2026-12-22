@@ -125,10 +125,10 @@ cpp_library(
             PayloadLexer.hpp
             PayloadNumber.cpp
             PayloadNumber.hpp
+            PayloadPolicy.hpp
             PayloadText.cpp
             PayloadText.hpp
             PayloadValue.cpp
-            PayloadPolicy.hpp
             PayloadValue.hpp
             Request.cpp
             RequestApply.hpp
