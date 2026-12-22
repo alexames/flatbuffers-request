@@ -94,7 +94,7 @@ Both borrow their text and serve different stages of an editor.
 
 - Predicates such as `verifyBuffer` return `bool`.
 - Probes return `std::optional<T>` when the caller only needs a usable
-  result or absence. This includes `resolvePath`, `Path::append`, `split`,
+  result or absence. This includes `split`,
   `RequestView::fromBytes` and `Request::fromBytes`.
 - Checked operations such as `edit`, `get` and `copyBuffer` return
   `std::expected<T, Error>` when failures call for different actions.
@@ -112,7 +112,7 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
 
 - `tokenize` preserves partial editor input. `split` requires operation,
   path and value boundaries appropriate for a complete request.
-- `resolvePath` and `append` probe schema paths. Checked string paths
+- `resolvePath` and `Path::append` return `std::expected<Path, Error>`. String paths
   require a table root (`InvalidSchema`) before
   resolving names (`InvalidPath`). Free `get` and `exists` resolve the path
   before checking source bytes (`InvalidSource`). Text `edit` likewise
@@ -129,11 +129,16 @@ where `name` is a string. Use `std::optional<Error>` for no failure.
 
 ### Diagnose a path
 
-Keep `resolvePath` for an optional probe. Use `resolvePathChecked`
-to distinguish an invalid schema from an unresolved segment. For
+Use `resolvePath` to distinguish an invalid schema from an unresolved segment. For
 `list[2].unknown.n`, the error path is `list[2].unknown` and the
 zero-based byte position is 8. A malformed index points to its opening
 bracket. Resolution does not require a stored value.
+`Path::append` reports the path and byte position relative to its argument.
+For example, appending `[1].bad` to `list` points at byte 4.
+
+When migrating, replace calls to `resolvePathChecked` with `resolvePath`.
+Update explicit optional path variables to `std::expected<Path, Error>`.
+Existing success checks and dereferences work unchanged.
 
 Checked string reads and writes use the same lookup. A scoped builder
 reports the child's relative spelling and position. In a parsed patch

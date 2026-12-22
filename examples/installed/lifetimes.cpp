@@ -1,5 +1,7 @@
 // Compile-time checks against installed headers, including const owners.
 #include <array>
+#include <concepts>
+#include <expected>
 #include <span>
 #include <string>
 #include <string_view>
@@ -9,6 +11,11 @@
 
 namespace {
 using namespace fbrequest;
+static_assert(std::same_as<decltype(resolvePath(
+                               std::declval<const reflection::Schema&>(), "x")),
+                           std::expected<Path, Error>>);
+static_assert(std::same_as<decltype(std::declval<const Path&>().append("x")),
+                           std::expected<Path, Error>>);
 
 template <class T>
 concept CanSplit = requires { split(std::declval<T>()); };

@@ -203,7 +203,7 @@ bool appendValue(const fbrequest::ReadResult& result, reflection::BaseType type,
 
 int inspect(const reflection::Schema& schema, const Bytes& input,
             std::string_view path, bool presenceOnly) {
-  auto resolved = fbrequest::resolvePathChecked(schema, path);
+  auto resolved = fbrequest::resolvePath(schema, path);
   if (!resolved) {
     std::cerr << "fbrequest: " << fbrequest::toString(resolved.error()) << '\n';
     return kRuntimeError;

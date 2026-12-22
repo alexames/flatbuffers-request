@@ -13,8 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   struct members. A name is stored as its value. Bit-flag enums take one
   flag name, as in table JSON; combine flags with a numeric mask.
 
-- `resolvePathChecked` reports the first failing segment and its byte
-  offset. The optional `resolvePath` probe remains available.
+- **Breaking** `resolvePath` and `Path::append` return `std::expected<Path, Error>`.
+  Use `resolvePath` for success checks and diagnostics. Append errors refer to
+  the relative argument.
 
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
