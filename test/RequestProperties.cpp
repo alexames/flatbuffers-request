@@ -1,3 +1,4 @@
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -469,6 +470,69 @@ TEST(RequestProperties, ReusesTableSchemaOnlyWithinOneCall) {
   auto concurrent = std::async(std::launch::async, exercise);
   EXPECT_TRUE(exercise());
   EXPECT_TRUE(concurrent.get());
+}
+
+TEST(RequestProperties, TypedFloatWritesRoundOnceAndSurviveFormatting) {
+  std::string bfbs;
+  ASSERT_TRUE(test::loadTestSchema(bfbs));
+  const auto& schema = *reflection::GetSchema(bfbs.data());
+  flatbuffers::FlatBufferBuilder b;
+  matcher_test::FinishTestSchemaBuffer(b, matcher_test::CreateTestSchema(b));
+  const std::span<const uint8_t> input(b.GetBufferPointer(), b.GetSize());
+  auto check = [&](auto n, uint32_t bits) {
+    SCOPED_TRACE(bits);
+    const auto values = std::array{n};
+    auto typed = PatchBuilder(schema)
+                     .put("f32", n)
+                     .put("f32_vector", std::span{values})
+                     .insert("f32_vector[0]", n)
+                     .put("scalars.f32", n)
+                     .put("wide.f32_array", std::span{values})
+                     .finish();
+    ASSERT_TRUE(typed);
+    auto raw = RequestView::fromBytes(typed->bytes());
+    ASSERT_TRUE(raw);
+    auto envelope = bindSchema(*raw, "test");
+    ASSERT_TRUE(envelope);
+    auto bound = readBound(*envelope, "test");
+    ASSERT_TRUE(bound);
+    auto description = describe(schema, *bound);
+    ASSERT_TRUE(description);
+    auto text = parse(schema, description->format());
+    ASSERT_TRUE(text);
+    const auto replayDescription = describe(schema, text->view());
+    ASSERT_TRUE(replayDescription);
+    EXPECT_EQ(replayDescription->format(), description->format());
+    for (auto view : {typed->view(), *raw, *bound, text->view()}) {
+      auto result = edit(schema, input, view);
+      ASSERT_TRUE(result);
+      for (auto name : {"f32", "f32_vector[0]", "f32_vector[1]", "scalars.f32",
+                        "wide.f32_array[0]"}) {
+        auto read = get(schema, *result, name);
+        ASSERT_TRUE(read && read->stored) << name;
+        EXPECT_EQ(std::bit_cast<uint32_t>(
+                      static_cast<float>(std::get<double>(read->value))),
+                  bits)
+            << name;
+      }
+    }
+  };
+  check(0.1, 0x3dcccccdu);
+  check(1.0 + 0x1p-24, 0x3f800000u);
+  check(9007199791611905LL, 0x5a000001u);
+  check(9007199791611905ULL, 0x5a000001u);
+  check((1ULL << 63) + (1ULL << 39) + 1, 0x5f000001u);
+  check(std::numeric_limits<uint64_t>::max(), 0x5f800000u);
+  check(-9007199791611905LL, 0xda000001u);
+  check(-0.0, 0x80000000u);
+  check(0x1p-149, 1u);
+  check(std::numeric_limits<double>::infinity(), 0x7f800000u);
+  for (auto name :
+       {"f32", "f32_vector[0]", "scalars.f32", "wide.f32_array[0]"}) {
+    auto over = put(schema, name, 1e39);
+    ASSERT_FALSE(over) << name;
+    EXPECT_EQ(over.error().code, ErrorCode::InvalidValue);
+  }
 }
 
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
