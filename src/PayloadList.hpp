@@ -6,6 +6,9 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/reflection.h"
 namespace fbrequest::detail {
+// How deeply maps and lists may nest in a payload, as the FlatBuffers parser
+// bounds it, so that a hostile request cannot exhaust the stack.
+inline constexpr int kMaxPayloadDepth = 64;
 // A flexbuffer list. `IsVector` is true of a map too, and a typed vector
 // reads as empty through `AsVector`, so neither is one.
 inline bool isList(flexbuffers::Reference value) {

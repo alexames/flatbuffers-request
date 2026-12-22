@@ -2088,6 +2088,36 @@ TEST(PatchComposition, ConstructionLimitsRetainFirstFailure) {
   EXPECT_EQ(viaWire.error().path, total.error().path);
 }
 
+TEST(PatchComposition, SharesTheConstructionBudgetAcrossStructElements) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "struct S { a:[int:4]; } table R { items:[S]; } root_type R;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const int data[] = {1, 2, 3, 4};
+  auto item = Value::structure({{"a", Value(std::span{data})}});
+  auto list = Value::structures({item, item});
+  auto patch = PatchBuilder(schema).put("items", list).finish();
+  ASSERT_TRUE(patch);
+  Limits limits;
+  limits.maxRequestBytes = patch->view().bytes().size();
+  EXPECT_TRUE(PatchBuilder(schema, {}, limits).put("items", list).finish());
+
+  // Each item fits alone. Together they exceed the remaining eleven
+  // bytes before encoding can reject the second item's unknown field.
+  limits.maxRequestBytes = 16 + 11;
+  auto bad = Value::structure({{"bad", Value(std::span{data})}});
+  auto mixed = Value::structures({item, bad});
+  auto result = PatchBuilder(schema, {}, limits).put("items", mixed).finish();
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(result.error().path, "items");
+  auto unlimited = PatchBuilder(schema).put("items", mixed).finish();
+  ASSERT_FALSE(unlimited);
+  EXPECT_EQ(unlimited.error().code, ErrorCode::InvalidValue);
+}
+
 TEST(PatchComposition, ChecksLimitsBeforeAndAfterPayloadEncoding) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:string; n:int; } root_type Root;"));

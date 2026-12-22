@@ -26,6 +26,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checks operation count, nesting, composed path depth and request bytes
   as patches are built and combined.
 
+- `Value::structure` and `Value::structures` build owned struct updates,
+  complete inserted elements and vector replacements from named members.
+
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
