@@ -259,6 +259,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/IndexChanges.hpp
           src/FlexVerification.hpp
           src/PayloadLexer.hpp
+          src/ReflectionLayout.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp

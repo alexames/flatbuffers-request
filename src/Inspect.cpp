@@ -50,9 +50,10 @@ ReadResult scalar(reflection::BaseType type, const reflection::Field& field,
 ReadResult walk(const Path& path, const uint8_t* address) {
   const auto* schema = &path.schema();
   const auto* object = schema->root_table();
+  FieldIndex lookup;
   auto steps = path.offsets();
   while (!steps.empty()) {
-    const auto* field = fieldAtOffset(object, steps.front());
+    const auto* field = fieldAtOffset(object, steps.front(), &lookup);
     if (!field) return {};
     steps = steps.subspan(1);
     const auto* type = field->type();

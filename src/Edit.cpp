@@ -15,7 +15,7 @@ namespace fbrequest {
 namespace {
 // Only replay paths after successful application. At this point every
 // deletion removed its target and every insert shifted exactly one suffix.
-void trackChanges(const reflection::Schema& schema,
+void trackChanges(layout::FieldIndex& lookup, const reflection::Schema& schema,
                   const reflection::Object* scope, Operation operation,
                   const void* data, detail::IndexChanges* changes) {
   if (operation == Operation::Put && changes->children.empty()
@@ -25,7 +25,7 @@ void trackChanges(const reflection::Schema& schema,
   auto path = detail::operationPath(node.offsets);
   while (!path.empty()) {
     if (scope->is_struct()) return;
-    const auto* field = layout::fieldAtOffset(scope, path.front());
+    const auto* field = layout::fieldAtOffset(scope, path.front(), &lookup);
     const auto* type = field->type();
     auto kind = type->base_type();
     if (kind != reflection::Obj && kind != reflection::Union
@@ -62,7 +62,7 @@ void trackChanges(const reflection::Schema& schema,
     return;
   }
   for (flatbuffers::uoffset_t i = 0; i < node.patch->updates()->size(); ++i)
-    trackChanges(schema, scope, node.patch->updates_type()->Get(i),
+    trackChanges(lookup, schema, scope, node.patch->updates_type()->Get(i),
                  node.patch->updates()->Get(i), changes);
 }
 }  // namespace
@@ -104,7 +104,8 @@ static std::expected<void, Error> buildEdit(
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
   detail::IndexChanges changes;
-  trackChanges(schema, schema.root_table(), request.operation(),
+  layout::FieldIndex lookup;
+  trackChanges(lookup, schema, schema.root_table(), request.operation(),
                request.serialized().operation(), &changes);
   detail::OutputChecks output{flatbuffers::GetAnyRoot(source.data()),
                               changes.children.empty() ? nullptr : &changes};

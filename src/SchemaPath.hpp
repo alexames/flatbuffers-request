@@ -12,6 +12,10 @@
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
 
+namespace fbrequest::layout {
+struct FieldIndex;
+}
+
 namespace fbrequest::detail {
 inline std::optional<Error> rootError(const reflection::Schema& schema) {
   if (!schema.root_table() || schema.root_table()->is_struct())
@@ -56,12 +60,10 @@ struct SchemaPath : Destination {
 };
 
 // An empty path targets the scope itself and has no terminal field.
-std::expected<Destination, Error> validatePath(const reflection::Schema* schema,
-                                               const reflection::Object* scope,
-                                               Operation operation,
-                                               std::span<const uint32_t> path,
-                                               size_t* tableDepth = nullptr,
-                                               std::string* spelling = nullptr);
+std::expected<Destination, Error> validatePath(
+    const reflection::Schema* schema, const reflection::Object* scope,
+    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
+    std::string* spelling, layout::FieldIndex* fields);
 
 // Consume the path prefix, leaving request delimiters for the caller.
 // Check write permissions on the returned destination.

@@ -6,6 +6,7 @@
 
 #include "PayloadList.hpp"
 #include "PayloadNumber.hpp"
+#include "ReflectionLayout.hpp"
 #include "flatbuffers/flatbuffers.h"
 
 namespace fbrequest::detail {
@@ -21,15 +22,57 @@ void writeScalar(flexbuffers::Reference value, reflection::BaseType type,
   }
 }
 
-// The member of `structDef` stored at `offset` bytes into it.
-const reflection::Field* structFieldAtOffset(
-    const reflection::Object* structDef, uint32_t offset) {
-  for (const auto* fieldDef : *structDef->fields()) {
-    if (fieldDef->offset() == offset) {
-      return fieldDef;
-    }
+// A named map entry already resolved its member. Only numeric paths
+// need to look it up by offset.
+bool writeStructField(const reflection::Schema* schema,
+                      const reflection::Field* fieldDef,
+                      std::span<uint8_t> image, std::span<const uint32_t> rest,
+                      flexbuffers::Reference value) {
+  if (fieldDef == nullptr or fieldDef->offset() >= image.size()) {
+    return false;
   }
-  return nullptr;
+  auto at = image.subspan(fieldDef->offset());
+  const auto baseType = fieldDef->type()->base_type();
+
+  if (baseType == reflection::Obj) {
+    const auto* nested = schema->objects()->Get(fieldDef->type()->index());
+    return writeStructPayload(schema, nested, at.first(nested->bytesize()),
+                              rest, value);
+  }
+  if (baseType == reflection::Array) {
+    const auto elementType = fieldDef->type()->element();
+    if (not IsScalar(elementType)) {
+      // An array of structs: `GetTypeSize` answers a pointer's width for one,
+      // not the struct's, so every element would be written at the wrong
+      // stride.
+      return false;
+    }
+    const auto elementSize = GetTypeSize(elementType);
+    const auto length = size_t{fieldDef->type()->fixed_length()};
+    if (rest.empty()) {
+      // A shorter array leaves the elements it does not reach.
+      if (not scalarListFits(value, elementType, length)) {
+        return false;
+      }
+      const auto elements = value.AsVector();
+      for (size_t i = 0; i < elements.size(); i++) {
+        writeScalar(elements[i], elementType, at.subspan(i * elementSize));
+      }
+      return true;
+    }
+    const auto index = size_t{rest.front()};
+    if (index >= length or rest.size() != 1
+        or not scalarFits(value, elementType)) {
+      return false;
+    }
+    writeScalar(value, elementType, at.subspan(index * elementSize));
+    return true;
+  }
+  if (not rest.empty() or not scalarFits(value, baseType)) {
+    return false;
+  }
+  writeScalar(value, baseType, at);
+  return true;
 }
 
 // A verified wire map may still name the same member twice. Check field
@@ -63,9 +106,7 @@ bool writeStructMap(const reflection::Schema* schema,
     if (fieldDef == nullptr) {
       return false;
     }
-    const auto memberOffset = uint32_t{fieldDef->offset()};
-    if (not writeStructPayload(schema, structDef, image,
-                               std::span{&memberOffset, 1}, values[i])) {
+    if (!writeStructField(schema, fieldDef, image, {}, values[i])) {
       return false;
     }
   }
@@ -143,53 +184,10 @@ bool writeStructPayload(const reflection::Schema* schema,
     return value.IsMap()
            and writeStructMap(schema, structDef, image, value.AsMap());
   }
-  const auto* fieldDef = structFieldAtOffset(structDef, path.front());
-  if (fieldDef == nullptr or fieldDef->offset() >= image.size()) {
-    return false;
-  }
-  auto at = image.subspan(fieldDef->offset());
-  const auto baseType = fieldDef->type()->base_type();
-  const auto rest = path.subspan(1);
-
-  if (baseType == reflection::Obj) {
-    const auto* nested = schema->objects()->Get(fieldDef->type()->index());
-    return writeStructPayload(schema, nested, at.first(nested->bytesize()),
-                              rest, value);
-  }
-  if (baseType == reflection::Array) {
-    const auto elementType = fieldDef->type()->element();
-    if (not IsScalar(elementType)) {
-      // An array of structs: `GetTypeSize` answers a pointer's width for one,
-      // not the struct's, so every element would be written at the wrong
-      // stride.
-      return false;
-    }
-    const auto elementSize = GetTypeSize(elementType);
-    const auto length = size_t{fieldDef->type()->fixed_length()};
-    if (rest.empty()) {
-      // A shorter array leaves the elements it does not reach.
-      if (not scalarListFits(value, elementType, length)) {
-        return false;
-      }
-      const auto elements = value.AsVector();
-      for (size_t i = 0; i < elements.size(); i++) {
-        writeScalar(elements[i], elementType, at.subspan(i * elementSize));
-      }
-      return true;
-    }
-    const auto index = size_t{rest.front()};
-    if (index >= length or rest.size() != 1
-        or not scalarFits(value, elementType)) {
-      return false;
-    }
-    writeScalar(value, elementType, at.subspan(index * elementSize));
-    return true;
-  }
-  if (not rest.empty() or not scalarFits(value, baseType)) {
-    return false;
-  }
-  writeScalar(value, baseType, at);
-  return true;
+  return writeStructField(
+      schema,
+      fbrequest::layout::fieldAtOffset(structDef, path.front(), nullptr), image,
+      path.subspan(1), value);
 }
 
 }  // namespace fbrequest::detail

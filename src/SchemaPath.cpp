@@ -17,12 +17,10 @@ std::string_view name(std::string_view& text) {
 // Names and offsets differ in token acquisition and diagnostics only.
 // The walk owns traversal, terminal metadata and inherited permissions.
 template <class Input>
-std::expected<Destination, Error> walk(const reflection::Schema& schema,
-                                       const reflection::Object& scope,
-                                       Input& text,
-                                       std::vector<uint32_t>* offsets,
-                                       size_t* tableDepth,
-                                       std::string* spelling) {
+std::expected<Destination, Error> walk(
+    const reflection::Schema& schema, const reflection::Object& scope,
+    Input& text, std::vector<uint32_t>* offsets, size_t* tableDepth,
+    std::string* spelling, layout::FieldIndex* fields) {
   constexpr bool named = std::same_as<Input, std::string_view>;
   const auto input = text;
   auto invalid = [&](Input segment,
@@ -57,7 +55,7 @@ std::expected<Destination, Error> walk(const reflection::Schema& schema,
       if (key.empty() || key.contains('\0')) return invalid(start);
       field = result.object->fields()->LookupByKey(std::string(key).c_str());
     } else {
-      field = fieldAtOffset(result.object, text.front());
+      field = fieldAtOffset(result.object, text.front(), fields);
       text = text.subspan(1);
     }
     if (!field || layout::isDiscriminant(field)) {
@@ -190,19 +188,19 @@ std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
                                               const reflection::Object& scope,
                                               std::string_view& text) {
   SchemaPath path;
-  auto target = walk(schema, scope, text, &path.offsets, nullptr, nullptr);
+  auto target =
+      walk(schema, scope, text, &path.offsets, nullptr, nullptr, nullptr);
   if (!target) return std::unexpected(std::move(target.error()));
   static_cast<Destination&>(path) = *target;
   return path;
 }
 
-std::expected<Destination, Error> validatePath(const reflection::Schema* schema,
-                                               const reflection::Object* scope,
-                                               Operation operation,
-                                               std::span<const uint32_t> path,
-                                               size_t* tableDepth,
-                                               std::string* spelling) {
-  auto target = walk(*schema, *scope, path, nullptr, tableDepth, spelling);
+std::expected<Destination, Error> validatePath(
+    const reflection::Schema* schema, const reflection::Object* scope,
+    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
+    std::string* spelling, layout::FieldIndex* fields) {
+  auto target =
+      walk(*schema, *scope, path, nullptr, tableDepth, spelling, fields);
   if (target)
     if (auto error = target->denied(operation))
       return std::unexpected(std::move(*error));
