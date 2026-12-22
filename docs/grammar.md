@@ -89,7 +89,9 @@ accepts its ordinal or one declared name, quoted or bare: `put color Green`,
 name gives `InvalidValue`. A direct put stores the name's value, so its
 wire form and description match the ordinal spelling. Combined flag names are
 unsupported. Use a numeric mask instead. Union discriminators can name a member, as in
-`{number_type:"Integer",number:{value:3}}`. Other values are encoded
+`{number_type:"Integer",number:{value:3}}`. A non-`NONE` union tag needs
+a matching value. A nonempty tag vector needs a values vector of the
+same length with matching entries. Other values are encoded
 directly as FlexBuffers.
 
 Table JSON stores explicitly supplied scalars, including ordinary default

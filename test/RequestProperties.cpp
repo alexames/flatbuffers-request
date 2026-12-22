@@ -509,12 +509,14 @@ TEST(RequestProperties, RejectsOrphanedTagsWhileConstructingTables) {
   const auto& schema = *reflection::GetSchema(bfbs.data());
   for (std::string_view value :
        {"{number_type:Integer}", "{number_type:Integer,number:null}",
-        "{number_vector_type:[Integer]}", "{object:{number_type:Integer}}"}) {
+        "{number_vector_type:[Integer]}", "{object:{number_type:Integer}}",
+        "{sparse_type:Fraction}", "{f32:1e-45,number_type:Integer}"}) {
     SCOPED_TRACE(value);
     for (auto prefix : {"put object ", "insert object_vector[0] "}) {
       const auto text = std::string(prefix) + std::string(value);
       auto result = parse(schema, text);
-      ASSERT_FALSE(result);
+      EXPECT_FALSE(result) << text;
+      if (result) continue;
       EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
       EXPECT_EQ(result.error().position, text.find('{'));
     }
@@ -522,7 +524,8 @@ TEST(RequestProperties, RejectsOrphanedTagsWhileConstructingTables) {
         "patch {put i8 1; patch object {put object_vector [{},"
         + std::string(value) + "]}}";
     auto nested = parse(schema, batch);
-    ASSERT_FALSE(nested);
+    EXPECT_FALSE(nested) << batch;
+    if (nested) continue;
     EXPECT_EQ(nested.error().code, ErrorCode::InvalidValue);
     EXPECT_EQ(nested.error().operations, (std::vector<size_t>{1, 0}));
     EXPECT_EQ(nested.error().path, "object_vector");
@@ -531,6 +534,11 @@ TEST(RequestProperties, RejectsOrphanedTagsWhileConstructingTables) {
   for (auto text :
        {"put object {}", "put object {number_type:NONE}",
         "put object {number_vector_type:[]}",
+        "put object {number_vector_type:[],number_vector:[]}",
+        "put object {sparse_type:Fraction,sparse:{}}",
+        "put object {object:{number_type:Integer,number:{}}}",
+        "put object_vector [{number_type:Integer,number:{}},{}]",
+        "insert object_vector[0] {number_type:Integer,number:{}}",
         "put object {number_type:Integer,number:{value:3}}",
         "put object {number_vector_type:[Integer],number_vector:[{}]}"})
     EXPECT_TRUE(parse(schema, text)) << text;
