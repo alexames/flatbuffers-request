@@ -6,6 +6,7 @@
 #include <string>
 
 #include "fbrequest/Apply.hpp"
+#include "fbrequest/Edit.hpp"
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Limits.hpp"
 #include "fbrequest/RequestTypes.hpp"
@@ -18,6 +19,18 @@
 namespace fbrequest::detail {
 struct VectorLimit;
 class BuilderBudget;
+
+// The reference mode threads the same request through ordinary scratch
+// rebuilds. It is private so callers cannot depend on a particular strategy.
+enum class PatchMode { Optimized, Sequential };
+std::expected<ByteBuffer, Error> editWithMode(DocumentView source,
+                                              RequestView request,
+                                              EditOptions options,
+                                              PatchMode mode);
+
+std::expected<void, Error> editIntoWithMode(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView source,
+    RequestView request, EditOptions options, PatchMode mode);
 
 inline constexpr char kOperationLimit[] = "request exceeds operation limit";
 inline constexpr char kPathLimit[] = "request exceeds path depth limit";
@@ -32,6 +45,7 @@ std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
 std::expected<void, Error> chargeRequest(const reflection::Schema& schema,
                                          RequestView request, Limits& remaining,
                                          size_t enclosingPatches);
+
 // Recover a canonical path relative to the failing operation's patch.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error);
@@ -68,6 +82,7 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling,
     uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr,
-    const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr);
+    const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr,
+    detail::PatchMode mode = detail::PatchMode::Optimized);
 
 }  // namespace fbrequest::detail

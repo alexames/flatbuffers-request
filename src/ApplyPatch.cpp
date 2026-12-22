@@ -1,4 +1,7 @@
+#include <cassert>
+
 #include "ApplyInternal.hpp"
+
 namespace fbrequest::detail {
 // ---------------------------------------------------------------------------
 // Patch
@@ -222,6 +225,15 @@ static ApplyOutcome applyOperationList(
         child.insert(child.begin(), i);
         *failed = std::move(child);
       };
+      // editChild reattaches the final scratch table as a payload. A
+      // child containing only strings may otherwise finish on a four-byte
+      // boundary. Pad inside the budgeted builder before detaching it.
+      const auto finish = [&](FlatBufferBuilder& builder, uoffset_t root) {
+        if (localRoot && i + 1 == updates->size())
+          builder.TrackMinAlign(kPayloadAlignment);
+        builder.Finish(Offset<Table>(root));
+        advance(releaseScratch(builder));
+      };
       switch (updateTypes->Get(i)) {
         case Operation::Patch: {
           const auto* subpatch = static_cast<const Patch*>(operation);
@@ -275,10 +287,9 @@ static ApplyOutcome applyOperationList(
             return ApplyOutcome::Applied;
           }
           FlatBufferBuilder builder(1024, build.budget);
-          builder.Finish(Offset<Table>(applyRequestPut(
-              builder, schema, rootDef, source, payload, path, build)));
-          advance(releaseScratch(builder));
-          if (i == 0 && !localRoot)
+          finish(builder, applyRequestPut(builder, schema, rootDef, source,
+                                          payload, path, build));
+          if (build.optimizePatches && i == 0 && !localRoot)
             reuse = planStoredScalars(lookup, schema, sourceTable, source,
                                       prefix, updateTypes, updates, slots);
           break;
@@ -310,9 +321,8 @@ static ApplyOutcome applyOperationList(
             return ApplyOutcome::Applied;
           }
           FlatBufferBuilder builder(1024, build.budget);
-          builder.Finish(Offset<Table>(applyRequestDelete(
-              builder, schema, rootDef, source, path, build)));
-          advance(releaseScratch(builder));
+          finish(builder, applyRequestDelete(builder, schema, rootDef, source,
+                                             path, build));
           break;
         }
         default:
@@ -458,6 +468,7 @@ static std::optional<ApplyResult> editChild(
       lookup, schema, child, {}, patch->updates_type(), patch->updates(), build,
       budget, result, failed, nullptr, def);
   if (outcome != ApplyOutcome::Applied) return ApplyResult{0, outcome};
+  assert(isPayloadAligned({result.data(), result.size()}));
   return ApplyResult{applyRequestPut(builder, schema, root, source,
                                      {{result.data(), result.size()}},
                                      operationPath(patch->offsets()), build),
@@ -482,18 +493,21 @@ fbrequest::ApplyResult applyRequestPatch(layout::FieldIndex& lookup,
             ApplyOutcome::Applied};
   }
 
-  if (auto batch = batchScalars(lookup, fbb, schema, sourceTable, patch, build,
-                                budget, failed))
-    return *batch;
-  if (auto grouped = editChild(lookup, fbb, schema, sourceTable, patch, build,
-                               budget, failed))
-    return *grouped;
+  if (build.optimizePatches) {
+    if (auto batch = batchScalars(lookup, fbb, schema, sourceTable, patch,
+                                  build, budget, failed))
+      return *batch;
+    if (auto grouped = editChild(lookup, fbb, schema, sourceTable, patch, build,
+                                 budget, failed))
+      return *grouped;
+  }
   auto result = flatbuffers::DetachedBuffer{};
   FinalWrite final{fbb};
   const auto outcome = applyOperationList(
       lookup, schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
-      patch->updates_type(), updates, build, budget, result, failed, &final);
+      patch->updates_type(), updates, build, budget, result, failed,
+      build.optimizePatches ? &final : nullptr);
   if (outcome != ApplyOutcome::Applied) {
     return {0, outcome};
   }

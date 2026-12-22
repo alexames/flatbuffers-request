@@ -69,8 +69,8 @@ void trackChanges(layout::FieldIndex& lookup, const reflection::Schema& schema,
 
 static std::expected<void, Error> buildEdit(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
-    RequestView request, EditOptions options,
-    detail::BuilderBudget* storage) try {
+    RequestView request, EditOptions options, detail::BuilderBudget* storage,
+    detail::PatchMode mode) try {
   const auto& schema = view.schema();
   const auto source = view.bytes();
   if (auto check = detail::checkRequestLimits(schema, request, options.limits);
@@ -86,7 +86,7 @@ static std::expected<void, Error> buildEdit(
   auto applied = detail::tryApplyRequestGrowingWithin(
       destination, &schema, flatbuffers::GetAnyRoot(source.data()),
       &request.serialized(), options.useStringPooling,
-      detail::kLargestGrownVectorBytes, &failure, &limit, storage);
+      detail::kLargestGrownVectorBytes, &failure, &limit, storage, mode);
   if (applied.outcome != ApplyOutcome::Applied || usage.exceeded) {
     if (!failure) failure = detail::applicationError(applied.outcome);
     if (usage.pastEnd) {
@@ -143,7 +143,16 @@ std::expected<DocumentView, Error> editInto(
 std::expected<DocumentView, Error> editInto(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
     RequestView request, EditOptions options) {
-  const auto& schema = view.schema();
+  auto result = detail::editIntoWithMode(destination, view, request, options,
+                                         detail::PatchMode::Optimized);
+  if (!result) return std::unexpected(std::move(result.error()));
+  return DocumentView(view.schema(),
+                      {destination.GetBufferPointer(), destination.GetSize()});
+}
+
+std::expected<void, Error> detail::editIntoWithMode(
+    flatbuffers::FlatBufferBuilder& destination, DocumentView view,
+    RequestView request, EditOptions options, PatchMode mode) {
   const auto source = view.bytes();
   if (destination.GetSize()
       && destination.GetCurrentBufferPointer() == source.data())
@@ -154,15 +163,15 @@ std::expected<DocumentView, Error> editInto(
   detail::BuilderBudget storage(options.limits);
   flatbuffers::FlatBufferBuilder staged(1024, storage.active());
   auto& builder = storage.active() ? staged : destination;
-  auto result = buildEdit(builder, view, request, options, storage.active());
+  auto result =
+      buildEdit(builder, view, request, options, storage.active(), mode);
   if (!result) return std::unexpected(std::move(result.error()));
   if (storage.active()) {
     destination.Clear();
     destination.TrackMinAlign(staged.GetBufferMinAlignment());
     destination.PushFlatBuffer(staged.GetBufferPointer(), staged.GetSize());
   }
-  return DocumentView(schema,
-                      {destination.GetBufferPointer(), destination.GetSize()});
+  return {};
 }
 
 std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,
@@ -176,9 +185,18 @@ std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,
 
 std::expected<ByteBuffer, Error> edit(DocumentView source, RequestView request,
                                       EditOptions options) {
+  return detail::editWithMode(source, request, options,
+                              detail::PatchMode::Optimized);
+}
+
+std::expected<ByteBuffer, Error> detail::editWithMode(DocumentView source,
+                                                      RequestView request,
+                                                      EditOptions options,
+                                                      PatchMode mode) {
   detail::BuilderBudget storage(options.limits);
   flatbuffers::FlatBufferBuilder dest(1024, storage.active());
-  auto result = buildEdit(dest, source, request, options, storage.active());
+  auto result =
+      buildEdit(dest, source, request, options, storage.active(), mode);
   if (!result) return std::unexpected(std::move(result.error()));
   return ByteBuffer(dest.GetBufferPointer(),
                     dest.GetBufferPointer() + dest.GetSize());
