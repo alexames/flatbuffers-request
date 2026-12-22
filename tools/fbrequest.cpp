@@ -50,7 +50,6 @@ struct Budgets {
 
 std::optional<Budgets> budgets(const cxxopts::ParseResult& args) {
   Budgets result;
-  if (args.count("external-limits") > 1) return {};
   if (args["external-limits"].as<bool>()) {
     result.limits = fbrequest::Limits::external();
     result.file = result.document = result.limits.maxOutputBytes;
@@ -280,6 +279,13 @@ int main(int argc, char** argv) {
     return kUsageError;
   }
 
+  for (const auto* flag : {"in-place", "get", "exists", "ignore-missing",
+                           "request-file", "external-limits", "help"}) {
+    if (args.count(flag) > 1U) {
+      std::cerr << "fbrequest: repeated option --" << flag << '\n';
+      return kUsageError;
+    }
+  }
   if (args["help"].as<bool>()) {
     std::cout << options.help() << '\n';
     return EXIT_SUCCESS;

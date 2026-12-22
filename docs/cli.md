@@ -28,8 +28,9 @@ endpoints include `activeMember` when the discriminator is available.
 Invalid paths, malformed buffers and strings that cannot be encoded as
 JSON give exit status 1. For example, after `put name "\xFF"`, `--get name`
 fails without writing any JSON because the stored byte is invalid UTF-8.
-`--exists name` still prints `true`. Combining read modes or requesting `--output`,
-`--in-place` or `--ignore-missing` during a read gives exit status 2.
+`--exists name` still prints `true`. Enabling both read modes, requesting
+`--output` or enabling `--in-place` or `--ignore-missing` during a read gives
+exit status 2. Explicitly disabled flags are allowed.
 Extra positional arguments also give status 2 in both read and edit modes.
 Supply at most one input file. A valid path with no stored value is a
 successful read.
@@ -50,10 +51,19 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] R
 | `--request-file` | Read the REQUEST argument as a filename containing one text request. |
 | `--replay ID` | Read REQUEST as a bound binary request file with the expected schema ID. |
 | `--ignore-missing` | Preserve input bytes when a standalone delete finds no target. |
+| `--get` | Print the presence and value at PATH as JSON. |
+| `--exists` | Print whether PATH is stored. |
+| `--external-limits` | Apply the external preset and 4 MiB input caps. |
 | `-h, --help` | Show usage and exit. |
 
-Boolean flags accept explicit values. For example, `--in-place=false` leaves
-the input unchanged and sends output to stdout unless an output path is supplied.
+A boolean flag by itself enables the option. Long forms also accept
+`=true`, `=True`, `=t`, `=T` or `=1` to enable it and `=false`, `=False`,
+`=f`, `=F` or `=0` to disable it. A disabled flag acts like an omitted
+one. For example, `--in-place=false` leaves the input unchanged and sends
+output to stdout unless an output path is supplied. Other spellings such
+as `--in-place=off`, `--no-in-place` and `-i=false` give status 2.
+Repeating a boolean option gives status 2 even when mixing short and
+long forms or passing the same value twice.
 
 ## Positional arguments
 
@@ -100,7 +110,8 @@ binary `FBRQ` envelope to stdout or `--output`. An output file cannot
 alias the schema or request file. `--describe ID` checks the envelope
 and expected identity, then prints a canonical request line on stdout.
 Both modes require a nonempty application ID. Neither consumes a document
-or accepts edit options. Use a trusted mapping from IDs to schemas.
+or permits enabled edit flags. Disabled flags such as `--ignore-missing=false`
+are allowed. Use a trusted mapping from IDs to schemas.
 
 Formatting checks the payload against the schema. A legacy put with
 an empty relative path or a table that cannot round-trip through JSON
