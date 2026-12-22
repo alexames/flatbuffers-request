@@ -589,17 +589,18 @@ void locateError(const reflection::Schema& schema, RequestView request,
 
 namespace {
 // Run separate passes so structural errors and configured limits still
-// precede schema validation. Only application checks created table depth.
+// precede schema validation. Check every path before inspecting payloads,
+// matching application even if an earlier child carries a bad payload.
 struct OperationValidator {
   const reflection::Schema& schema;
   ValidationPhase phase;
   const Limits* limits = nullptr;
   size_t remaining = 0;
+  std::vector<PayloadWord> storage{};
 
-  std::expected<void, Error> visit(const reflection::Object* scope,
-                                   Operation type, const void* operation,
-                                   size_t pathLeft = 0, size_t depth = 0,
-                                   size_t tableDepth = 1) {
+  std::expected<void, Error> visit(Destination scope, Operation type,
+                                   const void* operation, size_t pathLeft = 0,
+                                   size_t depth = 0, size_t tableDepth = 1) {
     const auto malformed = [] {
       return std::unexpected(Error{ErrorCode::InvalidRequest,
                                    "missing or invalid operation data"});
@@ -620,18 +621,20 @@ struct OperationValidator {
       if (path.size() > pathLeft) return exceeded();
       pathLeft -= path.size();
     } else {
-      auto target = validatePath(&schema, scope, type, path, &tableDepth);
+      auto target =
+          validatePath(&schema, scope.object, type, path, &tableDepth);
       if (!target) return std::unexpected(std::move(target.error()));
-      scope = target->object;
+      // An empty relative put inherits the entire enclosing destination.
+      // A struct-vector element accepts an empty map, a struct field does not.
+      if (!path.empty()) scope = *target;
       if (phase == ValidationPhase::Payload
           && (type == Operation::Put || type == Operation::Insert)
           && !visitPayload(
-              schema, *target,
+              schema, scope,
               {wireWrite(type, operation).bytes(), type == Operation::Insert},
-              [](auto) { return true; }, [](auto, size_t) { return true; }))
-        return std::unexpected(
-            Error{ErrorCode::InvalidValue,
-                  "write payload does not match its destination"});
+              storage, [](auto) { return true; },
+              [](auto, size_t) { return true; }))
+        return std::unexpected(applicationError(ApplyOutcome::Refused));
       if (phase == ValidationPhase::Application
           && (type == Operation::Put || type == Operation::Insert)
           && tableDepth > flatbuffers::Verifier::Options{}.max_depth)
@@ -665,14 +668,11 @@ bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,
                 std::optional<Error>* error) {
-  auto result =
-      OperationValidator{*schema, phase}.visit(objectDef, type, operation);
+  auto result = OperationValidator{*schema, phase}.visit({.object = objectDef},
+                                                         type, operation);
   if (!result && error) *error = std::move(result.error());
   return result.has_value();
 }
-}  // namespace fbrequest::detail
-
-namespace fbrequest {
 std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                               RequestView request,
                                               const Limits& limits) {
@@ -683,23 +683,31 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                        detail::ValidationPhase::Construction,
                                        &limits, limits.maxOperations};
   auto check =
-      validator.visit(schema.root_table(), request.operation(),
+      validator.visit({.object = schema.root_table()}, request.operation(),
                       request.serialized().operation(), limits.maxPathDepth);
   if (!check) detail::locateError(schema, request, check.error());
   return check;
 }
 
+}  // namespace fbrequest::detail
+
+namespace fbrequest {
 std::expected<void, Error> validate(const reflection::Schema& schema,
                                     RequestView request, const Limits& limits) {
   if (auto error = detail::rootError(schema))
     return std::unexpected(std::move(*error));
-  if (auto check = checkRequestLimits(schema, request, limits); !check)
+  if (auto check = detail::checkRequestLimits(schema, request, limits); !check)
     return check;
-  auto result =
-      detail::OperationValidator{schema, detail::ValidationPhase::Payload}
-          .visit(schema.root_table(), request.operation(),
-                 request.serialized().operation());
-  if (!result) detail::locateError(schema, request, result.error());
-  return result;
+  for (auto phase : {detail::ValidationPhase::Application,
+                     detail::ValidationPhase::Payload}) {
+    auto result = detail::OperationValidator{schema, phase}.visit(
+        {.object = schema.root_table()}, request.operation(),
+        request.serialized().operation());
+    if (!result) {
+      detail::locateError(schema, request, result.error());
+      return result;
+    }
+  }
+  return {};
 }
 }  // namespace fbrequest

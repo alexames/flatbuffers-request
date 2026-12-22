@@ -41,7 +41,8 @@ headers when upgrading. Wire compatibility is a separate contract.
 
 Use the installed headers as the API boundary. For example, MSVC
 `dumpbin /linkermember:1` on the Release archive lists both `editInto`
-overloads and private functions such as `tryApplyRequestGrowingWithin`.
+overloads and private functions such as
+`fbrequest::detail::tryApplyRequestGrowingWithin`.
 That helper needs external linkage across translation units and for
 internal budget tests. Its declaration in `src/RequestApply.hpp` stays
 private. Archive membership gives no shared-library ABI guarantee.
@@ -239,7 +240,9 @@ if (!check) std::cerr << fbrequest::toString(check.error()) << '\n';
 ```
 
 Validation checks the schema root, request structure, paths, write permissions
-and payload types. Errors include the failing operation's relative path when
+and payload types. It checks all paths and verifier table depths before payloads.
+Malformed FlexBuffers report `InvalidValue`. A well-formed value incompatible
+with the destination reports `Refused`, as it does for editing. Errors include the failing operation's relative path when
 available and zero-based child indices. Only `maxRequestBytes`,
 `maxOperations`, `maxPathDepth` and `maxPatchDepth` apply. A legacy put
 replacing its enclosing patch can pass even when it has no text spelling.

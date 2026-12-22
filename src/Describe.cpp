@@ -8,6 +8,7 @@
 #include "ReflectionLayout.hpp"
 #include "SchemaPath.hpp"
 #include "TableJson.hpp"
+#include "fbrequest/Buffer.hpp"
 
 namespace fbrequest {
 namespace {
@@ -297,8 +298,10 @@ bool writeText(TableParser& parser, const reflection::Schema& schema,
                Text& out) {
   const bool list = target.payloadKind() == PayloadKind::TableVector;
   if (list) out += '[';
+  std::vector<PayloadWord> storage;
   const bool ok = visitPayload(
       schema, target, {wireWrite(type, op).bytes(), type == Operation::Insert},
+      storage,
       [&](auto value) {
         flexText(value, out, schema, *target.field->type(), target.element);
         return true;

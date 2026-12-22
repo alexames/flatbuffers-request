@@ -7,6 +7,7 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/reflection.h"
 
+namespace fbrequest::detail {
 // What a put's flexbuffer payload may hold, decided once for the parser, which
 // refuses a request whose payload does not fit, and for the apply, which
 // refuses a hand-built request the parser would not have produced. Internal
@@ -35,7 +36,6 @@ bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
 // finite float it does not round to infinity; a float64 any number.
 bool scalarFits(flexbuffers::Reference value, reflection::BaseType type);
 
-namespace fbrequest::detail {
 // Convert at the destination width. AsFloat converts integers via double,
 // which loses information just beyond a float midpoint.
 inline float asFloat32(flexbuffers::Reference value) {
@@ -43,7 +43,6 @@ inline float asFloat32(flexbuffers::Reference value) {
   if (value.IsUInt()) return static_cast<float>(value.AsUInt64());
   return value.AsFloat();
 }
-}  // namespace fbrequest::detail
 
 // The bytes of `value` as a scalar of `type`, in the first GetTypeSize(type)
 // of the array. `value` must fit (see scalarFits).
@@ -101,3 +100,5 @@ bool writeStructVectorPayload(const reflection::Schema* schema,
 bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
                  bool element, flexbuffers::Reference value,
                  bool inserting = false);
+
+}  // namespace fbrequest::detail

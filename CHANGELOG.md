@@ -9,7 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `validate(schema, request, limits)` checks request paths and payloads
-  without requiring a source document or formatting request text.
+  [without a source document](docs/api.md#validate-a-request-without-a-document)
+  or formatting request text.
 
 - `editInPlace` overwrites stored scalars, enums and structs in a mutable
   document without rebuilding it, and returns `false` with the document
