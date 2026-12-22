@@ -367,7 +367,8 @@ estimated vector growth along the path. This conservative guard includes
 padding costs and whole-vector string or table payloads. It can return
 `Refused`. The exact output byte check runs after finishing.
 
-Checked edits and copies share one `maxBuilderBytes` allowance per call.
+Checked edits, copies and descriptions each have one `maxBuilderBytes`
+allowance per call.
 It covers FlatBuffers backing capacity and field and vector offset arrays.
 The allocator checks each block before growth, including both blocks during
 resize and all retained patch intermediates. Releasing a block restores its
@@ -376,13 +377,14 @@ Pooled strings can reuse a body, though the builder may temporarily write
 another copy while looking for a match. A refusal gives `ResourceLimit`.
 
 The allocator refuses by throwing an internal budget exception through
-FlatBuffers' builder code. The checked entry points catch only that
-exception and return `ResourceLimit`. Other exceptions, such as
+FlatBuffers' builder code, including `Parser::ParseJson` during table
+description. Checked entry points translate budget exceptions to
+`ResourceLimit`. Other exceptions, such as
 `std::bad_alloc` or ones thrown by a caller's allocator, still propagate.
 The library must therefore be built with C++ exceptions enabled, and
 `BuilderBudget.hpp` fails to compile otherwise.
 
-By default, lowering `maxOutputBytes` activates a capacity limit of eight
+For edits and copies, lowering `maxOutputBytes` activates a default limit of eight
 times the output cap with a 4 KiB floor. This leaves room for simultaneous
 patch buffers, geometric growth and the initial 1 KiB builder blocks.
 Set `maxBuilderBytes` explicitly to override this policy, including zero
@@ -390,10 +392,22 @@ to prohibit allocation. A shrinking edit can drop a field larger than
 either cap. A patch that first copies that field may need a larger capacity
 limit. The default `Limits{}` leaves construction capacity unrestricted.
 
+Descriptions use the same automatic rule with `maxDescriptionBytes`
+in place of `maxOutputBytes`. The text limit counts the exact formatted
+spelling. The builder allowance covers the JSON parser's FlatBuffer
+builder, both normalized copies and their offset arrays together.
+Either cap can bind first. For example, one empty table shared 995 times
+in a vector, with that parent shared 1,000 times, produced 2,994,014
+bytes of text on MSVC x64. The 32 MiB automatic allowance under
+`Limits::external()` refused the round trip. Raising only
+`maxBuilderBytes` to 48 MiB allowed it. Capacity depends on the builder
+growth strategy and schema, so no fixed ratio guarantees a fit.
+
 With a capacity limit, `editInto` builds privately and copies verified
 bytes to the caller's builder on success. Its allocator and retained
 capacity stay under caller control. Final destination storage (including
-an owned result), input, parser and verifier allocations, aligned payloads,
+an owned result), input, parser tokens and other non-builder parser storage,
+verifier allocations, description strings, aligned payloads,
 struct images, string pool indexes and other bookkeeping are outside this
 budget. Bound input sizes and concurrency separately. Use an isolated
 worker if you require a hard process memory ceiling.

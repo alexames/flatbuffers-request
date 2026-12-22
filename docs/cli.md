@@ -129,8 +129,11 @@ steps and 8 patch levels. Edits use the same preset with a 1 MiB
 per-vector budget and a 4 MiB output budget. A reduced output budget
 sets the builder allowance to eight times that size (minimum 4 KiB)
 unless explicitly overridden. These limits apply to
-bound replay too. The preset caps `--describe` at 4 MiB of text and
-derives its builder allowance from the description cap. Limit failures
+bound replay too. For `--describe` the preset allows up to 4 MiB of text
+and 32 MiB of builder capacity. Either limit can bind first. A smaller
+or larger description cap changes the automatic builder allowance by
+the same factor, with a 4 KiB minimum. Override `--max-builder-bytes`
+independently for [dense tables](design.md#edit-budgets). Limit failures
 leave stdout empty. Overall process memory remains uncapped.
 Without flags the usual library defaults apply.
 

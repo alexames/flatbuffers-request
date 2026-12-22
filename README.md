@@ -78,12 +78,14 @@ The default `Limits{}` leaves construction capacity unrestricted, and its
 request caps are sized for trusted input. A small document can reference
 one subtree many times, so even `put x 1` can expand it into a far larger
 copy. For documents or requests you do not control, pass
-`Limits::external()` to every `parse`, `edit`, `editInto` and `copyBuffer`
+`Limits::external()` to every `parse`, `edit`, `editInto`, `copyBuffer` and `describe`
 call. To tune it, bound both halves: the request caps (`maxRequestBytes`,
 `maxOperations`, `maxPathDepth`, `maxPatchDepth`) apply when parsing and
 replaying. `maxOutputBytes` and `maxBuilderBytes` apply to checked edits
 and copies. `maxVectorBytes` additionally limits each new, replaced or
-grown vector during editing.
+grown vector during editing. For `describe`, `maxDescriptionBytes` caps
+formatted text. Its separate builder allowance can run out first when
+many table values share the same storage.
 
 ~~~cpp
 const auto limits = fbrequest::Limits::external();
@@ -98,7 +100,7 @@ auto result =
 
 An edit that would exceed a cap fails with `ResourceLimit` instead of
 growing without bound. These limits do not cover the source document or
-the parser's own memory: cap the bytes you read before calling in. The CLI
+general parser storage. Cap the bytes you read before calling in. The CLI
 equivalent is `--external-limits`. See
 [diagnostics and budgets](docs/api.md#diagnostics-and-budgets) for each cap.
 

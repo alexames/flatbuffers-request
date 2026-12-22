@@ -603,8 +603,8 @@ For a bounded copy, pass `copyBuffer(view, false, limits)` or
 `copyBuffer(schema, bytes, false, limits)`. The boolean enables string
 pooling when true. Only the output and builder caps apply to copies.
 Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
-Description checks request limits. Bound its text output and formatting
-memory separately.
+Descriptions check request limits, formatted text and builder capacity.
+For shared tables the builder allowance can run out before the text cap.
 See [budget accounting](design.md#edit-budgets) and
 [measured memory use](benchmarks.md#checked-edit-limits) for scratch costs.
 

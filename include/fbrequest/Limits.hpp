@@ -18,10 +18,11 @@ struct Limits {
   // table payloads. Offset targets and patch scratch are separate.
   uint64_t maxVectorBytes = FLATBUFFERS_MAX_BUFFER_SIZE / 2;
   // Peak live construction capacity across checked edit/copy or description
-  // builders, patch intermediates and offset arrays. With a reduced output (or
-  // description) limit, nullopt selects eight times that limit (at least 4
-  // KiB). Otherwise nullopt leaves capacity unrestricted. An explicit zero
-  // allows no growth.
+  // builders, patch intermediates and offset arrays. For edits and copies
+  // the automatic allowance uses maxOutputBytes. For describe it uses
+  // maxDescriptionBytes alone. With a reduced cap, nullopt selects eight
+  // times that cap (at least 4 KiB). Otherwise nullopt leaves capacity
+  // unrestricted. An explicit zero allows no growth.
   std::optional<std::size_t> maxBuilderBytes{};
 
   // Bytes in the formatted description, including patch syntax.
