@@ -449,8 +449,7 @@ test/matchers/       schema-aware FlatBuffer/Flexbuffer equality matchers
 ```
 
 The build uses the [`targets`](https://github.com/alexames/targets) CMake helper
-library (`flatbuffer_cpp_library`, `cpp_library`, `cpp_test`), matching the
-Composer engine it was extracted from.
+library (`flatbuffer_cpp_library`, `cpp_library`, `cpp_test`).
 
 ## Copy ownership
 
