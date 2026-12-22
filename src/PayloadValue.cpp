@@ -838,9 +838,7 @@ struct TableTokens {
           const auto value = token.AsDouble();
           if (std::abs(value) >= 0x1p53) {
             restoreFloats = true;
-            if (data)
-              flatbuffers::WriteScalar(data,
-                                       fbrequest::detail::asFloat32(token));
+            if (data) flatbuffers::WriteScalar(data, asFloat32(token));
           }
         }
         if (token.IsFloat() && std::isnan(token.AsDouble())
@@ -944,7 +942,7 @@ std::array<uint8_t, 8> scalarBytes(flexbuffers::Reference value,
       store(value.AsUInt64());
       break;
     case reflection::Float:
-      store(fbrequest::detail::asFloat32(value));
+      store(asFloat32(value));
       break;
     case reflection::Double:
       store(value.AsDouble());

@@ -36,7 +36,6 @@ bool parseFlexValue(std::string_view& text, flexbuffers::Builder& builder,
 // finite float it does not round to infinity; a float64 any number.
 bool scalarFits(flexbuffers::Reference value, reflection::BaseType type);
 
-namespace fbrequest::detail {
 // Convert at the destination width. AsFloat converts integers via double,
 // which loses information just beyond a float midpoint.
 inline float asFloat32(flexbuffers::Reference value) {
@@ -44,7 +43,6 @@ inline float asFloat32(flexbuffers::Reference value) {
   if (value.IsUInt()) return static_cast<float>(value.AsUInt64());
   return value.AsFloat();
 }
-}  // namespace fbrequest::detail
 
 // The bytes of `value` as a scalar of `type`, in the first GetTypeSize(type)
 // of the array. `value` must fit (see scalarFits).
