@@ -77,6 +77,7 @@ class BuilderBudget final : public flatbuffers::Allocator {
 struct BuildOptions {
   bool pool;
   BuilderBudget* budget = nullptr;
+  bool optimizePatches = true;
 };
 
 // Only element storage counts. In particular, MSVC debug vectors allocate

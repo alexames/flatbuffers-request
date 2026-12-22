@@ -11,6 +11,7 @@
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/RequestApply.hpp"
 #include "test_schema_generated.h"
 
 namespace {
@@ -776,6 +777,83 @@ TEST(RequestProperties, RetainsExplicitDefaultsInTableJson) {
   EXPECT_EQ(result->format(), R"(patch {put child {"n":0}})");
 }
 
+// Exercise both strategies on identical bytes, including nested scopes.
+// Compare normalized copies to allow different table layout and sharing.
+void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
+                  std::string_view text, EditOptions options = {}) {
+  SCOPED_TRACE(text);
+  const auto before = input;
+  auto source = DocumentView::fromBytes(schema, input);
+  auto request = parse(schema, text);
+  ASSERT_TRUE(source);
+  ASSERT_TRUE(request) << toString(request.error());
+  auto reference =
+      fbrequest::detail::editWithMode(*source, request->view(), options,
+                                      fbrequest::detail::PatchMode::Sequential);
+  EXPECT_EQ(input, before);
+  auto actual = edit(*source, request->view(), options);
+  EXPECT_EQ(input, before);
+  ASSERT_EQ(reference.has_value(), actual.has_value());
+  if (actual) {
+    auto a = copyBuffer(schema, *reference);
+    auto b = copyBuffer(schema, *actual);
+    ASSERT_TRUE(a && b);
+    EXPECT_EQ(*a, *b);
+  } else {
+    EXPECT_EQ(reference.error().code, actual.error().code);
+    EXPECT_EQ(reference.error().operations, actual.error().operations);
+    EXPECT_EQ(reference.error().path, actual.error().path);
+  }
+}
+
+TEST(RequestProperties, PatchStrategiesAgreeOnMixedSequences) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Item { k:int (key); x:int; }
+    table Child { a:int; b:int; }
+    union Pick { Child, Other:Child }
+    table Root { a:int; b:int; nums:[int]; items:[Item]; pick:Pick; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse(R"({a:1,b:2,nums:[0,1,2],items:[{k:1},{k:2}]})"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto text :
+       {"patch {put a 0; put b 0}", "patch {put nums[0] 2; put nums[1] 1}",
+        "patch {delete nums[9]; patch {insert nums[8] 1}}",
+        "patch {put items[0].k 3; put a 4}",
+        "patch {put pick.Child.a 1; put pick.Other.b 2}"})
+    comparePatch(schema, input, text);
+  constexpr std::string_view ops[] = {"put a 0",
+                                      "put b 2",
+                                      "delete a",
+                                      "put nums[1] 8",
+                                      "insert nums[0] 9",
+                                      "delete nums[1]",
+                                      "put items[0].k 4",
+                                      "patch items[1] {put k 5; put x 0}",
+                                      "put pick.Child.a 1",
+                                      "put pick.Other.b 0",
+                                      "delete pick.Child",
+                                      "delete nums[9]",
+                                      "patch {put nums[0] 1; put nums[1] 2}",
+                                      "insert nums[5] 8"};
+  std::mt19937 random(286);
+  for (int trial = 0; trial < 100; ++trial) {
+    std::string text = "patch {";
+    for (int i = 0; i < 6; ++i) {
+      if (i) text += "; ";
+      text += ops[random() % std::size(ops)];
+    }
+    comparePatch(schema, input, text + "}",
+                 {.useStringPooling = trial % 2 != 0});
+  }
+}
+
 TEST(RequestProperties, ScopedStringEditsMatchOrderedExecutionAndRollback) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(
@@ -799,6 +877,7 @@ TEST(RequestProperties, ScopedStringEditsMatchOrderedExecutionAndRollback) {
         R"(patch child {put a "x"; delete a; put n 0; put b "x"; put a "x"})";
     const auto ordered =
         R"(patch {put child.a "x"; delete child.a; put child.n 0; put child.b "x"; put child.a "x"})";
+    comparePatch(schema, input, local, options);
     auto expected = edit(schema, input, ordered, options);
     ASSERT_TRUE(expected);
     options.limits.maxOutputBytes = expected->size();
@@ -868,6 +947,7 @@ TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
       // path while preserving the same final copy and pooling policy.
       auto direct = "patch {" + first + "; " + second + "}";
       auto ordered = "patch {" + first + "; patch {" + second + "}}";
+      comparePatch(schema, input, direct, options);
       const auto expected = edit(schema, input, ordered, options);
       ASSERT_TRUE(expected) << expected.error().message;
       expectSame(expected, edit(schema, input, direct, options));
@@ -947,7 +1027,8 @@ TEST(RequestProperties, RepeatedVectorDeletesMatchOrderedExecution) {
           "delete nums[1]; put nums[1] 7"}) {
       SCOPED_TRACE(body);
       auto request = std::string("patch {") + body + "}";
-      // A nested list always takes the ordered path.
+      comparePatch(schema, input, request, options);
+      // Also exercise a different scope.
       auto expected = edit(schema, input, "patch {" + request + "}", options);
       ASSERT_TRUE(expected);
       expectSame(expected, edit(schema, input, request, options));
@@ -958,6 +1039,18 @@ TEST(RequestProperties, RepeatedVectorDeletesMatchOrderedExecution) {
     ASSERT_FALSE(missing);
     EXPECT_EQ(missing.error().code, ErrorCode::NotStored);
     EXPECT_EQ(missing.error().operations, std::vector<size_t>{2});
+    // The slice optimization builds once. Two live 1 KiB builders cannot
+    // fit, so the same bytes distinguish the reference path from the fast one.
+    auto request = parse(schema, "patch {delete nums[1]; delete nums[1]}");
+    auto source = DocumentView::fromBytes(schema, input);
+    ASSERT_TRUE(request && source);
+    options.limits.maxBuilderBytes = 1536;
+    EXPECT_TRUE(edit(*source, request->view(), options));
+    auto sequential = fbrequest::detail::editWithMode(
+        *source, request->view(), options,
+        fbrequest::detail::PatchMode::Sequential);
+    ASSERT_FALSE(sequential);
+    EXPECT_EQ(sequential.error().code, ErrorCode::ResourceLimit);
     options.limits.maxBuilderBytes = 0;
     auto limited =
         edit(schema, input, "patch {delete nums[1]; delete nums[1]}", options);
@@ -994,6 +1087,7 @@ TEST(RequestProperties,
     for (bool pooled : {false, true}) {
       EditOptions options;
       options.useStringPooling = pooled;
+      comparePatch(schema, input, direct, options);
       auto expected = edit(schema, input, nested, options);
       ASSERT_TRUE(expected);
       expectSame(expected, edit(schema, input, direct, options));

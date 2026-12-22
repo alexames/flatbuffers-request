@@ -14,6 +14,14 @@ class BuilderBudget;
 namespace fbrequest {
 
 namespace detail {
+// The reference mode threads the same request through ordinary scratch
+// rebuilds. It is private so callers cannot depend on a particular strategy.
+enum class PatchMode { Optimized, Sequential };
+std::expected<ByteBuffer, Error> editWithMode(DocumentView source,
+                                              RequestView request,
+                                              EditOptions options,
+                                              PatchMode mode);
+
 // Validate offsets relative to a patch scope. A successful result names
 // the target object, or nullptr for a non-object endpoint.
 std::expected<const reflection::Object*, Error> validatePath(
@@ -57,6 +65,7 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
     const flatbuffers::Table* sourceTable,
     const fbrequest::wire::Request* request, bool useStringPooling,
     uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr,
-    const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr);
+    const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr,
+    detail::PatchMode mode = detail::PatchMode::Optimized);
 
 }  // namespace fbrequest

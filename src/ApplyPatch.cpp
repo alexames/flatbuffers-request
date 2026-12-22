@@ -272,7 +272,7 @@ static ApplyOutcome applyOperationList(
           builder.Finish(Offset<Table>(applyRequestPut(
               builder, schema, rootDef, source, payload, path, build)));
           advance(releaseScratch(builder));
-          if (i == 0 && !localRoot)
+          if (build.optimizePatches && i == 0 && !localRoot)
             reuse = planStoredScalars(schema, sourceTable, source, prefix,
                                       updateTypes, updates, slots);
           break;
@@ -474,18 +474,21 @@ fbrequest::ApplyResult applyRequestPatch(FlatBufferBuilder& fbb,
             ApplyOutcome::Applied};
   }
 
-  if (auto batch =
-          batchScalars(fbb, schema, sourceTable, patch, build, budget, failed))
-    return *batch;
-  if (auto grouped =
-          editChild(fbb, schema, sourceTable, patch, build, budget, failed))
-    return *grouped;
+  if (build.optimizePatches) {
+    if (auto batch = batchScalars(fbb, schema, sourceTable, patch, build,
+                                  budget, failed))
+      return *batch;
+    if (auto grouped =
+            editChild(fbb, schema, sourceTable, patch, build, budget, failed))
+      return *grouped;
+  }
   auto result = flatbuffers::DetachedBuffer{};
   FinalWrite final{fbb};
   const auto outcome = applyOperationList(
       schema, sourceTable,
       concatPath(std::span<const uint32_t>{}, patch->offsets()),
-      patch->updates_type(), updates, build, budget, result, failed, &final);
+      patch->updates_type(), updates, build, budget, result, failed,
+      build.optimizePatches ? &final : nullptr);
   if (outcome != ApplyOutcome::Applied) {
     return {0, outcome};
   }

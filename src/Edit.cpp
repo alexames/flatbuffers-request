@@ -65,7 +65,8 @@ void trackChanges(const reflection::Schema& schema,
 
 static std::expected<void, Error> buildEdit(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
-    RequestView request, EditOptions options, BuilderBudget* storage) try {
+    RequestView request, EditOptions options, BuilderBudget* storage,
+    detail::PatchMode mode = detail::PatchMode::Optimized) try {
   const auto& schema = view.schema();
   const auto source = view.bytes();
   if (auto check = checkRequestLimits(schema, request, options.limits); !check)
@@ -79,7 +80,7 @@ static std::expected<void, Error> buildEdit(
   auto applied = tryApplyRequestGrowingWithin(
       destination, &schema, flatbuffers::GetAnyRoot(source.data()),
       &request.serialized(), options.useStringPooling, kLargestGrownVectorBytes,
-      &failure, &limit, storage);
+      &failure, &limit, storage, mode);
   if (applied.outcome != ApplyOutcome::Applied || usage.exceeded) {
     if (!failure) failure = detail::applicationError(applied.outcome);
     if (usage.pastEnd) {
@@ -168,9 +169,18 @@ std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,
 
 std::expected<ByteBuffer, Error> edit(DocumentView source, RequestView request,
                                       EditOptions options) {
+  return detail::editWithMode(source, request, options,
+                              detail::PatchMode::Optimized);
+}
+
+std::expected<ByteBuffer, Error> detail::editWithMode(DocumentView source,
+                                                      RequestView request,
+                                                      EditOptions options,
+                                                      PatchMode mode) {
   BuilderBudget storage(options.limits);
   flatbuffers::FlatBufferBuilder dest(1024, storage.active());
-  auto result = buildEdit(dest, source, request, options, storage.active());
+  auto result =
+      buildEdit(dest, source, request, options, storage.active(), mode);
   if (!result) return std::unexpected(std::move(result.error()));
   return ByteBuffer(dest.GetBufferPointer(),
                     dest.GetBufferPointer() + dest.GetSize());

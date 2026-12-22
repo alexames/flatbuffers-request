@@ -23,8 +23,9 @@ fbrequest::ApplyResult fbrequest::tryApplyRequestGrowingWithin(
     const Table* sourceTable, const fbrequest::wire::Request* request,
     bool useStringPooling, uint64_t largestGrownVectorBytes,
     std::optional<Error>* error, const VectorLimit* limit,
-    BuilderBudget* storage) {
-  const BuildOptions build{useStringPooling, storage};
+    BuilderBudget* storage, detail::PatchMode mode) {
+  const BuildOptions build{useStringPooling, storage,
+                           mode == detail::PatchMode::Optimized};
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
