@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -52,31 +54,49 @@ inline const reflection::Field* discriminatedField(
       std::string(name.substr(0, name.size() - suffix.size())).c_str());
 }
 
-// Keep at most one offset index per operation. Only a second miss on
-// the same wide table warrants allocating it. All pointers are borrowed
-// for the duration of the call, never stored on the schema or globally.
+// Index the fields of recently missed wide tables by ID for one
+// operation. A table is indexed on its second miss while it remains
+// among the last kTables tables that missed, so walks that alternate
+// between nested wide tables still index both. Building allocates one
+// pointer per field. All pointers are borrowed for the duration of the
+// call, never stored on the schema or globally.
 struct FieldIndex {
-  const reflection::Object* candidate = nullptr;
-  const reflection::Object* indexed = nullptr;
-  std::vector<const reflection::Field*> byId;
+  static constexpr size_t kTables = 4;
+  struct Entry {
+    const reflection::Object* object = nullptr;
+    std::vector<const reflection::Field*> byId;  // Empty until the 2nd miss.
+  };
+  std::array<Entry, kTables> entries;
+  size_t next = 0;
 
   const reflection::Field* find(const reflection::Object* object, uint32_t id) {
-    const auto* fields = object->fields();
-    if (indexed != object) {
-      if (candidate != object) {
-        candidate = object;
-        return nullptr;
+    for (auto& entry : entries) {
+      if (entry.object != object) continue;
+      if (entry.byId.empty()) {
+        const auto* fields = object->fields();
+        entry.byId.assign(fields->size(), nullptr);
+        for (const auto* field : *fields) {
+          const auto slot = field->id();
+          if (slot < entry.byId.size()) entry.byId[slot] = field;
+        }
       }
-      byId.assign(fields->size(), nullptr);
-      for (const auto* field : *fields) {
-        const auto slot = field->id();
-        if (slot < byId.size()) byId[slot] = field;
-      }
-      indexed = object;
+      return id < entry.byId.size() ? entry.byId[id] : nullptr;
     }
-    return id < byId.size() ? byId[id] : nullptr;
+    auto& entry = entries[next];
+    next = (next + 1) % kTables;
+    entry.object = object;
+    entry.byId.clear();
+    return nullptr;
   }
 };
+
+// Scans of tables wide enough to use an index, counted per thread so
+// tests can check that each path supplies one.
+inline thread_local size_t wideFieldScans = 0;
+
+// Distinct vtable offsets 4 + 2 * id fit a voffset_t for at most this
+// many fields. Wider schemas repeat offsets and keep the name-ordered scan.
+inline constexpr size_t kMaxIndexedFields = 32766;
 
 // Reflection stores fields in name order. A trusted schema assigns
 // distinct vtable offsets, so trying the declaration position or an
@@ -89,11 +109,12 @@ inline const reflection::Field* fieldAtOffset(
     const auto pos = (offset - 4) / 2;
     if (pos < fields->size() && fields->Get(pos)->offset() == offset)
       return fields->Get(pos);
-    if (index && fields->size() >= 32) {
+    if (index && fields->size() >= 32 && fields->size() <= kMaxIndexedFields) {
       const auto* field = index->find(objectDef, pos);
       if (field && field->offset() == offset) return field;
     }
   }
+  if (!objectDef->is_struct() && fields->size() >= 32) ++wideFieldScans;
   for (const auto* field : *fields)
     if (field->offset() == offset) return field;
   return nullptr;

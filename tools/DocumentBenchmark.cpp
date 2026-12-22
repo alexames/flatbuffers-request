@@ -82,6 +82,30 @@ void measureWidth(int width, bool dense, bool reverse = false) {
   measure(width, dense ? "dense-edit" : "sparse-edit", true, 1,
           [&] { return edit(*view, change->view()).has_value(); });
 }
+// A flat patch alternating between a wide root and a wide child.
+void measureNested() {
+  using namespace fbrequest;
+  std::string definition;
+  for (std::string table : {"A", "B"}) {
+    definition += "table " + table + " {";
+    for (int i = 0; i < 1024; ++i)
+      definition += "x" + std::to_string(i) + ":int;";
+    definition += std::string("c:") + (table == "A" ? "B" : "A") + ";}";
+  }
+  definition += "root_type A;";
+  flatbuffers::Parser parser;
+  if (!parser.Parse(definition.c_str())) std::exit(EXIT_FAILURE);
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  PatchBuilder patch(schema);
+  for (int i = 0; i < 64; ++i)
+    patch.put((i % 2 ? "c.x" : "x") + std::to_string(17 + i * 15), i + 1);
+  auto prepared = patch.finish();
+  if (!prepared) std::exit(EXIT_FAILURE);
+  measure(1024, "describe-nested", true, 0,
+          [&] { return describe(schema, prepared->view()).has_value(); });
+}
 }  // namespace
 
 int main() {
@@ -103,6 +127,7 @@ int main() {
   for (int width : {8, 64, 128, 256, 512, 1024})
     for (bool dense : {true, false}) measureWidth(width, dense);
   measureWidth(1024, true, true);
+  measureNested();
   for (size_t count : {32u, 2048u}) {
     flatbuffers::FlatBufferBuilder b;
     std::vector<flatbuffers::Offset<flatbuffers::Table>> items;

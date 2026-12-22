@@ -10,35 +10,39 @@ Only `PatchBenchmark` and `SubtreeBenchmark` link the allocation tracker.
 ## Wide tables
 
 Run `DocumentBenchmark` with the benchmark build described above. The
-Windows x64 MSVC Release measurements below compare `500dbec` (with
+Windows x64 MSVC Release measurements below compare `1a34016` (with
 this benchmark file copied back) to the indexed implementation on the
 same base. Each run reports the median of seven batches of 100 calls
-after warmup. Each cell shows the median of three runs in microseconds
-per call. The order alternated. On this shared machine the eight-field
-edits took 0.12 to 0.16 microseconds longer. Small-table speedups should
-not be inferred from these timings.
+after warmup. Each cell shows the median of six runs in microseconds
+per call, alternating the order of the builds. The machine was shared
+and busy, so compare cells within a row rather than across tables.
+Eight-field tables, which never use an index, changed by less than the
+run-to-run noise.
 
 Dense tables store every integer field. Sparse tables store both ends.
 Copies and edits reuse a verified view. Each edit puts the first field.
 
 | Fields | Dense copy | Dense edit | Sparse copy | Sparse edit |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 0.35 → 0.33 | 0.66 → 0.78 | 0.24 → 0.27 | 0.41 → 0.57 |
-| 64 | 4.16 → 1.59 | 5.59 → 2.87 | 0.80 → 0.56 | 1.83 → 1.48 |
-| 128 | 13.44 → 2.96 | 14.83 → 5.61 | 1.13 → 0.88 | 2.81 → 2.37 |
-| 256 | 40.75 → 5.75 | 43.63 → 10.51 | 1.95 → 1.48 | 5.07 → 4.58 |
-| 512 | 134.00 → 11.07 | 142.15 → 20.88 | 4.06 → 3.00 | 9.82 → 8.69 |
-| 1024 | 480.26 → 21.95 | 493.27 → 40.90 | 6.67 → 5.31 | 18.88 → 16.08 |
+| 8 | 0.64 → 0.57 | 1.14 → 1.10 | 0.44 → 0.41 | 0.75 → 0.74 |
+| 64 | 8.10 → 2.72 | 10.36 → 5.01 | 1.30 → 0.99 | 2.88 → 2.45 |
+| 128 | 24.50 → 5.41 | 28.98 → 10.32 | 2.03 → 1.44 | 5.00 → 4.12 |
+| 256 | 84.27 → 10.51 | 94.00 → 19.33 | 3.70 → 2.51 | 9.75 → 7.89 |
+| 512 | 308.01 → 22.53 | 332.61 → 42.82 | 7.47 → 5.01 | 19.13 → 15.47 |
+| 1024 | 1243.44 → 50.46 | 1264.70 → 87.30 | 14.59 → 10.13 | 37.99 → 30.90 |
 
 The second workload uses a prepared patch of 64 distinct scalar puts
 spread across 1,024 stored fields. The names are `x0` through `x1023`
 in numeric or reverse numeric order. Neither order matches name sorting.
-In-place timings include document verification.
+In-place timings include document verification. The nested row
+describes a flat patch whose puts alternate between a 1,024-field root
+and a 1,024-field child, as in `put x17 1; put c.x32 2`.
 
 | Declaration order | Describe | In-place edit |
 | --- | ---: | ---: |
-| Unpadded | 49.55 → 13.77 | 537.55 → 36.46 |
-| Reversed | 49.00 → 13.44 | 517.43 → 35.09 |
+| Unpadded | 110.69 → 24.82 | 1340.30 → 69.71 |
+| Reversed | 111.30 → 24.87 | 1348.58 → 71.39 |
+| Nested, alternating | 118.50 → 29.66 | |
 
 The copy check compares populated slots with present declared fields.
 Distinct field offsets in a trusted schema make the comparison exact.
@@ -46,11 +50,13 @@ Both passes are linear and need constant extra space.
 
 Path lookup checks the field at the position implied by a table offset.
 For a table with at least 32 fields a second miss on the same table
-builds an index by field ID. Repeated lookups check object identity and
-the full offset. Each traversal retains at most one table index, with
-one pointer per field. Validation and execution share it for a patch,
-as do validation and description. One-off lookups, small tables and
-struct byte offsets keep the scan. No cache outlives the operation.
+builds an index by field ID, while that table is among the last four
+tables that missed. Repeated lookups check object identity and the full
+offset. Each traversal retains at most four table indexes, with one
+pointer per field. Validation and execution share them for a patch,
+as do validation and description. One-off lookups, small tables, struct
+byte offsets and schemas with more than 32,766 fields, whose offsets no
+longer fit a vtable, keep the scan. No cache outlives the operation.
 
 ## Table parser reuse
 
