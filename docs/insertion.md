@@ -136,10 +136,25 @@ write. Do not rely on generated verification alone for compatibility.
 
 ### Compatibility checks
 
-`test/InsertCompatibility.cpp` runs against either the current library or
-the pre-insertion reader at `54119d5`. To reproduce the latter, add the
-test source to that checkout's test target and copy the three
-`test/golden/insert*.fbrq` files into its golden directory.
+Linux GCC CI runs `test/InsertCompatibility.cpp` twice. The normal suite
+uses the current reader. A separate build uses the v0.6.0 library and its
+own generated wire header. Both builds load the same document schema
+and frozen raw and bound requests.
+
+To reproduce after a Linux build with the default vcpkg dependencies,
+run from the repository root with the release commit available locally.
+
+```sh
+git worktree add --detach build/reader-src 0782d788970df91606dc6cb0a043aa39a8bdc80c
+cmake -G Ninja -S test/compatibility -B build/compat \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/build/vcpkg_installed/x64-linux" \
+  -DREADER_SOURCE="$PWD/build/reader-src" \
+  -DTEST_SCHEMA="$PWD/build/flatbuffers/test_schema.bfbs"
+cmake --build build/compat --target ReplayCompatibility
+ctest --test-dir build/compat --no-tests=error --output-on-failure
+git worktree remove build/reader-src
+```
 
 | Fixture | Pre-insertion reader | Current reader |
 | --- | --- | --- |
@@ -148,7 +163,11 @@ test source to that checkout's test target and copy the three
 | Insertion nested after a valid write | Loads, then refuses the patch atomically | Applies in order |
 | Different envelope identity | `SchemaMismatch` | `SchemaMismatch` |
 
-Check raw request bytes and bound replay. For CLI compatibility, run the
-older `fbrequest` with `--replay matcher/1` and `-i` against a copy of
-`test/golden/input.bin` for each new fixture. Expect exit 1 and identical
-input bytes. The stored envelopes are independent of the current writer.
+The v0.6.0 checked editor reports an unknown nested tag as
+`ResourceLimit` during its limits walk. The low-level call refuses the
+patch and leaves the builder empty. This release predates CLI replay.
+
+When adding a wire operation, keep the frozen fixtures and pin the last
+reader without that operation by full commit in CI and these commands.
+Update the release-specific API calls and tag assertions in the shared
+test with the corresponding compile definition in the compatibility build.
