@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "ApplyInternal.hpp"
+#include "PayloadPolicy.hpp"
 #include "ReflectionLayout.hpp"
 #include "SchemaPath.hpp"
 #include "TableJson.hpp"
@@ -278,12 +279,10 @@ flatbuffers::DetachedBuffer normalized(const reflection::Schema& schema,
   return b.Release();
 }
 
+// visitPayload supplies verified, aligned bytes for this exact table.
 bool tableText(TableParser& parser, const reflection::Schema& schema,
                const reflection::Object& def, std::span<const uint8_t> bytes,
                Text& out) {
-  std::vector<PayloadWord> storage;
-  bytes = alignPayload(bytes, storage);
-  if (!verifyTableBuffer(&schema, &def, bytes, {})) return false;
   const auto start = out.value.size();
   if (!TableText{schema, out}.object(
           def, reinterpret_cast<const uint8_t*>(GetAnyRoot(bytes.data())))
@@ -298,33 +297,22 @@ bool tableText(TableParser& parser, const reflection::Schema& schema,
 bool writeText(TableParser& parser, const reflection::Schema& schema,
                const Destination& target, Operation type, const void* op,
                Text& out) {
+  const bool list = target.payloadKind() == PayloadKind::TableVector;
+  if (list) out += '[';
   std::vector<PayloadWord> storage;
-  const auto bytes = alignPayload(wireWrite(type, op).bytes(), storage);
-  const auto* def = target.object;
-  if (target.payloadKind() == PayloadKind::Table)
-    return tableText(parser, schema, *def, bytes, out);
-  if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
-    return false;
-  const auto value = payloadFlexRoot(bytes);
-  if (target.payloadKind() == PayloadKind::Flex) {
-    if (!payloadFits(&schema, target.field->type(), target.element, value,
-                     type == Operation::Insert))
-      return false;
-    flexText(value, out, schema, *target.field->type(), target.element);
-    return true;
-  }
-  if (!isList(value)) return false;
-  const auto list = value.AsVector();
-  out += '[';
-  for (size_t i = 0; i < list.size(); ++i) {
-    if (!list[i].IsBlob()) return false;
-    const auto blob = list[i].AsBlob();
-    if (i) out += ',';
-    if (!tableText(parser, schema, *def, {blob.data(), blob.size()}, out))
-      return false;
-  }
-  out += ']';
-  return true;
+  const bool ok = visitPayload(
+      schema, target, {wireWrite(type, op).bytes(), type == Operation::Insert},
+      storage,
+      [&](auto value) {
+        flexText(value, out, schema, *target.field->type(), target.element);
+        return true;
+      },
+      [&](auto bytes, size_t i) {
+        if (i) out += ',';
+        return tableText(parser, schema, *target.object, bytes, out);
+      });
+  if (ok && list) out += ']';
+  return ok;
 }
 
 std::expected<RequestDescription, Error> describeOperation(

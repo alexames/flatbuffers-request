@@ -5,46 +5,22 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/reflection.h"
 namespace fbrequest::detail {
-// Writes `value` into `image`, the bytes of a struct of `structDef`, at the
-// member `path` names: byte offsets into successively nested structs and, last,
-// an element index into a fixed-length array. An empty `path` takes `value` as
-// a map of the struct, naming any subset of its members.
-//
-// Answers false where `value` writes nothing or is not a value the member
-// takes: a map naming no member, or a member the struct does not declare, or a
-// member whose own value does not fit; an empty array, or one longer than its
-// declared length; an array of structs; a scalar of the wrong kind. `image` is
-// then partly written, and the caller discards it.
+// Field merges named members and refuses {}. Element also accepts {}.
+// Both modes accept a non-empty prefix for a fixed scalar array and
+// refuse an empty list. Complete requires every member, including all
+// nested structures and full fixed arrays, for inserts and replacements.
+enum class StructWrite { Field, Element, Complete };
+
+// The path names byte offsets through nested structs and optionally a
+// final scalar array index. An empty path names the whole image and
+// requires a map. Complete mode requires an empty path and all members.
+// Reject unknown or repeated members, type or range mismatches and arrays
+// of structs. On false the caller must discard the partially written image.
 bool writeStructPayload(const reflection::Schema* schema,
                         const reflection::Object* structDef,
                         std::span<uint8_t> image,
                         std::span<const uint32_t> path,
-                        flexbuffers::Reference value);
-
-// Writes `value` into `image`, the bytes of an element of a vector of
-// `structDef`, at the member `path` names, as writeStructPayload writes a
-// struct, except that an empty map with an empty `path` is taken and writes
-// nothing: it names the element alone, which a put creates zeroed where the
-// vector does not reach it. writeStructPayload refuses an empty map, since a
-// struct field's put of one would make no edit. Answers false where
-// writeStructPayload does, with `image` then partly written.
-bool writeStructElementPayload(const reflection::Schema* schema,
-                               const reflection::Object* structDef,
-                               std::span<uint8_t> image,
-                               std::span<const uint32_t> path,
-                               flexbuffers::Reference value);
-
-// Writes `value`, one element of a whole-vector payload for a vector of
-// `structDef`, into `image`, the element's bytes. `value` is a map naming
-// every member of the struct exactly once: a nested struct by a map of the
-// same form, a fixed-length array of scalars by a list of exactly its length,
-// a scalar by a value it holds (see scalarFits). Answers false, with `image`
-// partly written, for any other value: a member missing, undeclared or named
-// twice, an array of another length, or a member that is an array of
-// structs, which no value writes.
-bool writeStructVectorPayload(const reflection::Schema* schema,
-                              const reflection::Object* structDef,
-                              std::span<uint8_t> image,
-                              flexbuffers::Reference value);
+                        flexbuffers::Reference value,
+                        StructWrite mode = StructWrite::Field);
 
 }  // namespace fbrequest::detail

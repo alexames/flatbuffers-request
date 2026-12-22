@@ -113,7 +113,7 @@ bool writeStructMap(const reflection::Schema* schema,
   return true;
 }
 
-// The body of writeStructVectorPayload, which see; recursive for a nested
+// A complete image requires every member, recursively for a nested
 // struct.
 bool writeWholeStruct(const reflection::Schema* schema,
                       const reflection::Object* structDef,
@@ -174,8 +174,13 @@ bool writeStructPayload(const reflection::Schema* schema,
                         const reflection::Object* structDef,
                         std::span<uint8_t> image,
                         std::span<const uint32_t> path,
-                        flexbuffers::Reference value) {
+                        flexbuffers::Reference value, StructWrite mode) {
+  if (mode == StructWrite::Complete)
+    return path.empty() && writeWholeStruct(schema, structDef, image, value);
   if (path.empty()) {
+    if (mode == StructWrite::Element && value.IsMap()
+        && value.AsMap().size() == 0)
+      return true;
     return value.IsMap()
            and writeStructMap(schema, structDef, image, value.AsMap());
   }
@@ -183,24 +188,6 @@ bool writeStructPayload(const reflection::Schema* schema,
       schema,
       fbrequest::layout::fieldAtOffset(structDef, path.front(), nullptr), image,
       path.subspan(1), value);
-}
-
-bool writeStructElementPayload(const reflection::Schema* schema,
-                               const reflection::Object* structDef,
-                               std::span<uint8_t> image,
-                               std::span<const uint32_t> path,
-                               flexbuffers::Reference value) {
-  if (path.empty() and value.IsMap() and value.AsMap().size() == 0) {
-    return true;
-  }
-  return writeStructPayload(schema, structDef, image, path, value);
-}
-
-bool writeStructVectorPayload(const reflection::Schema* schema,
-                              const reflection::Object* structDef,
-                              std::span<uint8_t> image,
-                              flexbuffers::Reference value) {
-  return writeWholeStruct(schema, structDef, image, value);
 }
 
 }  // namespace fbrequest::detail
