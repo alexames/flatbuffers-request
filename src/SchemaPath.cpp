@@ -1,5 +1,7 @@
 #include "SchemaPath.hpp"
 
+#include <concepts>
+
 #include "ApplyInternal.hpp"
 #include "StringScan.hpp"
 #include "fbrequest/Path.hpp"
@@ -11,180 +13,198 @@ std::string_view name(std::string_view& text) {
   text.remove_prefix(word.size());
   return word;
 }
-}  // namespace
 
-std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
-                                              const reflection::Object& scope,
-                                              std::string_view& text) {
+// Names and offsets differ in token acquisition and diagnostics only.
+// The walk owns traversal, terminal metadata and inherited permissions.
+template <class Input>
+std::expected<Destination, Error> walk(
+    const reflection::Schema& schema, const reflection::Object& scope,
+    Input& text, std::vector<uint32_t>* offsets, size_t* tableDepth,
+    std::string* spelling, layout::FieldIndex* fields) {
+  constexpr bool named = std::same_as<Input, std::string_view>;
   const auto input = text;
-  auto invalid = [&](std::string_view segment,
+  auto invalid = [&](Input segment,
                      const char* message = "invalid path segment") {
-    const auto start = input.size() - segment.size();
-    const auto end = segment.find_first_of(". \t\r\n{;}", 0);
-    Error error{ErrorCode::InvalidPath, message, start};
-    error.path = input.substr(0, start + std::min(segment.size(), end));
-    return std::unexpected(std::move(error));
+    if constexpr (named) {
+      const auto start = input.size() - segment.size();
+      const auto end = segment.find_first_of(". \t\r\n{;}", 0);
+      Error error{ErrorCode::InvalidPath, message, start};
+      error.path = input.substr(0, start + std::min(segment.size(), end));
+      return std::unexpected(std::move(error));
+    } else
+      return std::unexpected(
+          Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
-  SchemaPath result;
+  auto step = [&](const char* delimiter) {
+    if constexpr (named)
+      return advanceOver(text, delimiter);
+    else
+      return !text.empty();
+  };
+  Destination result;
   result.object = &scope;
+  if constexpr (!named)
+    if (text.empty()) return result;
   do {
     if (!result.object) return invalid(text);
-    const auto fieldStart = text;
+    const auto start = text;
     result.insideStruct |= result.object->is_struct();
-    const auto key = name(text);
-    if (key.empty() || key.contains('\0')) return invalid(fieldStart);
-    const auto* field =
-        result.object->fields()->LookupByKey(std::string(key).c_str());
-    if (!field || layout::isDiscriminant(field)) return invalid(fieldStart);
-    result.field = field;
-    result.element = false;
-    result.selected = nullptr;
-    result.object = nullptr;
-    result.offsets.push_back(field->offset());
-
-    const auto* type = field->type();
-    auto kind = type->base_type();
-    if (kind == reflection::Vector || kind == reflection::Vector64
-        || kind == reflection::Array) {
-      const auto indexStart = text;
-      if (!advanceOver(text, "[")) {
-        if (type->element() == reflection::Obj)
-          result.object = layout::objectOf(&schema, type);
-        if (text.starts_with("."))
-          return invalid(text, "sequence field requires an index");
-        break;
-      }
-      const auto index = advanceOverIndex(text);
-      if (!index || !advanceOver(text, "]")
-          || (kind == reflection::Array && *index >= type->fixed_length()))
-        return invalid(indexStart);
-      result.element = true;
-      result.offsets.push_back(*index);
-      kind = type->element();
+    const reflection::Field* field = nullptr;
+    if constexpr (named) {
+      const auto key = name(text);
+      if (key.empty() || key.contains('\0')) return invalid(start);
+      field = result.object->fields()->LookupByKey(std::string(key).c_str());
+    } else {
+      field = fieldAtOffset(result.object, text.front(), fields);
+      text = text.subspan(1);
     }
-    if (kind == reflection::Union && advanceOver(text, ".")) {
-      const auto selectorStart = text;
-      const auto selector = name(text);
-      for (auto* member : *schema.enums()->Get(type->index())->values()) {
-        if (selector == member->name()->string_view()) {
-          result.selected = member;
-          break;
-        }
-      }
-      if (!result.selected) return invalid(selectorStart);
-      const auto tag = static_cast<uint32_t>(result.selected->value());
-      type = layout::unionMemberType(&schema, type->index(), tag);
-      if (!type) return invalid(selectorStart);
-      result.offsets.push_back(tag);
-      kind = type->base_type();
-    }
-    if (kind == reflection::Obj)
-      result.object = layout::objectOf(&schema, type);
-  } while (advanceOver(text, "."));
-  if (text.starts_with("[")) return invalid(text);
-  return result;
-}
-
-// Check the same schema-only rules for parsed, typed and replayed paths.
-// Presence, padding, the remaining growth budget and payload validity are
-// decided separately against the running source during classification.
-std::expected<const reflection::Object*, Error> validatePath(
-    const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
-    std::string* spelling, layout::FieldIndex* fields) {
-  const auto invalid = [] {
-    return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
-  };
-  const bool removing = operation == Operation::Delete;
-  const bool inserting = operation == Operation::Insert;
-  if (path.empty() && (removing || inserting)) return invalid();
-  while (!path.empty()) {
-    if (removing && scope->is_struct()) return invalid();
-    const auto* field = fieldAtOffset(scope, path.front(), fields);
     if (!field || layout::isDiscriminant(field)) {
-      if (spelling)
-        *spelling += "<offset " + std::to_string(path.front()) + ">";
-      return invalid();
+      if constexpr (!named)
+        if (spelling)
+          *spelling += "<offset " + std::to_string(start.front()) + ">";
+      return invalid(start);
     }
+    if constexpr (named) offsets->push_back(field->offset());
     if (spelling) {
       if (!spelling->empty()) *spelling += '.';
       *spelling += field->name()->string_view();
     }
-    path = path.subspan(1);
-    if (removing && path.empty() && field->required())
-      return std::unexpected(
-          Error{ErrorCode::RequiredField, "cannot delete required field"});
-
+    result.field = field;
+    result.selected = nullptr;
+    result.element = false;
+    result.object = nullptr;
     const auto* type = field->type();
     auto kind = type->base_type();
-    // Insert must end at an indexed vector, with one extra selector for
-    // union elements. A vector in a stored ancestor remains traversable.
-    if (inserting
-        && (path.empty() || kind == reflection::Array
-            || (kind == reflection::Union && path.size() == 1)))
-      return invalid();
-    if (kind == reflection::Vector64) {
-      if (!removing || !path.empty()) return invalid();
-      return nullptr;
-    }
-    if (kind == reflection::Vector || kind == reflection::Array) {
+    if (kind == reflection::Array || kind == reflection::Vector
+        || kind == reflection::Vector64) {
+      const auto before = text;
       const bool array = kind == reflection::Array;
-      kind = type->element();
-      if (array && kind == reflection::Obj) return invalid();
-      if (path.empty()) {
-        if (operation == Operation::Patch
-            || (!removing && kind == reflection::Union))
-          return invalid();
-        return nullptr;
+      if (array && type->element() == reflection::Obj) result.readOnly = true;
+      if (!step("[")) {
+        if (type->element() == reflection::Obj)
+          result.object = layout::objectOf(&schema, type);
+        if constexpr (named)
+          if (text.starts_with("."))
+            return invalid(text, "sequence field requires an index");
+        break;
       }
-      const auto index = path.front();
-      if (spelling) *spelling += "[" + std::to_string(index) + "]";
-      path = path.subspan(1);
-      if (array) {
-        if (index >= type->fixed_length()) return invalid();
+      uint32_t index;
+      if constexpr (named) {
+        const auto parsed = advanceOverIndex(text);
+        if (!parsed || !advanceOver(text, "]")) return invalid(before);
+        index = *parsed;
+        offsets->push_back(index);
       } else {
-        if (isWideOffsetField(field)) return invalid();
-        if (!removing) {
-          const auto* def = kind == reflection::Obj
-                                ? schema->objects()->Get(type->index())
-                                : nullptr;
-          if (!(def && def->is_struct() ? structVectorCanGrowTo(def, index)
-                                        : vectorCanGrowTo(kind, index)))
-            return invalid();
-        }
+        index = text.front();
+        text = text.subspan(1);
       }
+      if (spelling) *spelling += "[" + std::to_string(index) + "]";
+      if (array) {
+        if (index >= type->fixed_length()) return invalid(before);
+      } else if (kind == reflection::Vector64 || isWideOffsetField(field))
+        result.readOnly = true;
+      else {
+        const auto* def = type->element() == reflection::Obj
+                              ? layout::objectOf(&schema, type)
+                              : nullptr;
+        result.exceedsGrowth |= !(
+            def && def->is_struct() ? structVectorCanGrowTo(def, index)
+                                    : vectorCanGrowTo(type->element(), index));
+      }
+      result.element = true;
+      kind = type->element();
     }
-    if (kind == reflection::Union) {
-      if (path.empty()) {
-        if (removing) return nullptr;
-        return invalid();
+    if (kind == reflection::Union && step(".")) {
+      const auto before = text;
+      const auto* members = schema.enums()->Get(type->index())->values();
+      if constexpr (named) {
+        const auto selector = name(text);
+        for (auto* member : *members)
+          if (selector == member->name()->string_view()) {
+            result.selected = member;
+            break;
+          }
+      } else {
+        result.selected = members->LookupByKey(text.front());
+        text = text.subspan(1);
       }
-      scope = getUnionTableDefFromEnumIndex(schema, field, path.front());
-      if (!scope) return invalid();
+      if (!result.selected || !result.selected->value()) return invalid(before);
+      type = result.selected->union_type();
+      if (!type || type->base_type() == reflection::None)
+        return invalid(before);
+      if constexpr (named)
+        offsets->push_back(static_cast<uint32_t>(result.selected->value()));
       if (spelling) {
-        const auto* entry = schema->enums()
-                                ->Get(type->index())
-                                ->values()
-                                ->LookupByKey(path.front());
         *spelling += '.';
-        *spelling += entry->name()->string_view();
+        *spelling += result.selected->name()->string_view();
       }
-      path = path.subspan(1);
-      // Removing the selected member clears a scalar union. For a vector
-      // of unions it only removes one element, leaving the field stored.
-      if (removing && path.empty() && type->base_type() == reflection::Union
-          && field->required())
-        return std::unexpected(
-            Error{ErrorCode::RequiredField, "cannot delete required field"});
-    } else if (kind == reflection::Obj) {
-      scope = schema->objects()->Get(type->index());
-    } else {
-      if (!path.empty() || operation == Operation::Patch) return invalid();
-      return nullptr;
+      kind = type->base_type();
+      if (kind != reflection::Obj
+          || layout::objectOf(&schema, type)->is_struct())
+        result.readOnly = true;
     }
-    if (tableDepth && !scope->is_struct()) ++*tableDepth;
+    if (kind == reflection::Obj) {
+      result.object = layout::objectOf(&schema, type);
+      if (tableDepth && !result.object->is_struct()) ++*tableDepth;
+    }
+  } while (step("."));
+  if constexpr (named)
+    if (text.starts_with("[")) return invalid(text);
+  return result;
+}
+}  // namespace
+
+std::optional<Error> Destination::denied(Operation operation) const {
+  const auto invalid = [] {
+    return Error{ErrorCode::InvalidPath, "invalid edit path"};
+  };
+  const bool removing = operation == Operation::Delete;
+  const bool inserting = operation == Operation::Insert;
+  if (!field) {
+    if (removing || inserting) return invalid();
+    return {};
   }
-  return scope;
+  const auto* type = field->type();
+  if (removing) {
+    if (insideStruct || readOnly) return invalid();
+    if (!element && field->required())
+      return Error{ErrorCode::RequiredField, "cannot delete required field"};
+    return {};
+  }
+  const auto base = type->base_type();
+  if (readOnly || exceedsGrowth || base == reflection::Vector64)
+    return invalid();
+  if (inserting && (!element || base != reflection::Vector)) return invalid();
+  if (operation == Operation::Patch
+      && (!object || (!element && base == reflection::Vector)))
+    return invalid();
+  if ((base == reflection::Union || type->element() == reflection::Union)
+      && !selected)
+    return invalid();
+  return {};
+}
+
+std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
+                                              const reflection::Object& scope,
+                                              std::string_view& text) {
+  SchemaPath path;
+  auto target =
+      walk(schema, scope, text, &path.offsets, nullptr, nullptr, nullptr);
+  if (!target) return std::unexpected(std::move(target.error()));
+  static_cast<Destination&>(path) = *target;
+  return path;
+}
+
+std::expected<Destination, Error> validatePath(
+    const reflection::Schema* schema, const reflection::Object* scope,
+    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
+    std::string* spelling, layout::FieldIndex* fields) {
+  auto target =
+      walk(*schema, *scope, path, nullptr, tableDepth, spelling, fields);
+  if (target)
+    if (auto error = target->denied(operation))
+      return std::unexpected(std::move(*error));
+  return target;
 }
 
 }  // namespace fbrequest::detail
@@ -210,6 +230,8 @@ std::expected<fbrequest::Path, fbrequest::Error> fbrequest::resolvePath(
   result.selected_ = path->selected;
   result.element_ = path->element;
   result.insideStruct_ = path->insideStruct;
+  result.readOnly_ = path->readOnly;
+  result.exceedsGrowth_ = path->exceedsGrowth;
   result.offsets_ = std::move(path->offsets);
   return result;
 }
