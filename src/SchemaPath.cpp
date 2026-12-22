@@ -168,10 +168,9 @@ std::optional<Error> Destination::denied(Operation operation) const {
   }
   const auto* type = field->type();
   if (removing) {
-    if (insideStruct) return invalid();
+    if (insideStruct || readOnly) return invalid();
     if (!element && field->required())
       return Error{ErrorCode::RequiredField, "cannot delete required field"};
-    if (readOnly) return invalid();
     return {};
   }
   const auto base = type->base_type();

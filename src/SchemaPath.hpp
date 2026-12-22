@@ -40,8 +40,9 @@ struct Destination {
   std::optional<Error> denied(Operation operation) const;
 
   // A type index alone can name an enum. Only resolved tables carry
-  // FlatBuffers. Struct maps and enum scalars use FlexBuffers.
-
+  // FlatBuffers. A struct has no vtable and cannot be a buffer root.
+  // Its FlexBuffers map writes named members into a fixed-size image.
+  // Enum scalars also use FlexBuffers.
   PayloadKind payloadKind() const {
     if (!object || object->is_struct()) return PayloadKind::Flex;
     return field && !element && field->type()->base_type() == reflection::Vector

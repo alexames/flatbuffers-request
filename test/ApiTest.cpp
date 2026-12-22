@@ -1270,17 +1270,22 @@ TEST(OperationPaths, ChecksWriteReachabilityWithoutRestrictingReads) {
   ASSERT_TRUE(parser.Parse(R"(
     struct Element { n:int; }
     struct Container { items:[Element:2]; }
-    table Child { n:int; }
+    table Child { n:int; nums:[int]; }
     table Root { xs:[int]; children:[Child]; data:Container; }
     root_type Root;
   )"));
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  for (auto name : {"xs[4294967295]", "data.items[0].n"}) {
+  for (auto name :
+       {"xs[4294967295]", "data.items[0].n", "children[4294967295].nums[0]"}) {
     SCOPED_TRACE(name);
-    EXPECT_TRUE(resolvePath(schema, name));
-    auto typed = put(schema, name, 1);
+    auto resolved = resolvePath(schema, name);
+    ASSERT_TRUE(resolved);
+    auto typed = put(*resolved, 1);
+    auto patch = PatchBuilder(schema).put(*resolved, 1).finish();
+    ASSERT_FALSE(patch);
+    EXPECT_EQ(patch.error().code, ErrorCode::InvalidPath);
     auto parsed = parse(schema, std::string("put ") + name + " 1");
     ASSERT_FALSE(typed);
     ASSERT_FALSE(parsed);
@@ -1351,6 +1356,61 @@ TEST(OperationPaths, RequiredFieldErrorsAgreeAcrossConstructionAndReplay) {
           .outcome,
       ApplyOutcome::Refused);
   EXPECT_EQ(dest.GetSize(), 0U);
+}
+
+TEST(OperationPaths, RejectsReadOnlyUnionMembersBeforeRequiredChecks) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    struct S { x:int; }
+    table T { n:int; }
+    union U { T, St:S, Str:string }
+    table Root { ru:U (required); us:[U]; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse(R"({ru_type:"T",ru:{n:1}})"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (auto name : {"ru.St", "ru.Str"}) {
+    auto typed = fbrequest::remove(schema, name);
+    auto patch = PatchBuilder(schema).remove(name).finish();
+    auto text = parse(schema, std::string("delete ") + name);
+    for (auto* result : {&typed, &patch, &text}) {
+      ASSERT_FALSE(*result);
+      EXPECT_EQ(result->error().code, ErrorCode::InvalidPath);
+    }
+    auto path = resolvePath(schema, name);
+    ASSERT_TRUE(path);
+    flatbuffers::FlatBufferBuilder b;
+    auto offsets = path->offsets();
+    auto del =
+        wire::CreateDelete(b, b.CreateVector(offsets.data(), offsets.size()));
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Delete, del.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto replay = edit(schema, input, *request);
+    auto desc = describe(schema, *request);
+    ASSERT_FALSE(replay);
+    ASSERT_FALSE(desc);
+    EXPECT_EQ(replay.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(desc.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(replay.error().path, name);
+    EXPECT_EQ(desc.error().path, name);
+  }
+  for (auto name : {"ru", "us[0]"}) {
+    auto typed = put(schema, name, 1);
+    auto text = parse(schema, std::string("put ") + name + " 1");
+    ASSERT_FALSE(typed);
+    ASSERT_FALSE(text);
+    EXPECT_EQ(typed.error().code, ErrorCode::InvalidPath);
+    EXPECT_EQ(text.error().code, ErrorCode::InvalidPath);
+  }
 }
 
 TEST(OperationPaths, DeletingARequiredUnionMemberClearsTheField) {
