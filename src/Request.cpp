@@ -22,6 +22,11 @@ std::expected<RequestView, Error> RequestView::fromBytes(
       != 0)
     return std::unexpected(
         Error{ErrorCode::InvalidRequest, "unaligned request storage"});
+  if (bytes.size() >= 8
+      && flatbuffers::BufferHasIdentifier(bytes.data(), "FBRQ"))
+    return std::unexpected(
+        Error{ErrorCode::InvalidRequest,
+              "bound request requires readBound or BoundRequestView"});
   flatbuffers::Verifier verifier(bytes.data(), bytes.size());
   if (!fbrequest::wire::VerifyRequestBuffer(verifier))
     return std::unexpected(
@@ -81,8 +86,12 @@ std::expected<const wire::BoundRequest*, Error> envelope(
 }
 std::expected<RequestView, Error> embedded(const wire::BoundRequest& root) {
   const auto* data = root.request();
-  return RequestView::fromBytes(
+  auto result = RequestView::fromBytes(
       std::span<const uint8_t>(data->data(), data->size()));
+  if (!result)
+    result.error().message =
+        "invalid embedded request: " + result.error().message;
+  return result;
 }
 }  // namespace
 

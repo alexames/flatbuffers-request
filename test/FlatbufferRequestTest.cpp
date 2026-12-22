@@ -1839,6 +1839,7 @@ TEST(RequestInspection, ReportsWireAndTokenFailures) {
   ASSERT_FALSE(view);
   ASSERT_FALSE(owner);
   EXPECT_EQ(view.error().code, ErrorCode::InvalidRequest);
+  EXPECT_EQ(view.error().message, "invalid request size");
   EXPECT_EQ(view.error().message, owner.error().message);
   EXPECT_EQ(owner.error().code, view.error().code);
   auto check = [](std::string_view text, ErrorCode code, size_t pos) {
@@ -1849,6 +1850,25 @@ TEST(RequestInspection, ReportsWireAndTokenFailures) {
     EXPECT_EQ(result.error().position, pos);
   };
   check("unknown x", ErrorCode::UnknownOperation, 0);
+  check("patch x", ErrorCode::InvalidRequest, 7);
+  check("patch x }", ErrorCode::InvalidRequest, 8);
+  check("patch x {} y", ErrorCode::TrailingInput, 11);
+  check("delete x.", ErrorCode::InvalidPath, 9);
+  check("put {}", ErrorCode::InvalidPath, 4);
+  EXPECT_TRUE(fbrequest::split(R"(patch x {patch {put name "text } {"}})"));
+  auto failure = [&](std::string_view text, ErrorCode code, size_t pos,
+                     std::string_view path) {
+    check(text, code, pos);
+    auto result = fbrequest::split(text);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().path, path);
+  };
+  failure("put 9x", ErrorCode::InvalidPath, 4, "9x");
+  failure("put x[ ", ErrorCode::InvalidPath, 5, "x[");
+  failure("delete x[ y", ErrorCode::InvalidPath, 8, "x[");
+  failure("put x..y 1", ErrorCode::InvalidPath, 6, "x.");
+  failure("put x ", ErrorCode::InvalidValue, 6, "x");
+  failure("insert v[0]", ErrorCode::InvalidValue, 11, "v[0]");
   check("put ", ErrorCode::InvalidPath, 4);
   check("put x[a] 1", ErrorCode::InvalidPath, 5);
   check("put x ", ErrorCode::InvalidValue, 6);

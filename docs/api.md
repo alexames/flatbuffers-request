@@ -773,13 +773,17 @@ Version 0.7 changes C++ interfaces. Rebuild dependents and request version
 | `optional<Path>` from `resolvePath` or `Path::append` | Use `expected<Path, Error>` and inspect `error()` on failure |
 | `optional<ByteBuffer>` from `copyBuffer` | Check the returned `expected<ByteBuffer, Error>` and use `error().code` on failure |
 
-Use `auto` or `std::expected<Path, Error>` for the path result. Existing
-boolean checks, `has_value()`, `*` and `->` still work. Compare paths
+For path lookup, `split` and raw request loading, use `auto` or
+`std::expected<T, Error>` with the corresponding result type. Initialize
+the result at the call site. For example, `expected<RequestView, Error>`
+cannot be default constructed. An existing optional cannot accept the
+whole result. Boolean checks, `has_value()`, `value_or()`, `*` and `->`
+still work with the same value types. Compare paths
 after checking both results, for example `a && b && *a == *b`. Direct
 result equality requires equality for `Error`, which it does not supply.
 Replace `result == std::nullopt` with `!result`. If a cache needs an empty
 state, keep a separate optional and assign it a successful path. An
-expected result cannot be reset or assigned `std::nullopt`. Calling
+expected result has no `reset()` and cannot be assigned `std::nullopt`. Calling
 `value()` on failure throws `std::bad_expected_access<Error>` in place
 of `std::bad_optional_access`.
 

@@ -340,28 +340,10 @@ std::expected<fbrequest::RequestParts, fbrequest::Error> fbrequest::split(
   if (path.empty() && *operation != Operation::Patch)
     return std::unexpected(
         Error{ErrorCode::InvalidPath, "missing path", pathStart});
-  if (writes && text.starts_with("{"))
-    return std::unexpected(Error{ErrorCode::InvalidValue,
-                                 "expected whitespace before value",
-                                 length - text.size()});
-  skipWhitespace(text);
-  const auto valueStart = length - text.size();
-  text = text.substr(0, text.find_last_not_of(detail::requestWhitespace) + 1);
-  if (*operation == Operation::Patch) {
-    if (!text.starts_with("{") || !text.ends_with("}"))
-      return std::unexpected(
-          Error{ErrorCode::InvalidRequest, "expected patch braces",
-                text.starts_with("{") ? length : valueStart});
-  } else if (writes && text.empty()) {
-    return std::unexpected(
-        Error{ErrorCode::InvalidValue, "missing value", valueStart});
-  } else if (!writes && !text.empty()) {
-    return std::unexpected(Error{ErrorCode::TrailingInput,
-                                 "unexpected trailing input", valueStart});
-  }
   auto invalid = [&](size_t offset) {
     Error e{ErrorCode::InvalidPath, "invalid path segment", offset};
-    e.path = path;
+    const auto end = path.find('.', offset - pathStart);
+    e.path = path.substr(0, end);
     return std::unexpected(std::move(e));
   };
   // A path consists of identifiers with optional decimal subscripts.
@@ -382,6 +364,52 @@ std::expected<fbrequest::RequestParts, fbrequest::Error> fbrequest::split(
     if (!rest.empty() && (!advanceOver(rest, ".") || rest.empty()))
       return invalid(pathStart + path.size() - rest.size());
   }
+
+  auto error = [&](ErrorCode code, const char* message, size_t position) {
+    Error e{code, message, position};
+    e.path = path;
+    return std::unexpected(std::move(e));
+  };
+  if (writes && text.starts_with("{"))
+    return error(ErrorCode::InvalidValue, "expected whitespace before value",
+                 length - text.size());
+  skipWhitespace(text);
+  const auto valueStart = length - text.size();
+  text = text.substr(0, text.find_last_not_of(detail::requestWhitespace) + 1);
+  if (*operation == Operation::Patch) {
+    if (!text.starts_with("{"))
+      return error(ErrorCode::InvalidRequest, "expected patch braces",
+                   valueStart);
+    // Locate the matching outer brace without interpreting child values.
+    size_t depth = 0;
+    char quote = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+      const char ch = text[i];
+      if (quote) {
+        if (ch == '\\')
+          ++i;
+        else if (ch == quote)
+          quote = 0;
+      } else if (ch == '"' || ch == '\'')
+        quote = ch;
+      else if (ch == '{')
+        ++depth;
+      else if (ch == '}' && --depth == 0) {
+        auto suffix = text.substr(i + 1);
+        skipWhitespace(suffix);
+        if (!suffix.empty())
+          return error(ErrorCode::TrailingInput, "unexpected trailing input",
+                       valueStart + text.size() - suffix.size());
+        break;
+      }
+    }
+    if (depth)
+      return error(ErrorCode::InvalidRequest, "expected patch braces", length);
+  } else if (writes && text.empty())
+    return error(ErrorCode::InvalidValue, "missing value", valueStart);
+  else if (!writes && !text.empty())
+    return error(ErrorCode::TrailingInput, "unexpected trailing input",
+                 valueStart);
   return RequestParts{*operation, path, text};
 }
 
