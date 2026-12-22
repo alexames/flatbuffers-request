@@ -520,11 +520,18 @@ TEST(RequestProperties, TypedFloatWritesRoundOnceAndSurviveFormatting) {
   check(1.0 + 0x1p-24, 0x3f800000u);
   check(9007199791611905LL, 0x5a000001u);
   check(9007199791611905ULL, 0x5a000001u);
+  check((1ULL << 63) + (1ULL << 39) + 1, 0x5f000001u);
+  check(std::numeric_limits<uint64_t>::max(), 0x5f800000u);
   check(-9007199791611905LL, 0xda000001u);
   check(-0.0, 0x80000000u);
   check(0x1p-149, 1u);
   check(std::numeric_limits<double>::infinity(), 0x7f800000u);
-  EXPECT_FALSE(put(schema, "f32", 1e39));
+  for (auto name :
+       {"f32", "f32_vector[0]", "scalars.f32", "wide.f32_array[0]"}) {
+    auto over = put(schema, name, 1e39);
+    ASSERT_FALSE(over) << name;
+    EXPECT_EQ(over.error().code, ErrorCode::InvalidValue);
+  }
 }
 
 TEST(RequestProperties, SignedNaNsSurviveDescriptionAndReplay) {
