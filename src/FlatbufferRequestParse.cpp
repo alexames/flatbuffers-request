@@ -18,7 +18,6 @@ using fbrequest::detail::advanceOver;
 using fbrequest::detail::advanceOverIndex;
 using fbrequest::detail::checkRequestLimits;
 using fbrequest::detail::parseFlexValue;
-using fbrequest::detail::payloadFits;
 using fbrequest::detail::skipWhitespace;
 using fbrequest::detail::TableParser;
 using fbrequest::detail::takeItems;
