@@ -216,6 +216,15 @@ static ApplyOutcome applyOperationList(
         child.insert(child.begin(), i);
         *failed = std::move(child);
       };
+      // editChild reattaches the final scratch table as a payload. A
+      // child containing only strings may otherwise finish on a four-byte
+      // boundary. Pad inside the budgeted builder before detaching it.
+      const auto finish = [&](FlatBufferBuilder& builder, uoffset_t root) {
+        if (localRoot && i + 1 == updates->size())
+          builder.TrackMinAlign(kPayloadAlignment);
+        builder.Finish(Offset<Table>(root));
+        advance(releaseScratch(builder));
+      };
       switch (updateTypes->Get(i)) {
         case Operation::Patch: {
           const auto* subpatch = static_cast<const Patch*>(operation);
@@ -269,9 +278,8 @@ static ApplyOutcome applyOperationList(
             return ApplyOutcome::Applied;
           }
           FlatBufferBuilder builder(1024, build.budget);
-          builder.Finish(Offset<Table>(applyRequestPut(
-              builder, schema, rootDef, source, payload, path, build)));
-          advance(releaseScratch(builder));
+          finish(builder, applyRequestPut(builder, schema, rootDef, source,
+                                          payload, path, build));
           if (build.optimizePatches && i == 0 && !localRoot)
             reuse = planStoredScalars(schema, sourceTable, source, prefix,
                                       updateTypes, updates, slots);
@@ -303,9 +311,8 @@ static ApplyOutcome applyOperationList(
             return ApplyOutcome::Applied;
           }
           FlatBufferBuilder builder(1024, build.budget);
-          builder.Finish(Offset<Table>(applyRequestDelete(
-              builder, schema, rootDef, source, path, build)));
-          advance(releaseScratch(builder));
+          finish(builder, applyRequestDelete(builder, schema, rootDef, source,
+                                             path, build));
           break;
         }
         default:
