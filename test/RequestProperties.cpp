@@ -132,6 +132,75 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
+TEST(RequestProperties, OwnedStructsMergeAndReplaceWithoutNativeLayout) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "struct Pair { data:[byte:2]; } struct P { n:short; pair:Pair; } table R "
+      "{ ps:[P]; p:P; xs:[int]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto make = [] {
+    std::string key = "n";
+    int values[]{2, 3};
+    auto item = Value::structure(
+        {{key, 1}, {"pair", Value::structure({{"data", std::span{values}}})}});
+    key.clear();
+    values[0] = 99;
+    return item;
+  };
+  const auto item = make();
+  const std::array prefix{7};
+  auto merge = Value::structure(
+      {{"pair", Value::structure({{"data", std::span{prefix}}})}});
+  auto typed = PatchBuilder(schema)
+                   .put("p", item)
+                   .put("ps", Value::structures({item}))
+                   .put("ps[0]", merge)
+                   .insert("ps[0]", item)
+                   .finish();
+  ASSERT_TRUE(typed);
+  auto expected = edit(
+      schema, input,
+      "patch {put p {n:1,pair:{data:[2,3]}}; put ps [{n:1,pair:{data:[2,3]}}]; "
+      "put ps[0] {pair:{data:[7]}}; insert ps[0] {n:1,pair:{data:[2,3]}}}");
+  ASSERT_TRUE(expected);
+  flatbuffers::FlatBufferBuilder scratch;
+  checkRequest(schema, input, {}, expected, typed, scratch);
+  checkRequest(schema, input, {}, expected,
+               PatchBuilder(schema).append(typed->view()).finish(), scratch);
+  auto empty = put(schema, "ps", Value::structures({}));
+  ASSERT_TRUE(empty);
+  expectSame(edit(schema, *expected, empty->view()),
+             edit(schema, *expected, "put ps []"));
+  EXPECT_TRUE(put(schema, "ps[0]", Value::structure({})));
+  EXPECT_FALSE(put(schema, "p", Value::structure({})));
+  EXPECT_FALSE(put(schema, "xs", Value::structures({})));
+  EXPECT_FALSE(put(schema, "ps", Value::structures({1})));
+  EXPECT_FALSE(put(schema, "ps", Value::structures({merge})));
+  EXPECT_FALSE(insert(schema, "ps[0]", merge));
+  EXPECT_FALSE(
+      insert(schema, "ps[0]",
+             Value::structure(
+                 {{"n", 1},
+                  {"pair", Value::structure({{"data", std::span{prefix}}})}})));
+  for (auto bad :
+       {Value::structure({{"n", 1}, {"n", 2}}),
+        Value::structure({{"n", 40000}}), Value::structure({{"other", 1}}),
+        Value::structure({{std::string("n\0x", 3), 1}}),
+        Value::structure(
+            {{"pair", Value::structure({{"data", std::span{prefix}},
+                                        {"data", std::span{prefix}}})}})}) {
+    auto refused = put(schema, "p", bad);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, ErrorCode::InvalidValue);
+  }
+}
+
 TEST(RequestProperties, DestinationRulesMatchForTypedParsedAndAppendedWrites) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(

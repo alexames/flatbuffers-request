@@ -175,7 +175,7 @@ second score. Resolve the indexed path once for `insert(*path, 20)`.
 `PatchBuilder(schema, "player").insert("scores[1]", 20)` uses a relative
 path. With a resolved path, pass the full root-relative path, including
 the scope. For a table or a table member of a union, pass `Value::table(bytes)`.
-Use text for complete struct elements. The insertion index is checked when
+For a struct, pass a complete `Value::structure`. The insertion index is checked when
 applying the request. [Wire tag 4](insertion.md) requires a compatible reader.
 
 ### Replace vectors and tables
@@ -214,11 +214,27 @@ write. An empty list stores an empty vector. The checked editor applies
 vector limits and checks final key order, allowing duplicate keys.
 The wire representation matches a parsed table list.
 
-Struct maps currently update selected members, while replacing a whole
-vector of structs requires complete images. Combine typed member writes
-with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
-Use a parsed request for struct maps and whole struct lists. Arrays of
-structs are unsupported.
+### Write a struct or a vector of structs
+
+`Value::structure` owns its name and value pairs. Pass nested structures
+and spans for fixed scalar arrays. A put merges only the supplied members,
+including a nonempty prefix of an array. Insertion and whole-vector
+replacement require every member and the full length of each array.
+
+```cpp
+using fbrequest::Value;
+auto point = Value::structure({{"x", 2}, {"y", 3}});
+auto change = fbrequest::PatchBuilder(schema)
+    .put("points", Value::structures({point}))
+    .put("points[0]", Value::structure({{"y", 4}}))
+    .insert("points[0]", point)
+    .finish();
+```
+
+`Value::structures({})` stores an empty vector. Schema checking happens
+at the write, including duplicate names, unknown fields and numeric ranges.
+Arrays of structs are unsupported. See the [drawing example](../examples/installed/structs.cpp)
+for nested structures and fixed arrays.
 
 ## Inspect and format a request
 

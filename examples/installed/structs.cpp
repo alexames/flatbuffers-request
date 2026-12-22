@@ -1,6 +1,6 @@
 #include <array>
 #include <cstdint>
-#include <string>
+#include <span>
 #include <variant>
 
 #include "fbrequest/FlatbufferRequest.hpp"
@@ -12,10 +12,11 @@ struct Point {
   int32_t x;
   std::array<int32_t, 2> coordinates;
 };
-std::string complete(const Point& p) {
-  return "{x:" + std::to_string(p.x) + ",position:{coords:["
-         + std::to_string(p.coordinates[0]) + ","
-         + std::to_string(p.coordinates[1]) + "]}}";
+fbrequest::Value complete(const Point& p) {
+  using fbrequest::Value;
+  return Value::structure(
+      {{"x", p.x},
+       {"position", Value::structure({{"coords", std::span{p.coordinates}}})}});
 }
 }  // namespace
 
@@ -35,14 +36,16 @@ int main() {
   parser.Serialize();
   const auto& schema =
       *reflection::GetSchema(parser.builder_.GetBufferPointer());
-  auto replace = parse(schema, "put points [" + complete({1, {2, 3}}) + "]");
-  auto add = parse(schema, "insert points[0] " + complete({4, {5, 6}}));
-  if (!replace || !add) return 2;
-  auto combined = PatchBuilder(schema)
-                      .append(replace->view())
-                      .put("points[0].position.coords[0]", 7)
-                      .append(add->view())
-                      .finish();
+  const std::array prefix{7};
+  auto combined =
+      PatchBuilder(schema)
+          .put("points", Value::structures({complete({1, {2, 3}})}))
+          .put("points[0]",
+               Value::structure(
+                   {{"position",
+                     Value::structure({{"coords", std::span{prefix}}})}}))
+          .insert("points[0]", complete({4, {5, 6}}))
+          .finish();
   if (!combined) return 3;
   auto result = edit(schema, input, combined->view());
   auto expected = edit(schema, input, R"(patch {

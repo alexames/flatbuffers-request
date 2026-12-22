@@ -38,11 +38,10 @@ alignment, field presence and the requested string pooling policy.
 
 Use a typed member write for a partial edit. For example,
 `put("points[0].position.coords[0]", 7)` preserves the rest of the point.
-For insertion or vector replacement, parse complete struct values and
-append their request views. The [installed drawing example](../examples/installed/structs.cpp)
-builds both operations from integer coordinates, combines them with a
-member edit, and checks the result against a partial map and formatted
-replay. Its text adapter only interpolates integers into a fixed schema.
+The [installed drawing example](../examples/installed/structs.cpp)
+builds a vector replacement, a partial update and an insertion with
+`Value::structure` and `Value::structures`. It checks the result against
+text edits and formatted replay.
 
 | Destination | Required value | Effect |
 | --- | --- | --- |
@@ -56,35 +55,18 @@ these maps. A complete value containing such an array is unsupported.
 
 ### Decision on typed maps
 
-Defer a general struct constructor on `Value`. The smallest candidate
-is an owned sequence of name/value pairs. Keep duplicates until validation
-so the caller sees an error for a repeated name. Allow nested sequences
-and scalar spans. Use the operation and resolved destination to select
-the rules above. A single map type could then cover merge and insertion,
-but it could not guarantee completeness before the schema is known.
-A vector replacement would also need an unambiguous list of maps,
-including an empty list distinct from a scalar vector or table list.
-
-That representation adds recursive storage, deep copying and a second
-way to construct every nested value. The example only needs typed
-member edits and complete points. A schema-specific adapter can check
-array lengths at compile time and keep the public interface small.
-Revisit an owned map if callers need to assemble arbitrary reflected
-members at runtime without generating text.
-
-Any future constructor should copy names and contents immediately,
-validate names, ranges, shapes and completeness against the destination
-schema, and emit the existing FlexBuffers maps and lists. Raw C++ struct
-bytes cannot express omitted members or establish schema identity.
-Use reflected offsets and alignment when building the destination.
-Native padding and alignment are properties of the caller's type.
-Existing requests require no wire changes.
+Named values own their member names and contents. The sequence retains
+repeated names so a write can diagnose duplicates. The destination and
+operation determine completeness. A separate list factory distinguishes
+an empty struct list from empty scalar and table vectors. Both factories
+use the existing FlexBuffers representation. C++ padding and alignment
+never enter the request.
 
 ## Construction and execution
 
 Use `insert(schema, path, value)`, `insert(resolvedPath, value)` and
-`PatchBuilder::insert` for scalar, string and table elements. Use text
-for complete structs. The same path rules apply as for other builder
+`PatchBuilder::insert` for scalar, string, table and complete struct
+elements. The same path rules apply as for other builder
 writes. For example, this request inserts a score, then updates the
 element that shifted to the right.
 

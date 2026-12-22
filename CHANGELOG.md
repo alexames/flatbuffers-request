@@ -21,6 +21,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `resolvePathChecked` reports the first failing segment and its byte
   offset. The optional `resolvePath` probe remains available.
 
+- `Value::structure` and `Value::structures` build owned struct updates,
+  complete inserted elements and vector replacements from named members.
+
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
