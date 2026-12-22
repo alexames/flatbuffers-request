@@ -65,6 +65,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Failed lookups now build diagnostics, including the failing path when
   available, so unsuccessful probes may allocate.
 
+- The CLI honors explicit false values for `--in-place`, `--ignore-missing`,
+  `--get`, `--exists`, `--help`, `--request-file` and `--external-limits`.
+  In particular, `--in-place=false` now leaves the input file unchanged.
+  Repeated boolean flags give usage status 2 before any files are written.
+
 - `SchemaBuffer::fromBytes` refuses a `.bfbs` whose type or enum indices
   name missing definitions, or whose structs hold non-struct objects or
   contain themselves, with `InvalidSchema`. Such schemas previously passed

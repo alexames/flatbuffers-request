@@ -46,12 +46,15 @@ if(MODE STREQUAL "file" OR MODE STREQUAL "stdin")
     if(MODE STREQUAL "file")
       list(APPEND args "${input}")
     endif()
-    execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" "${flag}" "${path}" ${args}
+    execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" "${flag}" "${path}" ${ARGN} ${args}
                     INPUT_FILE "${input}" OUTPUT_VARIABLE result RESULT_VARIABLE rc)
     if(NOT rc EQUAL 0 OR NOT result STREQUAL "${expected}\n")
       message(FATAL_ERROR "Unexpected read for ${path} (${rc}) ${result}")
     endif()
   endfunction()
+  check_read(--get=true i32 "${INPUT}" [[{"stored":true,"value":10}]])
+  check_read(--exists=true string "${INPUT}" true --get=false --in-place=false --ignore-missing=false)
+  check_read(--get i32 "${INPUT}" [[{"stored":true,"value":10}]] --exists=false --request-file=false)
   check_read(--get i32 "${INPUT}" [[{"stored":true,"value":10}]])
   check_read(--get i8 "${INPUT}" [[{"stored":false,"value":0}]])
   check_read(--get object.i32 "${INPUT}" [[{"stored":false,"value":null}]])
@@ -238,6 +241,53 @@ if(MODE STREQUAL "file")
     endforeach()
   endfunction()
   file(WRITE "${output}" "existing")
+  # Explicit false flags must behave exactly like omitted flags. Use a
+  # disposable document even for the case that must never replace it.
+  foreach(channel IN ITEMS stdout file)
+    set(args)
+    if(channel STREQUAL "file")
+      set(args -o "${output}")
+    endif()
+    set(stdout "${WORKDIR}/flags-stdout.bin")
+    execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --in-place=false --help=false
+                    --get=false --exists=false --request-file=false "${REQUEST}" "${document}" ${args}
+                    OUTPUT_FILE "${stdout}" COMMAND_ERROR_IS_FATAL ANY)
+    if(channel STREQUAL "file")
+      set(actual "${output}")
+    else()
+      set(actual "${stdout}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${actual}" "${GOLDEN}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${document}" "${INPUT}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+  endforeach()
+  foreach(flag IN ITEMS in-place get exists help ignore-missing request-file external-limits)
+    expect_file_failure(2 "--${flag}=false" "--${flag}" "${REQUEST}" "${document}")
+    expect_file_failure(2 "--${flag}=false" "--${flag}=false" "${REQUEST}" "${document}")
+  endforeach()
+  expect_file_failure(2 --in-place=false -i "${REQUEST}" "${document}")
+  expect_file_failure(2 -i --in-place=false "${REQUEST}" "${document}")
+  foreach(flag IN ITEMS --in-place=FALSE --in-place=no --in-place=off --in-place= --no-in-place -i=false)
+    expect_file_failure(2 "${flag}" "${REQUEST}" "${document}")
+  endforeach()
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --in-place=false "${REQUEST}"
+                  INPUT_FILE "${document}" OUTPUT_FILE "${output}" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${output}" "${GOLDEN}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --in-place=true "${REQUEST}" "${document}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${document}" "${GOLDEN}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  file(COPY_FILE "${INPUT}" "${document}")
+  expect_file_failure(2 --in-place=true "${REQUEST}" "${document}" -o "${output}")
+  expect_file_failure(1 --ignore-missing=false "delete i8" "${document}")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --ignore-missing=true "delete i8" "${document}"
+                  OUTPUT_FILE "${output}" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${output}" "${INPUT}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" --help=true OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+  file(WRITE "${output}" "existing")
   expect_file_failure(1 --replay other "${envelope}" "${document}" -o "${output}")
   set(bound "${WORKDIR}/new.fbrq")
   set(line "patch {insert i32_vector[0] 7; patch {put i8 99}}")
@@ -258,7 +308,7 @@ if(MODE STREQUAL "file")
                   OUTPUT_FILE "${WORKDIR}/direct.bin" COMMAND_ERROR_IS_FATAL ANY)
   execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${output}" "${WORKDIR}/direct.bin"
                   COMMAND_ERROR_IS_FATAL ANY)
-  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 --request-file "${request_file}"
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 --request-file=true --ignore-missing=false "${request_file}"
                   -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
   expect_file_failure(1 --describe other "${bound}")
   expect_file_failure(2 --max-description-bytes 1 --bind a "${REQUEST}" -o "${output}")
@@ -318,6 +368,9 @@ if(MODE STREQUAL "file")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 "patch {${many}put i8 2}"
                   -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
   expect_file_failure(1 --external-limits --replay matcher/1 "${bound}" "${document}" -i)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --external-limits=false --describe matcher/1
+                  "${bound}" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+  expect_file_failure(1 --external-limits=true --describe matcher/1 "${bound}")
   expect_file_failure(1 --external-limits --describe matcher/1 "${bound}")
   expect_file_failure(1 --describe matcher/1 "${request_file}")
   expect_file_failure(2 --bind= "put i8 1")
