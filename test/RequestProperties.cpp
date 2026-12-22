@@ -499,6 +499,9 @@ TEST(RequestProperties, TypedFloatWritesRoundOnceAndSurviveFormatting) {
     ASSERT_TRUE(description);
     auto text = parse(schema, description->format());
     ASSERT_TRUE(text);
+    const auto replayDescription = describe(schema, text->view());
+    ASSERT_TRUE(replayDescription);
+    EXPECT_EQ(replayDescription->format(), description->format());
     for (auto view : {typed->view(), *raw, *bound, text->view()}) {
       auto result = edit(schema, input, view);
       ASSERT_TRUE(result);
@@ -513,6 +516,7 @@ TEST(RequestProperties, TypedFloatWritesRoundOnceAndSurviveFormatting) {
       }
     }
   };
+  check(0.1, 0x3dcccccdu);
   check(1.0 + 0x1p-24, 0x3f800000u);
   check(9007199791611905LL, 0x5a000001u);
   check(9007199791611905ULL, 0x5a000001u);
