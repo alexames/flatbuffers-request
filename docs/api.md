@@ -290,6 +290,19 @@ For example, a failed write to that field reports `n` for `put("n", value)`
 and `items[1].n` for `put(*path, value)`.
 The finished request owns its data and does not retain the `Path`.
 
+Pass `PatchBuilder(schema, scope, limits)` to apply `Limits` while building.
+Use `{}` for the root scope. The root patch counts as one operation and one
+patch level. Nested patches share the operation budget, and path depth
+includes the scope once. Without a policy the existing verifier limits apply.
+
+Construction checks the combined payload bytes before retaining children
+and checks the exact serialized size at `finish()`. Appended builders and
+views are inspected before copying their contents. Values already own their
+inputs. Path resolution, payload encoding and final serialization can allocate
+scratch space before the exact byte count is known. Output, vector growth,
+builder capacity and description budgets apply during editing, copying or
+description, outside request construction.
+
 Appended
 requests and builders already have root-relative paths. Their outer
 path must start with the destination scope. That prefix is removed once.

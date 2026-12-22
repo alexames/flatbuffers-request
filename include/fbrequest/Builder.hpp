@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "fbrequest/Error.hpp"
+#include "fbrequest/Limits.hpp"
 #include "fbrequest/Path.hpp"
 #include "fbrequest/RequestTypes.hpp"
 #include "flatbuffers/reflection.h"
@@ -112,7 +113,8 @@ class Value {
 class PatchBuilder {
  public:
   explicit PatchBuilder(const reflection::Schema& schema,
-                        std::string_view scope = {});
+                        std::string_view scope = {},
+                        std::optional<Limits> limits = std::nullopt);
   PatchBuilder& put(std::string_view path, const Value& value);
   PatchBuilder& insert(std::string_view path, const Value& value);
   PatchBuilder& remove(std::string_view path);
@@ -140,5 +142,7 @@ class PatchBuilder {
   std::vector<uint32_t> prefix_;
   std::vector<fbrequest::wire::OperationUnion> updates_;
   std::optional<Error> error_;
+  std::optional<Limits> remaining_;
+  size_t maxBytes_;
 };
 }  // namespace fbrequest

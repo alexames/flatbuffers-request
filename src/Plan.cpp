@@ -626,38 +626,61 @@ void locateError(const reflection::Schema& schema, RequestView request,
   }
 }
 
+std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
+                                     size_t patchDepth,
+                                     std::optional<size_t> payloadBytes) {
+  // Each packed operation has at least a table offset and a path vector
+  // length, even when its path is empty. Replay can alias these objects.
+  constexpr size_t minimumBytes =
+      sizeof(flatbuffers::soffset_t) + sizeof(flatbuffers::uoffset_t);
+  if (!remaining.maxOperations || pathDepth > remaining.maxPathDepth
+      || patchDepth > remaining.maxPatchDepth)
+    return Error{ErrorCode::ResourceLimit,
+                 "request exceeds operation or path limits"};
+  if (payloadBytes) {
+    if (remaining.maxRequestBytes < minimumBytes
+        || *payloadBytes > remaining.maxRequestBytes - minimumBytes)
+      return Error{ErrorCode::ResourceLimit, "request exceeds byte limit"};
+    remaining.maxRequestBytes -= minimumBytes + *payloadBytes;
+  }
+  --remaining.maxOperations;
+  return {};
+}
+
 namespace {
 // Run separate passes so structural errors and configured limits still
 // precede schema validation. Only application checks created table depth.
 struct OperationValidator {
   const reflection::Schema& schema;
   ValidationPhase phase;
-  const Limits* limits = nullptr;
-  size_t remaining = 0;
+  Limits* limits = nullptr;
+  bool copying = false;
 
   std::expected<void, Error> visit(const reflection::Object* scope,
                                    Operation type, const void* operation,
-                                   size_t pathLeft = 0, size_t depth = 0,
+                                   size_t pathDepth = 0, size_t depth = 0,
                                    size_t tableDepth = 1) {
     const auto malformed = [] {
       return std::unexpected(Error{ErrorCode::InvalidRequest,
                                    "missing or invalid operation data"});
     };
-    const auto exceeded = [] {
-      return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                   "request exceeds operation or path limits"});
-    };
     if (!operation) return malformed();
-    if (limits) {
-      if (!remaining) return exceeded();
-      --remaining;
-    }
+    if (limits && !limits->maxOperations)
+      return std::unexpected(
+          Error{ErrorCode::ResourceLimit, "request exceeds operation limit"});
     const auto node = decodeOperation(type, operation);
     if (!node.offsets || node.missingPayload) return malformed();
     const auto path = operationPath(node.offsets);
     if (limits) {
-      if (path.size() > pathLeft) return exceeded();
-      pathLeft -= path.size();
+      pathDepth += path.size();
+      const size_t bytes =
+          copying && (type == Operation::Put || type == Operation::Insert)
+              ? wireWrite(type, operation).bytes().size()
+              : 0;
+      if (auto error = chargeOperation(
+              *limits, pathDepth, depth + (node.patch != nullptr),
+              copying ? std::optional{bytes} : std::nullopt))
+        return std::unexpected(std::move(*error));
     } else {
       auto target = validatePath(&schema, scope, type, path, &tableDepth);
       if (!target) return std::unexpected(std::move(target.error()));
@@ -676,9 +699,8 @@ struct OperationValidator {
     const auto* updates = node.patch->updates();
     if (!types || !updates || types->size() != updates->size())
       return malformed();
-    if (limits && depth >= limits->maxPatchDepth) return exceeded();
     for (uoffset_t i = 0; i < updates->size(); ++i) {
-      auto child = visit(scope, types->Get(i), updates->Get(i), pathLeft,
+      auto child = visit(scope, types->Get(i), updates->Get(i), pathDepth,
                          depth + 1, tableDepth);
       if (!child) {
         auto& indices = child.error().operations;
@@ -709,12 +731,19 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
   if (request.bytes().size() > limits.maxRequestBytes)
     return std::unexpected(Error{ErrorCode::ResourceLimit,
                                  "serialized request exceeds byte limit"});
-  detail::OperationValidator validator{schema,
-                                       detail::ValidationPhase::Construction,
-                                       &limits, limits.maxOperations};
+  // The input size is exact. Only charge bytes when creating new copies.
+  auto remaining = limits;
+  return detail::chargeRequest(schema, request, remaining, 0);
+}
+
+std::expected<void, Error> detail::chargeRequest(
+    const reflection::Schema& schema, RequestView request, Limits& remaining,
+    size_t enclosingPatches) {
+  OperationValidator validator{schema, ValidationPhase::Construction,
+                               &remaining, enclosingPatches != 0};
   auto check =
       validator.visit(schema.root_table(), request.operation(),
-                      request.serialized().operation(), limits.maxPathDepth);
+                      request.serialized().operation(), 0, enclosingPatches);
   if (!check) detail::locateError(schema, request, check.error());
   return check;
 }

@@ -20,6 +20,14 @@ std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
     Operation operation, std::span<const uint32_t> path,
     size_t* tableDepth = nullptr, std::string* spelling = nullptr);
+// Charge one node against the remaining operations and payload bytes.
+// Path and patch depth apply independently to each branch.
+std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
+                                     size_t patchDepth,
+                                     std::optional<size_t> payloadBytes);
+std::expected<void, Error> chargeRequest(const reflection::Schema& schema,
+                                         RequestView request, Limits& remaining,
+                                         size_t enclosingPatches);
 // Recover a canonical path relative to the failing operation's patch.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error);
