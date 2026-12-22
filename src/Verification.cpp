@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <variant>
 
+#include "FlexVerification.hpp"
 #include "ReflectionLayout.hpp"
 #include "TableCopy.hpp"
 #include "flatbuffers/flexbuffers.h"
@@ -221,8 +222,9 @@ bool verifyVector(const Verification& check,
                              {}, output, RootKind::Embedded);
       }
       attributeValue(fieldDef, "flexbuffer", present);
-      if (present)
-        return flexbuffers::VerifyBuffer(data, static_cast<size_t>(count));
+      // Requests can write these bytes, so they get the same linear
+      // verification as request payloads.
+      if (present) return verifyFlexBuffer({data, static_cast<size_t>(count)});
     }
     if (!count) return true;
     const auto alignment =

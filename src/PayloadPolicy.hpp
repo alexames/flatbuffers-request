@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "FlexVerification.hpp"
 #include "PayloadValue.hpp"
 #include "SchemaPath.hpp"
 #include "TableCopy.hpp"
@@ -81,30 +82,11 @@ inline bool valueFits(const reflection::Schema& schema,
                         inserting);
 }
 
-// The wire verifier bounds depth and verifies each vector separately,
-// but a map also needs exactly one key for each value. Only maps and
-// untyped vectors can contain further maps. VerifyBuffer runs without
-// a reuse tracker, so its depth and vector limits charge each visit,
-// including repeated references. If verification starts skipping shared
-// children, this traversal must also deduplicate or budget its visits.
-inline bool validMapSizes(flexbuffers::Reference value) {
-  if (!value.IsMap() && value.GetType() != flexbuffers::FBT_VECTOR) return true;
-  const auto values = value.AsVector();
-  if (value.IsMap() && value.AsMap().Keys().size() != values.size())
-    return false;
-  for (size_t i = 0; i < values.size(); ++i)
-    if (!validMapSizes(values[i])) return false;
-  return true;
-}
-
 // The caller keeps the aligned input alive while using the reference.
 inline std::optional<flexbuffers::Reference> verifiedFlex(
     std::span<const uint8_t> bytes) {
-  if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
-    return std::nullopt;
-  auto root = payloadFlexRoot(bytes);
-  if (!validMapSizes(root)) return std::nullopt;
-  return root;
+  if (bytes.empty() || !verifyFlexBuffer(bytes)) return std::nullopt;
+  return payloadFlexRoot(bytes);
 }
 
 template <class Fits>

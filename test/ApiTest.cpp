@@ -1,13 +1,17 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
 
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/FlexVerification.hpp"
 #include "test_schema_generated.h"
 using namespace fbrequest;
 
@@ -633,6 +637,338 @@ TEST(NestedDocument, FlexbufferAttributesUseTheirOwnVerifier) {
   EXPECT_FALSE(edit(schema, empty, "put data []"));
 }
 
+namespace {
+ByteBuffer nestedFlex(size_t depth, bool share) {
+  flexbuffers::Builder builder;
+  std::vector<size_t> starts;
+  for (size_t i = 0; i < depth; ++i) starts.push_back(builder.StartVector());
+  builder.Int(1);
+  while (!starts.empty()) {
+    if (share) builder.ReuseValue(builder.LastValue());
+    builder.EndVector(starts.back(), false, false);
+    starts.pop_back();
+  }
+  builder.Finish();
+  return builder.GetBuffer();
+}
+}  // namespace
+
+namespace {
+// Wraps `value` in `levels` vectors, the innermost holding it alone.
+ByteBuffer wrappedFlex(size_t levels, auto value) {
+  flexbuffers::Builder builder;
+  std::vector<size_t> starts;
+  for (size_t i = 0; i < levels; ++i) starts.push_back(builder.StartVector());
+  value(builder);
+  while (!starts.empty()) {
+    builder.EndVector(starts.back(), false, false);
+    starts.pop_back();
+  }
+  builder.Finish();
+  return builder.GetBuffer();
+}
+}  // namespace
+
+TEST(RequestValidation, BoundsSharedVectorVisitsAndContainerDepth) {
+  // The library's limit counts every vector-like value, leaves included.
+  const auto integer = [](flexbuffers::Builder& b) { b.Int(1); };
+  const auto string = [](flexbuffers::Builder& b) { b.String("x"); };
+  const auto typed = [](flexbuffers::Builder& b) {
+    b.Vector(std::vector<int>{1, 2});
+  };
+  for (size_t levels : {63, 64, 65}) {
+    for (auto* value : {+integer, +string, +typed}) {
+      auto bytes = wrappedFlex(levels, *value);
+      const bool fits = levels + (value != +integer) <= 64;
+      EXPECT_EQ(flexbuffers::VerifyBuffer(bytes.data(), bytes.size()), fits);
+      EXPECT_EQ(detail::verifyFlexBuffer(bytes), fits) << levels;
+    }
+  }
+  EXPECT_TRUE(detail::verifyFlexBuffer(nestedFlex(64, false)));
+  EXPECT_FALSE(detail::verifyFlexBuffer(nestedFlex(64, true)));
+
+  // Each malformed length or offset is caught by the walk, before the
+  // library verifier, so these never reach it.
+  const ByteBuffer shortVector{3, 0, 4, 2, 40, 1};   // No type bytes.
+  const ByteBuffer farOffset{3, 1, 2, 3, 9, 40, 1};  // Before the start.
+  const ByteBuffer noLength{0, 40, 1};               // Length before 0.
+  const ByteBuffer badWidth{1, 0, 4, 2, 40, 3};      // Root width 3.
+  const ByteBuffer cycle{1, 0, 40, 2, 40, 1};
+  // A width-8 slot that runs past the end, so its type byte would too.
+  const ByteBuffer wideSlot{1, 0, 0, 0, 0, 0, 0, 0, 0, 43, 1};
+  // An empty vector, but behind a three-byte root offset.
+  const ByteBuffer oddRoot{0, 0, 0, 1, 0, 0, 40, 3};
+  for (const auto* bytes : {&shortVector, &farOffset, &noLength, &badWidth,
+                            &cycle, &wideSlot, &oddRoot})
+    EXPECT_FALSE(detail::FlexShape(*bytes).valid());
+  // A map whose keys vector claims a width of three bytes.
+  flexbuffers::Builder single;
+  auto map = single.StartMap();
+  single.Int("a", 1);
+  single.EndMap(map);
+  single.Finish();
+  auto oddKeys = single.GetBuffer();
+  ASSERT_TRUE(detail::FlexShape(oddKeys).valid());
+  const size_t width = size_t{1} << (oddKeys[oddKeys.size() - 2] & 3);
+  ASSERT_EQ(oddKeys.back(), 1u);
+  const auto slot = oddKeys.size() - 3;
+  const auto start = slot - oddKeys[slot];
+  oddKeys[start - 2 * width] = 3;
+  EXPECT_FALSE(detail::FlexShape(oddKeys).valid());
+
+  // Every use of a shared child counts towards one entry per byte. This
+  // child spends three bytes per entry, so even a few uses of it exceed
+  // the budget.
+  flexbuffers::Builder builder;
+  auto outer = builder.StartVector();
+  auto inner = builder.StartVector();
+  for (int i = 0; i < 4000; ++i) builder.Int(i);
+  builder.EndVector(inner, false, false);
+  const auto child = builder.LastValue();
+  for (int i = 1; i < 8; ++i) builder.ReuseValue(child);
+  builder.EndVector(outer, false, false);
+  builder.Finish();
+  EXPECT_FALSE(detail::verifyFlexBuffer(builder.GetBuffer()));
+}
+
+namespace {
+void putUint(ByteBuffer& bytes, size_t pos, uint64_t value, size_t width) {
+  for (size_t i = 0; i < width; ++i)
+    bytes[pos + i] = static_cast<uint8_t>(value >> (8 * i));
+}
+}  // namespace
+
+// The library checks a key by scanning past zero bytes and loops over
+// every element of each distinct key vector, even overlapping ones. The
+// walk charges both and requires each key to end inside the buffer.
+TEST(RequestValidation, BoundsKeyVerificationWork) {
+  // No zero byte follows the key at offset 0.
+  const ByteBuffer unterminated{'a', 1, 2, 1, 1, 1, 5, 4, 2, 36, 1};
+  EXPECT_FALSE(detail::verifyFlexBuffer(unterminated));
+
+  // A root key vector whose keys start at successive bytes of one run of
+  // zeros, so the library would scan the rest of the run for each key.
+  constexpr size_t run = 4096;
+  constexpr size_t count = run / 4 + 1;
+  ByteBuffer scan(run + 4 + 4 * count + 6, 0);
+  putUint(scan, run, count, 4);
+  for (size_t i = 0; i < count; ++i)
+    putUint(scan, run + 4 + 4 * i, run + 4 + 4 * i - i, 4);
+  putUint(scan, run + 4 + 4 * count, 4 * count, 4);
+  scan[scan.size() - 2] = (flexbuffers::FBT_VECTOR_KEY << 2) | 2;
+  scan[scan.size() - 1] = 4;
+  EXPECT_FALSE(detail::FlexShape(scan).valid());
+  // With few enough keys, the same layout fits the budget.
+  ByteBuffer few(run + 4 + 4 + 6, 0);
+  putUint(few, run, 1, 4);
+  putUint(few, run + 4, run + 4 - run / 2, 4);
+  putUint(few, run + 8, 4, 4);
+  few[few.size() - 2] = (flexbuffers::FBT_VECTOR_KEY << 2) | 2;
+  few[few.size() - 1] = 4;
+  EXPECT_TRUE(detail::FlexShape(few).valid());
+
+  // Many key vectors whose lengths and offsets overlap in one region of
+  // equal words, each claiming about half of the region.
+  constexpr size_t words = 4096;
+  constexpr size_t length = (words / 2 & ~size_t{3}) | 1;
+  constexpr size_t first = length / 4 + 1;
+  constexpr size_t children = words - 1 - length - first;
+  constexpr size_t start = 4 * words + 4;
+  ByteBuffer overlap(start + 5 * children + 6, 0);
+  for (size_t w = 0; w < words; ++w) putUint(overlap, 4 * w, length, 4);
+  putUint(overlap, 4 * words, children, 4);
+  for (size_t i = 0; i < children; ++i) {
+    const auto slot = start + 4 * i;
+    putUint(overlap, slot, slot - (4 * (first + i) + 4), 4);
+    overlap[start + 4 * children + i] = (flexbuffers::FBT_VECTOR_KEY << 2) | 2;
+  }
+  putUint(overlap, start + 5 * children, 5 * children, 4);
+  overlap[overlap.size() - 2] = (flexbuffers::FBT_VECTOR << 2) | 2;
+  overlap[overlap.size() - 1] = 4;
+  EXPECT_FALSE(detail::FlexShape(overlap).valid());
+
+  // Keys stored as values get the same checks: a root key and a vector
+  // element with no zero byte after them, and many keys starting inside
+  // one run of zeros.
+  const ByteBuffer rootKey{'a', 1, flexbuffers::FBT_KEY << 2, 1};
+  const ByteBuffer keyElement{
+      'a', 1, 2, flexbuffers::FBT_KEY << 2, 2, flexbuffers::FBT_VECTOR << 2, 1};
+  EXPECT_FALSE(detail::verifyFlexBuffer(rootKey));
+  EXPECT_FALSE(detail::verifyFlexBuffer(keyElement));
+  ByteBuffer keyValues(run + 4 + 5 * count + 6, 0);
+  putUint(keyValues, run, count, 4);
+  for (size_t i = 0; i < count; ++i) {
+    putUint(keyValues, run + 4 + 4 * i, run + 4 + 4 * i - i, 4);
+    keyValues[run + 4 + 4 * count + i] = flexbuffers::FBT_KEY << 2;
+  }
+  putUint(keyValues, run + 4 + 5 * count, 5 * count, 4);
+  keyValues[keyValues.size() - 2] = (flexbuffers::FBT_VECTOR << 2) | 2;
+  keyValues[keyValues.size() - 1] = 4;
+  EXPECT_FALSE(detail::FlexShape(keyValues).valid());
+
+  // The library scans each key start once, so a shared empty key followed
+  // by a long run of zero bytes costs its scan only once. Default builder
+  // flags share keys, and each empty string adds two zero bytes.
+  flexbuffers::Builder empty;
+  auto maps = empty.StartVector();
+  for (int m = 0; m < 8; ++m) {
+    auto map = empty.StartMap();
+    empty.Key("");
+    auto strings = empty.StartVector();
+    for (int i = 0; i < (m ? 1 : 1000); ++i) empty.String("");
+    empty.EndVector(strings, false, false);
+    empty.EndMap(map);
+  }
+  empty.EndVector(maps, false, false);
+  empty.Finish();
+  EXPECT_TRUE(flexbuffers::VerifyBuffer(empty.GetBuffer().data(),
+                                        empty.GetBuffer().size()));
+  EXPECT_TRUE(detail::verifyFlexBuffer(empty.GetBuffer()));
+
+  // Unshared empty keys in a row start inside one run of zeros, which the
+  // library scans from each start. The allowance accepts small cases.
+  for (int keys : {100, 2000}) {
+    flexbuffers::Builder unshared(512, flexbuffers::BUILDER_FLAG_NONE);
+    auto list = unshared.StartVector();
+    for (int i = 0; i < keys; ++i) unshared.Key("");
+    unshared.EndVector(list, false, false);
+    unshared.Finish();
+    EXPECT_EQ(detail::verifyFlexBuffer(unshared.GetBuffer()), keys == 100);
+  }
+
+  // Builder output that shares keys and key vectors among many maps.
+  flexbuffers::Builder shared(256, flexbuffers::BUILDER_FLAG_SHARE_ALL);
+  auto list = shared.StartVector();
+  for (int i = 0; i < 1000; ++i) {
+    auto map = shared.StartMap();
+    shared.Int("identifier", i);
+    shared.Int("timestamp", i);
+    shared.EndMap(map);
+  }
+  shared.EndVector(list, false, false);
+  shared.Finish();
+  EXPECT_TRUE(detail::verifyFlexBuffer(shared.GetBuffer()));
+}
+
+// FlatBuffers 25.12 leaves its nesting counter raised after each hit on a
+// shared vector-like child, so a tracked verifier alone rejects payloads
+// that share a string or vector more than 62 times.
+TEST(RequestValidation, AcceptsManyReferencesToSharedChildren) {
+  flexbuffers::Builder strings(256, flexbuffers::BUILDER_FLAG_SHARE_ALL);
+  auto list = strings.StartVector();
+  for (int i = 0; i < 500; ++i) {
+    auto map = strings.StartMap();
+    strings.String("name", "alice");
+    strings.EndMap(map);
+  }
+  strings.EndVector(list, false, false);
+  strings.Finish();
+  EXPECT_TRUE(detail::verifyFlexBuffer(strings.GetBuffer()));
+
+  // A map root sharing one vector among its values. The budget counts
+  // each use, so the same sharing fails once the vector is wide.
+  for (int width : {2, 64}) {
+    flexbuffers::Builder builder;
+    auto map = builder.StartMap();
+    builder.Key("k0");
+    builder.Vector(std::vector<int>(width, 7));
+    const auto shared = builder.LastValue();
+    // An untyped vector, which the walk descends into, unlike a typed one.
+    builder.Key("k1");
+    auto vector = builder.StartVector();
+    for (int i = 0; i < width; ++i) builder.Int(i);
+    builder.EndVector(vector, false, false);
+    const auto untyped = builder.LastValue();
+    for (int i = 2; i < 200; ++i) {
+      builder.Key(("k" + std::to_string(i)).c_str());
+      builder.ReuseValue(i % 2 ? untyped : shared);
+    }
+    builder.EndMap(map);
+    builder.Finish();
+    std::vector<uint8_t> seen;
+    EXPECT_EQ(detail::verifyFlexBuffer(builder.GetBuffer(), seen), width == 2);
+    // The tracked verifier marks each distinct value: the map, its keys
+    // vector, 200 keys and the two shared vectors.
+    if (width == 2)
+      EXPECT_EQ(std::ranges::count_if(seen, [](auto mark) { return mark; }),
+                204);
+  }
+}
+
+TEST(NestedDocument, FlexFieldsRejectCyclesAndKeepSharedStrings) {
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(
+      parser.Parse("table Root { data:[ubyte] (flexbuffer); names:[string]; } "
+                   "root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto data = resolvePath(schema, "data");
+  ASSERT_TRUE(data);
+  const auto check = [&](const ByteBuffer& bytes, bool valid) {
+    flatbuffers::FlatBufferBuilder b;
+    auto payload = b.CreateVector(bytes);
+    auto start = b.StartTable();
+    b.AddOffset(4, payload);
+    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+    std::span<const uint8_t> document(b.GetBufferPointer(), b.GetSize());
+    EXPECT_EQ(verifyBuffer(schema, document), valid);
+    EXPECT_EQ(DocumentView::fromBytes(schema, document).has_value(), valid);
+    auto write = put(*data, Value(std::span{bytes}));
+    ASSERT_TRUE(write);
+    EXPECT_EQ(edit(schema, input, write->view()).has_value(), valid);
+  };
+  const ByteBuffer cycle{1, 0, 40, 2, 40, 1};
+  const auto expanded = nestedFlex(64, true);
+  for (const auto* invalid : {&cycle, &expanded}) {
+    check(*invalid, false);
+    flatbuffers::FlatBufferBuilder b;
+    const auto offsets = data->offsets();
+    auto write =
+        wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                        b.CreateVector(*invalid));
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, write.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto result = validate(schema, *request);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  }
+  flexbuffers::Builder shared(256, flexbuffers::BUILDER_FLAG_SHARE_STRINGS);
+  auto map = shared.StartMap();
+  for (int i = 0; i < 100; ++i)
+    shared.String(std::to_string(i).c_str(), "alice");
+  shared.EndMap(map);
+  shared.Finish();
+  check(shared.GetBuffer(), true);
+
+  flexbuffers::Builder strings(256, flexbuffers::BUILDER_FLAG_SHARE_STRINGS);
+  auto list = strings.StartVector();
+  for (int i = 0; i < 100; ++i) strings.String("alice");
+  strings.EndVector(list, false, false);
+  strings.Finish();
+  flatbuffers::FlatBufferBuilder b;
+  auto names = resolvePath(schema, "names");
+  ASSERT_TRUE(names);
+  const auto offsets = names->offsets();
+  auto write =
+      wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                      b.CreateVector(strings.GetBuffer()));
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Put, write.Union()));
+  auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(request);
+  EXPECT_TRUE(validate(schema, *request));
+  EXPECT_TRUE(edit(schema, input, *request));
+}
+
 TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
@@ -1082,6 +1418,110 @@ TEST(RequestValidation,
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().code, ErrorCode::InvalidPath);
   EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+}
+
+TEST(RequestValidation, BoundsRepeatedVisitsToSharedStructMaps) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "struct S { a:[int:32]; } table R { items:[S]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto path = resolvePath(schema, "items");
+  ASSERT_TRUE(path);
+  for (int copies : {2, 16}) {
+    flexbuffers::Builder flex;
+    auto items = flex.StartVector();
+    auto item = flex.StartMap();
+    flex.Key("a");
+    auto list = flex.StartVector();
+    for (int i = 0; i < 32; ++i) flex.Int(i);
+    flex.EndVector(list, false, false);
+    flex.EndMap(item);
+    auto first = flex.LastValue();
+    for (int i = 1; i < copies; ++i) flex.ReuseValue(first);
+    flex.EndVector(items, false, false);
+    flex.Finish();
+    flatbuffers::FlatBufferBuilder b;
+    const auto offsets = path->offsets();
+    auto write =
+        wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                        b.CreateVector(flex.GetBuffer()));
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, write.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto valid = validate(schema, *request);
+    auto desc = describe(schema, *request);
+    auto result = edit(schema, input, *request);
+    if (copies == 2) {
+      EXPECT_TRUE(valid);
+      EXPECT_TRUE(desc);
+      EXPECT_TRUE(result);
+    } else {
+      ASSERT_FALSE(valid);
+      ASSERT_FALSE(desc);
+      ASSERT_FALSE(result);
+      EXPECT_EQ(valid.error().code, ErrorCode::InvalidValue);
+      EXPECT_EQ(desc.error().code, ErrorCode::InvalidValue);
+      EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+    }
+  }
+  // FlatBuffers 25.12 alone rejects a tracked payload after 62 hits on
+  // shared vectors. Each use of this small vector also stays within the
+  // entry budget.
+  flatbuffers::Parser second;
+  ASSERT_TRUE(
+      second.Parse("struct T { a:[short:2]; } table U { items:[T]; } "
+                   "root_type U;"));
+  ASSERT_TRUE(second.Parse("{}"));
+  input.assign(second.builder_.GetBufferPointer(),
+               second.builder_.GetBufferPointer() + second.builder_.GetSize());
+  second.Serialize();
+  const auto& small =
+      *reflection::GetSchema(second.builder_.GetBufferPointer());
+  path = resolvePath(small, "items");
+  ASSERT_TRUE(path);
+  flexbuffers::Builder flex;
+  auto items = flex.StartVector();
+  std::optional<flexbuffers::Builder::Value> shared;
+  for (int i = 0; i < 200; ++i) {
+    auto item = flex.StartMap();
+    flex.Key("a");
+    if (shared) {
+      flex.ReuseValue(*shared);
+    } else {
+      auto pair = flex.StartVector();
+      flex.Int(1);
+      flex.Int(2);
+      flex.EndVector(pair, false, false);
+      shared = flex.LastValue();
+    }
+    flex.EndMap(item);
+  }
+  flex.EndVector(items, false, false);
+  flex.Finish();
+  flatbuffers::FlatBufferBuilder b;
+  const auto offsets = path->offsets();
+  auto write =
+      wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                      b.CreateVector(flex.GetBuffer()));
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Put, write.Union()));
+  auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(request);
+  EXPECT_TRUE(validate(small, *request));
+  auto described = describe(small, *request);
+  EXPECT_TRUE(described) << toString(described.error());
+  auto result = edit(small, input, *request);
+  ASSERT_TRUE(result) << toString(result.error());
+  auto items200 = get(small, *result, "items");
+  ASSERT_TRUE(items200);
+  EXPECT_EQ(std::get<Sequence>(items200->value).size, 200u);
 }
 
 TEST(RequestValidation, RejectsMismatchedNestedMapCountsBeforeWriting) {

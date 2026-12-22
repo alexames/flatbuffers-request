@@ -121,6 +121,7 @@ cpp_library(
             ApplyDelete.cpp
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
+            FlexVerification.hpp
             PayloadLexer.cpp
             PayloadLexer.hpp
             PayloadNumber.cpp
@@ -256,6 +257,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/RequestApply.hpp
           # And the index-shift map for its equivalence test.
           src/IndexChanges.hpp
+          src/FlexVerification.hpp
           src/PayloadLexer.hpp
           src/ReflectionLayout.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
