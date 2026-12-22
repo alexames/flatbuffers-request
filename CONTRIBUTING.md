@@ -129,4 +129,7 @@ apply/parse core, and note the FlatBuffers-version coupling described there.
 The RequestProperties suite replays a fixed sequence of scalar updates through
 the typed builder, text parser and serialized request view. Compare results
 with the generated schema verifier and sequential edits. Keep the seed fixed
-so failures can be reproduced in the sanitizer job.
+so failures can be reproduced in the sanitizer job. Exercise each patch
+optimization and its refusal cases through comparePatch. It compares
+the optimized path with PatchMode::Sequential on the same request,
+including error details and the contents of caller-owned builders.

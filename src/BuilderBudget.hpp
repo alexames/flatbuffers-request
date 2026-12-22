@@ -77,6 +77,7 @@ class BuilderBudget final : public flatbuffers::Allocator {
 
 struct BuildOptions {
   bool pool;
+  bool optimizePatches = true;
   BuilderBudget* budget = nullptr;
 };
 
