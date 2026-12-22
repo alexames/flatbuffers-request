@@ -671,7 +671,10 @@ which a rebuild drops. After `true`, the document reads the same as the
 output of `edit` would and still verifies.
 
 The document must be one complete verified buffer. The call verifies it
-and checks and validates the request with the same errors as `edit`.
+and checks request structure and paths. When it decodes a put for a
+stored scalar or struct, malformed FlexBuffers return `InvalidValue`,
+including maps whose key and value counts differ. An operation requiring
+a rebuild can return `false` before later payloads are checked.
 Output and builder limits do not apply: nothing is built, and the
 document keeps its size. Where the limits matter, compare the document's
 size with `maxOutputBytes` yourself, or call `edit`, whose rebuilt output
