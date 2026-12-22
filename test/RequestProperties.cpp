@@ -122,6 +122,17 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   auto replay = readBound(*envelope, "corpus");
   ASSERT_TRUE(replay);
   for (auto view : {request->view(), *raw, *replay}) {
+    auto inPlace = input;
+    auto changed = editInPlace(schema, inPlace, view, options.limits);
+    if (changed && *changed) {
+      auto result = edit(schema, input, view);
+      ASSERT_TRUE(result);
+      auto normalized = copyBuffer(schema, inPlace);
+      auto rebuilt = copyBuffer(schema, *result);
+      ASSERT_TRUE(normalized && rebuilt);
+      EXPECT_EQ(*normalized, *rebuilt);
+    } else
+      EXPECT_EQ(inPlace, input);
     expectSame(expected, edit(schema, input, view, options));
     auto into = editInto(scratch, schema, input, view, options);
     ASSERT_EQ(expected.has_value(), into.has_value());
@@ -255,7 +266,7 @@ TEST(RequestProperties, DestinationRulesMatchForTypedParsedAndAppendedWrites) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
       parser.Parse("struct P { n:short; x:[byte:2]; } table R { ps:[P]; "
-                   "rows:[R]; values:[ubyte]; x:float; } root_type R;"));
+                   "rows:[R]; values:[ubyte]; x:float; t:R; } root_type R;"));
   ASSERT_TRUE(parser.Parse("{ps:[{n:1,x:[2,3]}]}"));
   const ByteBuffer input(
       parser.builder_.GetBufferPointer(),
@@ -284,10 +295,71 @@ TEST(RequestProperties, DestinationRulesMatchForTypedParsedAndAppendedWrites) {
   checkRequest(schema, input, {}, expected, parsed, scratch);
   checkRequest(schema, input, {}, expected,
                PatchBuilder(schema).append(typed->view()).finish(), scratch);
-  EXPECT_FALSE(put(schema, "values[0]", 256));
-  EXPECT_FALSE(parse(schema, "put values[0] 256"));
-  EXPECT_FALSE(parse(schema, "insert ps[0] {n:1}"));
-  EXPECT_TRUE(parse(schema, "put ps[0] {n:1}"));
+  auto invalid = put(schema, "values[0]", 256);
+  ASSERT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(invalid.error().message, "value does not match the field");
+  EXPECT_EQ(invalid.error().path, "values[0]");
+  for (std::string_view text : {"put values[0] 256", "insert ps[0] {n:1}"}) {
+    auto bad = parse(schema, text);
+    ASSERT_FALSE(bad);
+    EXPECT_EQ(bad.error().code, ErrorCode::InvalidValue);
+    EXPECT_EQ(bad.error().message,
+              "value does not match the field type or range");
+    EXPECT_EQ(bad.error().position, text.rfind(' ') + 1);
+  }
+  auto partial = parse(schema, "put ps[0] {n:1}");
+  ASSERT_TRUE(partial);
+  auto document = input;
+  auto applied = editInPlace(schema, document, partial->view());
+  ASSERT_TRUE(applied);
+  EXPECT_TRUE(*applied);
+
+  wire::RequestT native;
+  partial->view().serialized().UnPackTo(&native);
+  const auto* putData = native.operation.AsPut();
+  flatbuffers::FlatBufferBuilder b;
+  auto insert =
+      wire::CreateInsertDirect(b, &putData->offsets, &putData->payload);
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Insert, insert.Union()));
+  auto raw = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(raw);
+  auto envelope = bindSchema(*raw, "test");
+  ASSERT_TRUE(envelope);
+  auto replay = readBound(*envelope, "test");
+  auto appended = PatchBuilder(schema).append(*raw).finish();
+  ASSERT_TRUE(replay && appended);
+  for (auto view : {*raw, *replay, appended->view()}) {
+    auto failed = edit(schema, input, view);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, ErrorCode::Refused);
+    EXPECT_EQ(failed.error().message,
+              "the request cannot be applied faithfully");
+    EXPECT_EQ(failed.error().path, "ps[0]");
+    document = input;
+    auto changed = editInPlace(schema, document, view);
+    ASSERT_TRUE(changed);
+    EXPECT_FALSE(*changed);
+    EXPECT_EQ(input, document);
+  }
+  b.Clear();
+  auto path = resolvePath(schema, "t");
+  ASSERT_TRUE(path);
+  const auto offsets = path->offsets();
+  auto malformed =
+      wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                      b.CreateVector(ByteBuffer{1, 2, 3, 4}));
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Put, malformed.Union()));
+  auto table = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(table);
+  auto desc = describe(schema, *table);
+  ASSERT_FALSE(desc);
+  EXPECT_EQ(desc.error().code, ErrorCode::InvalidValue);
+  EXPECT_EQ(desc.error().message,
+            "invalid payload or value cannot be represented without loss");
+  EXPECT_EQ(desc.error().path, "t");
 }
 
 TEST(WireCompatibility, RejectsUnknownOperationAtomically) {

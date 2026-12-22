@@ -279,6 +279,7 @@ flatbuffers::DetachedBuffer normalized(const reflection::Schema& schema,
   return b.Release();
 }
 
+// visitPayload supplies verified, aligned bytes for this exact table.
 bool tableText(TableParser& parser, const reflection::Schema& schema,
                const reflection::Object& def, std::span<const uint8_t> bytes,
                Text& out) {
