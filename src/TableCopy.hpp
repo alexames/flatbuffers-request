@@ -59,25 +59,27 @@ flatbuffers::uoffset_t writeOffsetVector(
 // `objectDef` does not declare, as a buffer written with a newer schema may
 // store. Skipping `exceptField` skips its discriminant too, since a request
 // writing or removing a union writes or removes both. `table` must be in a
-// buffer that has been verified. True for a null `table`.
+// buffer that has been verified. True for a null `table`. With `deep` false,
+// the tables `table` references are left for the caller to check.
 bool copiesFaithfully(const reflection::Schema* schema,
                       const reflection::Object* objectDef,
                       const flatbuffers::Table* table,
-                      const reflection::Field* exceptField = nullptr);
+                      const reflection::Field* exceptField = nullptr,
+                      bool deep = true);
 
 // Whether the field `fieldDef` of `table`, a table of `objectDef`, is copied
 // faithfully (see copiesFaithfully). True where `table` does not store it.
 bool fieldCopiesFaithfully(const reflection::Schema* schema,
                            const reflection::Object* objectDef,
                            const flatbuffers::Table* table,
-                           const reflection::Field* fieldDef);
+                           const reflection::Field* fieldDef, bool deep = true);
 
 // Whether `value`, the value of a member with discriminant `member` of the
 // union whose enum `enumIndex` names, is copied faithfully: the member is
 // declared, and is a table copied faithfully, a struct or a string.
 bool unionValueCopiesFaithfully(const reflection::Schema* schema,
                                 int32_t enumIndex, uint32_t member,
-                                const void* value);
+                                const void* value, bool deep = true);
 
 // Checked edits also track verifier complexity and key ordering during
 // the final structural walk. Input and payload verification omit this.

@@ -8,13 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `editInPlace` overwrites stored scalars, enums and structs in a mutable
+  document without rebuilding it, and returns `false` with the document
+  unchanged when the request needs `edit`.
+  See [the API guide](docs/api.md#overwrite-stored-scalars-in-place).
+
 - Request text accepts declared enum names, quoted or bare, wherever an
   enum value is written directly: `put color Green`, vector elements and
   struct members. A name is stored as its value. Bit-flag enums take one
   flag name, as in table JSON; combine flags with a numeric mask.
-
-- `resolvePathChecked` reports the first failing segment and its byte
-  offset. The optional `resolvePath` probe remains available.
 
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
@@ -57,6 +59,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** `split`, `Request::fromBytes` and `RequestView::fromBytes`
+  return `std::expected<T, Error>` with diagnostics on failure.
+  Check the result before borrowing text or request storage.
+
+- **Breaking:** `resolvePath` and `Path::append` return
+  `std::expected<Path, Error>`. Append diagnostics are relative to the
+  argument. `append("")` reports "empty relative path" at byte zero.
+  Failed lookups now build diagnostics, including the failing path when
+  available, so unsuccessful probes may allocate.
+
+- The CLI honors explicit false values for `--in-place`, `--ignore-missing`,
+  `--get`, `--exists`, `--help`, `--request-file` and `--external-limits`.
+  In particular, `--in-place=false` now leaves the input file unchanged.
+  Repeated boolean flags give usage status 2 before any files are written.
+
 - `SchemaBuffer::fromBytes` refuses a `.bfbs` whose type or enum indices
   name missing definitions, or whose structs hold non-struct objects or
   contain themselves, with `InvalidSchema`. Such schemas previously passed
@@ -93,6 +110,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   omit it for the default. Retaining the boolean overload would let
   `{}` select the boolean and bypass `CopyOptions`.
 
+- Replay refuses struct maps naming the same member twice, including
+  nested maps in raw and bound requests. Previously a partial edit could
+  store the last value and describe the map as text that failed to parse.
+
 - A malformed FlexBuffers payload in a replayed put can now return
   `InvalidValue` from checked edits. Callers handling `Refused` should
   handle this code too. Low-level `tryApplyRequest` still returns `Refused`.
@@ -103,9 +124,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   See [in-place replacement](docs/cli.md#in-place-replacement) for metadata
   and hard link behavior.
 
+- Typed and wire integer writes to float32 now round once. Previously,
+  conversion through double could change the stored bits. For example,
+  `9007199791611905LL` now stores `0x5a000001` instead of `0x5a000000`.
+  Request descriptions print the resulting float32 at its own precision.
+  For example, `1.1f` formats as `1.1` and `UINT64_MAX` as `1.8446744e+19`.
+
 - Direct float32 writes round decimal text once at the field width.
   Floating fields preserve the sign of `-0` and reject hexadecimal
   integers, consistent with table JSON.
+
+- Table JSON rejects a non-`NONE` union tag without its value or a
+  nonempty tag vector without matching values. Text requests now report
+  `InvalidValue` during parsing, including nested and listed tables.
 
 - Table JSON now rejects lossy scalar conversions, including quoted
   numbers, out-of-range integers and finite floats that overflow. It
