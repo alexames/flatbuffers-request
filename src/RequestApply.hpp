@@ -33,12 +33,6 @@ std::expected<void, Error> editIntoWithMode(
     flatbuffers::FlatBufferBuilder& destination, DocumentView source,
     RequestView request, EditOptions options, PatchMode mode);
 
-// Validate offsets relative to a patch scope. A successful result names
-// the target object, or nullptr for a non-object endpoint.
-std::expected<const reflection::Object*, Error> validatePath(
-    const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path,
-    size_t* tableDepth = nullptr, std::string* spelling = nullptr);
 // Recover a canonical path relative to the failing operation's patch.
 void locateError(const reflection::Schema& schema, RequestView request,
                  Error& error);

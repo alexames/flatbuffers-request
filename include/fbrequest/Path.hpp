@@ -11,6 +11,9 @@
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest {
+namespace detail {
+struct Destination;
+}
 // Owns the spelling and offsets. The schema must outlive this path. Numeric
 // offsets compare only within the same schema instance.
 class Path {
@@ -55,6 +58,10 @@ class Path {
   const reflection::EnumVal* selected_{};
   bool element_{};
   bool insideStruct_{};
+  // Permissions inherited from ancestors, including vector index bounds.
+  friend struct detail::Destination;
+  bool readOnly_{};
+  bool exceedsGrowth_{};
   std::string text_;
   std::vector<uint32_t> offsets_;
 };

@@ -40,6 +40,19 @@ tag. Application checks the paths and payloads against the chosen schema.
 vector elements. Existing operation numbers and request envelopes are
 unchanged. Only send insertions to readers that support tag 4.
 
+## Resolving paths
+
+`SchemaPath.cpp` walks named segments and numeric offsets with the same
+traversal rules. A resolved path retains the destination and any restrictions
+inherited from ancestors. Typed construction can check permission for the
+chosen operation without repeating the lookup. A readable index can still
+exceed the growth allowed for a put.
+
+During application, the classifier and editor still descend through the
+current document. Stored values, active union members and vector indices
+can change after each patch child. Terminal schema metadata alone cannot
+identify those values.
+
 ## Applying a request
 
 Plan.cpp checks operation shape, resolves stored values and classifies edits
@@ -437,8 +450,7 @@ test/matchers/       schema-aware FlatBuffer/Flexbuffer equality matchers
 ```
 
 The build uses the [`targets`](https://github.com/alexames/targets) CMake helper
-library (`flatbuffer_cpp_library`, `cpp_library`, `cpp_test`), matching the
-Composer engine it was extracted from.
+library (`flatbuffer_cpp_library`, `cpp_library`, `cpp_test`).
 
 ## Copy ownership
 
