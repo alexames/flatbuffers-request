@@ -562,6 +562,51 @@ finished builder fails with `InvalidArgument`. This check cannot detect
 arbitrary aliasing or stale views. Keep schema, request, source and
 scratch storage independent and recreate any view after a storage swap.
 
+### Overwrite stored scalars in place
+
+`editInPlace` writes puts of stored scalars and structs straight into a
+mutable document, skipping the rebuild. It returns `true` once it has
+applied the whole request and `false` when any operation needs a rebuild.
+In that case the document is untouched, so call `edit` next:
+
+```cpp
+auto applied = fbrequest::editInPlace(schema, bytes, request.view());
+if (!applied) return applied.error();  // bytes are unchanged.
+if (!*applied) {
+  auto rebuilt = fbrequest::edit(schema, bytes, request.view());
+  // ...
+}
+```
+
+A request applies in place when it is made of puts and patches that each
+name a stored scalar, enum, struct, struct member, array element or
+element of a vector of scalars or structs. The path may pass through
+stored child tables, matching union members and elements of vectors of
+tables. Everything else returns `false`: deletes, inserts, absent fields,
+parents or elements, strings, tables, whole vectors, other union members,
+bytes inside `nested_flatbuffer` or `flexbuffer` vectors, key fields, and
+any table or vector on the path that the document references more than
+once. A rebuild copies each reference to a shared table separately and
+changes only the named one, so overwriting the shared bytes would change
+the result. A verified buffer can also overlap objects, so a write that
+touches any other stored field, offset, vtable, string or vector also
+returns `false`. So does a document a rebuild could not copy faithfully,
+such as one storing fields the schema does not declare or an unknown union
+member, which `edit` refuses, or a union type stored without its value,
+which a rebuild drops. After `true`, the document reads the same as the
+output of `edit` would and still verifies.
+
+The document must be one complete verified buffer. The call verifies it
+and checks and validates the request with the same errors as `edit`.
+Output and builder limits do not apply: nothing is built, and the
+document keeps its size. Where the limits matter, compare the document's
+size with `maxOutputBytes` yourself, or call `edit`, whose rebuilt output
+can be larger or smaller than its input. The call scans every table, so a
+large document still costs time proportional to its size, but no builder
+or allocation per field. The [benchmarks](benchmarks.md#in-place-scalar-writes) show
+2.3× to 2.7× less time than `edit` for one put on a 640 KB document, and little
+difference on a tiny one.
+
 ## Diagnostics and budgets
 
 Use `Error::code` for control flow. `toString(ErrorCode)` and

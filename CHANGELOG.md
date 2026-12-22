@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Breaking** `split`, `Request::fromBytes` and `RequestView::fromBytes`
   return `std::expected<T, Error>` with diagnostics on failure.
+- `editInPlace` overwrites stored scalars, enums and structs in a mutable
+  document without rebuilding it, and returns `false` with the document
+  unchanged when the request needs `edit`.
+  See [the API guide](docs/api.md#overwrite-stored-scalars-in-place).
 
 - Request text accepts declared enum names, quoted or bare, wherever an
   enum value is written directly: `put color Green`, vector elements and
