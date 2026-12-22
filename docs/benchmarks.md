@@ -305,10 +305,13 @@ alone. Each cell is the median of three runs, each the median of 15
 batches, on a Windows x64 MSVC Release build:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFBREQUEST_BUILD_BENCHMARKS=ON -DFBREQUEST_BUILD_TOOLS=OFF -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_INSTALL=OFF
-cmake --build build --config Release --target InPlaceBenchmark
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFBREQUEST_BUILD_BENCHMARKS=ON -DFBREQUEST_BUILD_TOOLS=OFF -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_INSTALL=OFF
+cmake --build build --target InPlaceBenchmark
 for run in 1 2 3; do build/InPlaceBenchmark > "in-place-$run.csv"; done
 ```
+
+With a Visual Studio generator, drop `-G Ninja`, build with
+`--config Release` and run `build/Release/InPlaceBenchmark.exe`.
 
 | Rows   | Bytes   | `edit` µs | `editInPlace` µs | Verify only µs |
 | ------ | ------- | --------- | ---------------- | -------------- |

@@ -60,31 +60,44 @@ class InPlacePlan {
   // Whether each write lands in bytes that only its own target occupies.
   // Every table on a target's path must have exactly one reference,
   // counting the root's own. A verified buffer can still overlap objects,
-  // so each write must also fall inside exactly one stored footprint: the
-  // root offset, a table's vtable offset or vtable, a field's slot, or a
-  // string or vector body. A shared vector has one footprint per reference.
+  // so each write must also fall inside exactly one stored footprint: a
+  // table's vtable offset or vtable, a field's slot, or a string or vector
+  // body. A shared vector has one footprint per reference. Its target's own
+  // footprint always contains a write, so one hit means no other object
+  // overlaps it. Slots only point forward from their table, so the root
+  // offset and file identifier need no footprint: a slot over them would
+  // also overlap the root table's vtable offset.
   bool independent() const {
-    // Paths are short, so a linear scan beats hashing every reference.
     auto tables = tables_;
-    std::sort(tables.begin(), tables.end());
+    std::ranges::sort(tables);
     tables.erase(std::unique(tables.begin(), tables.end()), tables.end());
     std::vector<uint32_t> references(tables.size());
     const auto count = [&](const void* target) {
-      for (size_t i = 0; i < tables.size(); ++i)
-        if (tables[i] == target) ++references[i];
+      const auto found = std::ranges::lower_bound(tables, target);
+      if (found != tables.end() && *found == target)
+        ++references[static_cast<size_t>(found - tables.begin())];
     };
+    // Writes by position, so a footprint finds those it overlaps by a
+    // binary search; a write overlaps it only if it starts within the
+    // longest write's length before its end.
+    std::vector<size_t> order(writes_.size());
+    size_t longest = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+      order[i] = i;
+      longest = std::max(longest, writes_[i].bytes.size());
+    }
+    std::ranges::sort(order, {}, [&](size_t i) { return writes_[i].at; });
     std::vector<uint32_t> hits(writes_.size());
-    bool contained = true;
     const auto footprint = [&](const void* at, size_t size) {
       const auto begin =
           static_cast<size_t>(static_cast<const uint8_t*>(at) - doc_.data());
       const auto end = begin + size;
-      for (size_t i = 0; i < writes_.size(); ++i) {
-        const auto& write = writes_[i];
-        const auto writeEnd = write.at + write.bytes.size();
-        if (write.at >= end || begin >= writeEnd) continue;
-        ++hits[i];
-        contained = contained && begin <= write.at && writeEnd <= end;
+      const auto from = begin >= longest ? begin - longest : 0;
+      for (auto i = std::ranges::lower_bound(
+               order, from, {}, [&](size_t w) { return writes_[w].at; });
+           i != order.end() && writes_[*i].at < end; ++i) {
+        const auto& write = writes_[*i];
+        if (write.at + write.bytes.size() > begin) ++hits[*i];
       }
     };
     const auto vectorBody = [&](const uint8_t* vector,
@@ -124,10 +137,6 @@ class InPlacePlan {
       const auto* def = type ? layout::objectOf(&schema_, type) : nullptr;
       return def && !def->is_struct() ? def : nullptr;
     };
-    footprint(doc_.data(), sizeof(uoffset_t));
-    if (schema_.file_ident() && schema_.file_ident()->size())
-      footprint(doc_.data() + sizeof(uoffset_t),
-                flatbuffers::kFileIdentifierLength);
     visit(flatbuffers::GetAnyRoot(doc_.data()), schema_.root_table());
     while (!pending.empty()) {
       const auto [table, object] = pending.back();
@@ -144,6 +153,12 @@ class InPlacePlan {
       for (const auto* field : *object->fields()) {
         const auto* at = table->GetAddressOf(field->offset());
         if (!at) continue;
+        // A rebuild writes a discriminant only beside its value, so it drops
+        // one stored alone, such as an empty vector of union types.
+        if (layout::isDiscriminant(field)) {
+          const auto* value = layout::discriminatedField(object, field);
+          if (!value || !table->GetAddressOf(value->offset())) return false;
+        }
         const auto* type = field->type();
         const auto kind = type->base_type();
         const auto* def = kind == reflection::Obj
@@ -236,7 +251,7 @@ class InPlacePlan {
         }
       }
     }
-    return contained && consistent
+    return consistent
            && std::ranges::all_of(hits, [](uint32_t n) { return n == 1; })
            && std::ranges::all_of(references,
                                   [](uint32_t n) { return n == 1; });
@@ -268,7 +283,7 @@ class InPlacePlan {
 
   bool scalar(const uint8_t* at, reflection::BaseType kind,
               flexbuffers::Reference value) {
-    if (kind == reflection::UType || !::scalarFits(value, kind)) return false;
+    if (!::scalarFits(value, kind)) return false;
     const auto bytes = ::scalarBytes(value, kind);
     const auto size = flatbuffers::GetTypeSize(kind);
     return plan(at, {bytes.begin(), bytes.begin() + size});
@@ -325,8 +340,8 @@ class InPlacePlan {
     tables_.push_back(reinterpret_cast<const uint8_t*>(table));
     while (!path.empty()) {
       const auto* field = layout::fieldAtOffset(object, path.front());
-      if (!field || field->deprecated() || layout::isDiscriminant(field))
-        return false;
+      // Validation already refused undeclared fields and discriminants.
+      if (field->deprecated()) return false;
       path = path.subspan(1);
       const auto* type = field->type();
       const auto kind = type->base_type();
@@ -423,9 +438,6 @@ std::expected<bool, Error> editInPlace(const reflection::Schema& schema,
     detail::locateError(schema, request, *invalid);
     return std::unexpected(std::move(*invalid));
   }
-  if (document.size() > limits.maxOutputBytes)
-    return std::unexpected(
-        Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
   InPlacePlan plan(schema, bytes);
   std::vector<uint32_t> prefix;
   if (!plan.add(request.operation(), request.serialized().operation(), prefix)

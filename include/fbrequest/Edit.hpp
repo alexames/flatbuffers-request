@@ -53,8 +53,9 @@ struct EditOptions {
 // (a rebuild would change only the named reference), writes that would
 // touch another object in a buffer whose objects overlap, and documents
 // edit refuses to copy, such as ones with undeclared fields. Verifies the
-// document, checks and validates the request as edit does, and refuses a
-// document larger than maxOutputBytes. Errors leave `document` unchanged.
+// document and checks and validates the request as edit does. Output and
+// builder limits do not apply, since nothing is built and the document
+// keeps its size. Errors leave `document` unchanged.
 [[nodiscard]] std::expected<bool, Error> editInPlace(
     const reflection::Schema& schema, std::span<uint8_t> document,
     RequestView request, const Limits& limits = {});

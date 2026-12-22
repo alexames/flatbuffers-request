@@ -590,16 +590,19 @@ the result. A verified buffer can also overlap objects, so a write that
 touches any other stored field, offset, vtable, string or vector also
 returns `false`. So does a document a rebuild could not copy faithfully,
 such as one storing fields the schema does not declare or an unknown union
-member, which `edit` refuses. After `true`, the document reads the same as
-the output of `edit` would and still verifies. Nothing is built, so the builder
-limits do not apply.
+member, which `edit` refuses, or a union type stored without its value,
+which a rebuild drops. After `true`, the document reads the same as the
+output of `edit` would and still verifies.
 
-The document must be one complete verified buffer. The call verifies
-it, checks request limits and refuses a document larger than
-`maxOutputBytes`. It also scans every table, so a large document still
-costs time proportional to its size, but no builder or allocation per
-field. The [benchmarks](benchmarks.md#in-place-scalar-writes) show about
-2.7× less time than `edit` for one put on a 640 KB document, and little
+The document must be one complete verified buffer. The call verifies it
+and checks and validates the request with the same errors as `edit`.
+Output and builder limits do not apply: nothing is built, and the
+document keeps its size. Where the limits matter, compare the document's
+size with `maxOutputBytes` yourself, or call `edit`, whose rebuilt output
+can be larger or smaller than its input. The call scans every table, so a
+large document still costs time proportional to its size, but no builder
+or allocation per field. The [benchmarks](benchmarks.md#in-place-scalar-writes) show
+2.3× to 2.7× less time than `edit` for one put on a 640 KB document, and little
 difference on a tiny one.
 
 ## Diagnostics and budgets

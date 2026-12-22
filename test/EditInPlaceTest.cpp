@@ -494,28 +494,175 @@ TEST(EditInPlaceEmbedded, LeavesNestedBuffersForARebuild) {
 }
 
 TEST_F(EditInPlace, ReportsErrorsWithoutWriting) {
-  auto bytes = document(storedDocument());
-  const auto original = bytes;
-  auto request = parse(*schema_, "put i32 1");
+  const auto original = document(storedDocument());
+  auto request = parse(*schema_, "patch {put i32 1; put object.i32 2}");
   ASSERT_TRUE(request);
 
-  Limits small;
-  small.maxOutputBytes = bytes.size() - 1;
-  auto limited = editInPlace(*schema_, bytes, request->view(), small);
-  ASSERT_FALSE(limited);
-  EXPECT_EQ(limited.error().code, ErrorCode::ResourceLimit);
-
+  // Request limits fail as a checked edit does.
   Limits operations;
-  operations.maxOperations = 0;
-  auto refused = editInPlace(*schema_, bytes, request->view(), operations);
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code, ErrorCode::ResourceLimit);
-  EXPECT_EQ(bytes, original);
+  operations.maxOperations = 2;
+  Limits depth;
+  depth.maxPathDepth = 1;
+  Limits size;
+  size.maxRequestBytes = request->bytes().size() - 1;
+  for (const auto& limits : {operations, depth, size}) {
+    auto expected =
+        edit(*schema_, original, request->view(), {.limits = limits});
+    ASSERT_FALSE(expected);
+    auto bytes = original;
+    auto refused = editInPlace(*schema_, bytes, request->view(), limits);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, expected.error().code);
+    EXPECT_EQ(refused.error().operations, expected.error().operations);
+    EXPECT_EQ(bytes, original);
+  }
 
-  auto corrupt = bytes;
+  auto corrupt = original;
   corrupt.resize(corrupt.size() / 2);
   auto invalid = editInPlace(*schema_, corrupt, request->view());
   ASSERT_FALSE(invalid);
   EXPECT_EQ(invalid.error().code, ErrorCode::InvalidSource);
+}
+
+TEST_F(EditInPlace, IgnoresOutputAndBuilderLimits) {
+  // Nothing is built and the document keeps its size, whatever a rebuild's
+  // output would take.
+  const auto original = document(storedDocument());
+  auto request = parse(*schema_, "put ui32 1");
+  ASSERT_TRUE(request);
+  Limits limits;
+  limits.maxOutputBytes = 1;
+  limits.maxBuilderBytes = 0;
+  ASSERT_FALSE(edit(*schema_, original, request->view(), {.limits = limits}));
+  auto bytes = original;
+  auto applied = editInPlace(*schema_, bytes, request->view(), limits);
+  ASSERT_TRUE(applied);
+  ASSERT_TRUE(*applied);
+  EXPECT_EQ(copyBuffer(*schema_, bytes).value(),
+            rebuilt(*schema_, original, request->view()));
+}
+
+TEST_F(EditInPlace, LeavesADiscriminantWithoutItsValueForARebuild) {
+  // A rebuild writes union types only beside their values.
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto types = fbb.CreateVector(std::vector<matcher_test::Sparse>{});
+  matcher_test::TestSchemaBuilder root(fbb);
+  root.add_i32(5);
+  root.add_sparse_vector_type(types);
+  fbb.Finish(root.Finish());
+  const ByteBuffer original(fbb.GetBufferPointer(),
+                            fbb.GetBufferPointer() + fbb.GetSize());
+  ASSERT_TRUE(verifyBuffer(*schema_, original));
+  auto request = parse(*schema_, "put i32 7");
+  ASSERT_TRUE(request);
+  ASSERT_TRUE(edit(*schema_, original, request->view()));
+  expectFallback(*schema_, original, request->view());
+}
+
+TEST_F(EditInPlace, RefusesWritesOverStringsAndVtables) {
+  // i32 lies over a string's characters.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto text = fbb.CreateString("abcdefgh");
+    matcher_test::TestSchemaBuilder root(fbb);
+    root.add_string(text);
+    root.add_i32(1);
+    fbb.Finish(root.Finish());
+    ByteBuffer bytes(fbb.GetBufferPointer(),
+                     fbb.GetBufferPointer() + fbb.GetSize());
+    const auto* table =
+        flatbuffers::GetRoot<matcher_test::TestSchema>(bytes.data());
+    const auto characters = static_cast<size_t>(
+        reinterpret_cast<const uint8_t*>(table->string()->data())
+        - bytes.data());
+    repoint(bytes, matcher_test::TestSchema::VT_I32, characters);
+    ASSERT_TRUE(verifyBuffer(*schema_, bytes));
+    auto request = parse(*schema_, "put i32 7");
+    ASSERT_TRUE(request);
+    expectFallback(*schema_, bytes, request->view());
+  }
+  // A copy of the root's vtable after the root, so ui32 can lie over it.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    matcher_test::TestSchemaBuilder root(fbb);
+    root.add_i32(1);
+    root.add_ui32(2);
+    fbb.Finish(root.Finish());
+    ByteBuffer bytes(fbb.GetBufferPointer(),
+                     fbb.GetBufferPointer() + fbb.GetSize());
+    const auto base = static_cast<size_t>(
+        reinterpret_cast<const uint8_t*>(flatbuffers::GetAnyRoot(bytes.data()))
+        - bytes.data());
+    const auto* vtable = flatbuffers::GetAnyRoot(bytes.data())->GetVTable();
+    const ByteBuffer copy(
+        vtable,
+        vtable + flatbuffers::ReadScalar<flatbuffers::voffset_t>(vtable));
+    bytes.resize((bytes.size() + 3) & ~size_t{3});
+    const auto moved = bytes.size();
+    bytes.insert(bytes.end(), copy.begin(), copy.end());
+    flatbuffers::WriteScalar<flatbuffers::soffset_t>(
+        bytes.data() + base, static_cast<flatbuffers::soffset_t>(
+                                 static_cast<int64_t>(base) - moved));
+    repoint(bytes, matcher_test::TestSchema::VT_UI32, moved);
+    ASSERT_TRUE(verifyBuffer(*schema_, bytes));
+    auto request = parse(*schema_, "put ui32 7");
+    ASSERT_TRUE(request);
+    expectFallback(*schema_, bytes, request->view());
+  }
+}
+TEST(EditInPlaceUnions, CountsStructMembersOfUnions) {
+  constexpr auto source = R"(
+  struct Point { x: int; }
+  union Pick { Text: string, P: Point }
+  table Root {
+    data: [ubyte]; pick: Pick; choices: [Pick]; old: int (deprecated); x: int;
+  }
+  root_type Root;)";
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(source)) << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto field = [&](const char* name) {
+    return schema.root_table()->fields()->LookupByKey(name)->offset();
+  };
+  // The union's Point lies over data[0..3], the vector's over data[4..7].
+  flatbuffers::FlatBufferBuilder b;
+  const auto data = b.CreateVector(std::vector<uint8_t>(8, 1));
+  const flatbuffers::Offset<void> first(data.o - 4);
+  const flatbuffers::Offset<void> second(data.o - 8);
+  const auto tags = b.CreateVector(std::vector<uint8_t>{2});
+  const auto members = b.CreateVector(std::vector{second});
+  const auto start = b.StartTable();
+  b.AddOffset(field("data"), data);
+  b.AddElement<uint8_t>(field("pick_type"), 2, 0);
+  b.AddOffset(field("pick"), first);
+  b.AddOffset(field("choices_type"), tags);
+  b.AddOffset(field("choices"), members);
+  b.AddElement<int32_t>(field("old"), 1, 0);
+  b.AddElement<int32_t>(field("x"), 5, 0);
+  b.Finish(flatbuffers::Offset<void>(b.EndTable(start)));
+  const ByteBuffer shared(b.GetBufferPointer(),
+                          b.GetBufferPointer() + b.GetSize());
+  ASSERT_TRUE(verifyBuffer(schema, shared));
+  for (const char* text : {"put data[0] 9", "put data[4] 9"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(schema, text);
+    ASSERT_TRUE(request) << request.error().message;
+    expectFallback(schema, shared, request->view());
+  }
+  auto scalar = parse(schema, "put x 6");
+  ASSERT_TRUE(scalar);
+  auto bytes = shared;
+  ASSERT_TRUE(editInPlace(schema, bytes, scalar->view()).value_or(false));
+  EXPECT_EQ(copyBuffer(schema, bytes).value(),
+            rebuilt(schema, shared, scalar->view()));
+  // A deprecated field is left for a rebuild to decide.
+  auto old = parse(schema, "put old 2");
+  ASSERT_TRUE(old);
+  expectFallback(schema, shared, old->view());
 }
 }  // namespace
