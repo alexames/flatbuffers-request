@@ -309,8 +309,9 @@ source compatibility are checked at application. An invalid child poisons
 the builder and `finish()` returns the first construction error with the
 child index. On application failure the original buffer stays unchanged.
 
-Pass an enum directly, for example `Status::Ready`. Strings remain
-literal strings, so a name never silently selects an enum ordinal.
+Pass an enum directly, for example `Status::Ready`. Typed strings remain
+literal strings, so a name never silently selects an enum ordinal. Request
+text, which has no C++ enum to pass, accepts declared names instead.
 
 ## Lifetime and validation
 

@@ -115,9 +115,9 @@ std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParsePrimitive(
   flexBuilder.Finish();
   const auto& payload = flexBuilder.GetBuffer();
   // The payload has to be a value of the kind its target holds, in its
-  // range, and a struct or an array in one has to take it whole. An enum is
-  // a scalar, and its NAME is not accepted: apply reads a string as a
-  // number, which answers 0 for every name.
+  // range, and a struct or an array in one has to take it whole. An enum
+  // name was already replaced by its value, since apply would read a string
+  // as a number, which answers 0 for every name.
   if (not payloadFits(schema, type, elementInVector,
                       flexbuffers::GetRoot(payload), inserting)) {
     return std::nullopt;

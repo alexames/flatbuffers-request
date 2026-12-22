@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string_view>
@@ -9,6 +10,65 @@
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
 using namespace fbrequest;
+
+TEST(EnumNames, FlagNamesAreSingleFlagsAndTypedStringsStayLiteral) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "enum F:ubyte (bit_flags) { A, B, C } table R { f:F; } root_type R;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto named = parse(schema, "put f C");
+  auto value = parse(schema, "put f 4");
+  ASSERT_TRUE(named);
+  ASSERT_TRUE(value);
+  EXPECT_EQ(describe(schema, named->view())->format(),
+            describe(schema, value->view())->format());
+  // Combined flags take a numeric mask, as in table JSON.
+  EXPECT_FALSE(parse(schema, R"(put f "A B")"));
+  EXPECT_FALSE(parse(schema, "put f A|B"));
+  // A typed string is literal text, never an enum name.
+  auto path = resolvePath(schema, "f");
+  ASSERT_TRUE(path);
+  EXPECT_FALSE(put(*path, "C"));
+  EXPECT_TRUE(put(*path, 4));
+}
+
+TEST(EnumNames, EncodeExactlyAsTheirNumeralsAndReplayBound) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "enum E:ulong { Zero = 0, One = 1, Top = 9223372036854775807, "
+      "Past = 9223372036854775808, High = 18446744073709551615 } "
+      "enum S:byte { Low = -128, Mid = 0 } "
+      "table R { e:E; es:[E]; s:S; } root_type R;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const std::pair<const char*, const char*> spellings[] = {
+      {"put e One", "put e 1"},
+      {"put e Top", "put e 9223372036854775807"},
+      {"put e Past", "put e 9223372036854775808"},
+      {"put e High", "put e 18446744073709551615"},
+      {"put es [One, High, Top]",
+       "put es [1, 18446744073709551615, 9223372036854775807]"},
+      {"put s Low", "put s -128"},
+  };
+  for (const auto& [named, numeral] : spellings) {
+    SCOPED_TRACE(named);
+    auto byName = parse(schema, named);
+    auto byNumber = parse(schema, numeral);
+    ASSERT_TRUE(byName);
+    ASSERT_TRUE(byNumber);
+    const auto a = byName->view().bytes();
+    const auto b = byNumber->view().bytes();
+    EXPECT_TRUE(std::ranges::equal(a, b));
+    auto bound = bindSchema(byName->view(), "enums/1");
+    ASSERT_TRUE(bound);
+    auto replayed = readBound(*bound, "enums/1");
+    ASSERT_TRUE(replayed);
+    EXPECT_TRUE(std::ranges::equal(replayed->bytes(), b));
+  }
+}
 
 namespace {
 // Overwrite a stored Type::index in a serialized schema.
