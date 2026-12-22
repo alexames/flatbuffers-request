@@ -9,6 +9,7 @@
 
 #include "ReflectionLayout.hpp"
 
+namespace fbrequest::detail {
 using flatbuffers::FlatBufferBuilder;
 using flatbuffers::GetTypeSize;
 using flatbuffers::IsScalar;
@@ -442,3 +443,5 @@ uoffset_t copyTableDeep(FlatBufferBuilder& fbb,
   }
   return fbb.EndTable(start);
 }
+
+}  // namespace fbrequest::detail

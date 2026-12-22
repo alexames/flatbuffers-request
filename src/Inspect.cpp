@@ -4,7 +4,7 @@
 
 #include "ReflectionLayout.hpp"
 #include "SchemaPath.hpp"
-#include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/Buffer.hpp"
 
 namespace fbrequest {
 namespace {
