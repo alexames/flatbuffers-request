@@ -320,6 +320,23 @@ For example, a failed write to that field reports `n` for `put("n", value)`
 and `items[1].n` for `put(*path, value)`.
 The finished request owns its data and does not retain the `Path`.
 
+Pass `PatchBuilder(schema, scope, limits)` to apply `Limits` while building.
+Use `{}` for the root scope. The root patch counts as one operation and one
+patch level. Nested patches share the operation budget, and path depth
+includes the scope once. Without a policy the existing verifier limits apply.
+The builder follows binary replay for nesting. Both honor the configured
+patch depth within the FlatBuffers verifier envelope. Text parsing also caps
+recursion at 60 levels to bound the parser stack, even with a higher policy.
+
+Construction uses a conservative lower bound on serialized bytes before
+retaining children. It counts payloads and minimum per-operation overhead,
+then checks the exact serialized size at `finish()`. Appended builders and
+views are inspected before copying their contents. Values already own their
+inputs. Path resolution, payload encoding and final serialization can allocate
+scratch space before the exact byte count is known. Output, vector growth,
+builder capacity and description budgets apply during editing, copying or
+description, outside request construction.
+
 Appended
 requests and builders already have root-relative paths. Their outer
 path must start with the destination scope. That prefix is removed once.
@@ -669,11 +686,11 @@ auto result = fbrequest::edit(schema, input, text, options);
 
 | Allowance | Preset | When checked |
 | --- | ---: | --- |
-| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, wire after serialization and before checked replay |
+| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, lower bound during typed patch construction, exact wire size at serialization and before checked replay |
 | `maxDescriptionBytes` | 4 MiB | While generating a description, before formatting it |
-| `maxOperations` | 64 | Includes patch containers, during parsing and before checked execution |
-| `maxPatchDepth` | 8 | Nested patches, during parsing and before checked execution |
-| `maxPathDepth` | 32 | Composed wire offsets after serialization and before checked execution |
+| `maxOperations` | 64 | Includes patch containers, during parsing, typed patch construction and before checked execution |
+| `maxPatchDepth` | 8 | Nested patches, during parsing, typed patch construction and before checked execution |
+| `maxPathDepth` | 32 | Composed offsets during typed patch construction, after parsing and before checked execution |
 | `maxVectorBytes` | 1 MiB | Element storage per new, replaced or grown vector before rebuilding that put |
 | `maxOutputBytes` | 4 MiB | Cumulative new vector storage during execution and finished size after building |
 | `maxBuilderBytes` | 32 MiB automatic | Live builder capacity and offset arrays before each allocation |
