@@ -96,6 +96,10 @@ auto result =
     fbrequest::edit(schema, inputBytes, request->view(), {.limits = limits});
 ~~~
 
+For a faithful copy, use
+`fbrequest::copyBuffer(schema, inputBytes, {.limits = limits})`.
+The same options work with a verified document view.
+
 An edit that would exceed a cap fails with `ResourceLimit` instead of
 growing without bound. These limits do not cover the source document or
 the parser's own memory: cap the bytes you read before calling in. The CLI

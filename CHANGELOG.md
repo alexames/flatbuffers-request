@@ -27,11 +27,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `insert scores[1] 20`. Send [tag 4](docs/insertion.md) only to readers
   that support it. Existing requests remain readable.
 
+- `CopyOptions` selects string pooling and resource limits for both
+  `copyBuffer` source forms.
+
 - `Limits::external()` provides opt-in budgets for small external edits.
   See [diagnostics and budgets](docs/api.md#diagnostics-and-budgets).
   The CLI supports `--external-limits` and separate file, document,
   request, builder and binary output caps. `describe` accepts request limits.
-  Checked edits and the new `copyBuffer` overloads accept `maxBuilderBytes`
+  Checked edits and copies take limits through `EditOptions` and
+  `CopyOptions`, respectively. Both support `maxBuilderBytes`
   for live builder capacity and offset arrays. A reduced `maxOutputBytes`
   activates an automatic [construction budget](docs/design.md#edit-budgets).
 
@@ -75,7 +79,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
-  fidelity diagnostics.
+  fidelity diagnostics. Its optional last argument is now `CopyOptions`.
+  Replace the old pooling boolean with `{.useStringPooling = true}` or
+  omit it for the default. Retaining the boolean overload would let
+  `{}` select the boolean and bypass `CopyOptions`.
 
 - A malformed FlexBuffers payload in a replayed put can now return
   `InvalidValue` from checked edits. Callers handling `Refused` should

@@ -23,28 +23,25 @@ void finishBuffer(flatbuffers::FlatBufferBuilder& builder,
     flatbuffers::FlatBufferBuilder& builder, const reflection::Schema& schema,
     std::span<const uint8_t> source, bool useStringPooling = false);
 
-// Return an owned, finished copy. InvalidSchema and InvalidSource identify
-// verification failures. Refused means the copy would lose information.
-[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
-    const reflection::Schema& schema, std::span<const uint8_t> source,
-    bool useStringPooling = false);
-
 // Reuse structural verification while still checking copy fidelity.
 [[nodiscard]] flatbuffers::Offset<const flatbuffers::Table*> tryCopyTable(
     flatbuffers::FlatBufferBuilder& builder, DocumentView source,
     bool useStringPooling = false);
-[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
-    DocumentView source, bool useStringPooling = false);
 
-// Bound construction capacity and finished bytes. The request and vector
-// growth limits do not apply to a copy. Over-budget copies return
-// ResourceLimit.
+struct CopyOptions {
+  bool useStringPooling = false;
+  Limits limits{};
+};
+
+// Return an owned, finished copy. InvalidSchema and InvalidSource identify
+// verification failures. Refused means the copy would lose information.
+// Only maxBuilderBytes and maxOutputBytes apply. Exceeding either returns
+// ResourceLimit. A DocumentView reuses structural verification.
 [[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
-    bool useStringPooling, const Limits& limits);
-[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(DocumentView source,
-                                                          bool useStringPooling,
-                                                          const Limits& limits);
+    CopyOptions options = {});
+[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
+    DocumentView source, CopyOptions options = {});
 
 // Whether `buffer` is a finished flatbuffer whose root is a table of
 // `schema`'s root type, every field within the buffer and read as its type

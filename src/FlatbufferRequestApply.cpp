@@ -125,25 +125,15 @@ flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
 
 std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
     const reflection::Schema& schema, std::span<const uint8_t> source,
-    bool useStringPooling) {
-  return copyBuffer(schema, source, useStringPooling, {});
-}
-
-std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
-    const reflection::Schema& schema, std::span<const uint8_t> source,
-    bool useStringPooling, const Limits& limits) {
+    CopyOptions options) {
   auto view = DocumentView::fromBytes(schema, source);
   if (!view) return std::unexpected(std::move(view.error()));
-  return copyBuffer(*view, useStringPooling, limits);
+  return copyBuffer(*view, options);
 }
 
 std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
-    DocumentView source, bool useStringPooling) {
-  return copyBuffer(source, useStringPooling, {});
-}
-
-std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
-    DocumentView source, bool useStringPooling, const Limits& limits) try {
+    DocumentView source, CopyOptions options) try {
+  const auto& [useStringPooling, limits] = options;
   const auto& schema = source.schema();
   const auto* table = flatbuffers::GetAnyRoot(source.bytes().data());
   if (!copiesFaithfully(&schema, schema.root_table(), table))
