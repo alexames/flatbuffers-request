@@ -1,4 +1,5 @@
 #include "ApplyInternal.hpp"
+#include "SchemaPath.hpp"
 namespace fbrequest::detail {
 // ---------------------------------------------------------------------------
 // Classification
@@ -587,8 +588,8 @@ void locateError(const reflection::Schema& schema, RequestView request,
       return;
     const auto target =
         validatePath(&schema, scope, type, operationPath(patch->offsets()));
-    if (!target || !*target) return;
-    scope = *target;
+    if (!target || !target->object) return;
+    scope = target->object;
     const auto i = static_cast<uoffset_t>(index);
     type = patch->updates_type()->Get(i);
     op = patch->updates()->Get(i);
@@ -611,7 +612,7 @@ void locateError(const reflection::Schema& schema, RequestView request,
   // FlexBuffers from refusals caused by the source or a fidelity constraint.
   if ((type == Operation::Put || type == Operation::Insert)
       && error.code == ErrorCode::Refused && target
-      && (!*target || (*target)->is_struct())) {
+      && target->payloadKind() != PayloadKind::Table) {
     const auto write = wireWrite(type, op);
     if (!write.payload) return;
     std::vector<PayloadWord> storage;
@@ -661,7 +662,7 @@ struct OperationValidator {
     } else {
       auto target = validatePath(&schema, scope, type, path, &tableDepth);
       if (!target) return std::unexpected(std::move(target.error()));
-      scope = *target;
+      scope = target->object;
       if (phase == ValidationPhase::Application
           && (type == Operation::Put || type == Operation::Insert)
           && tableDepth > flatbuffers::Verifier::Options{}.max_depth)

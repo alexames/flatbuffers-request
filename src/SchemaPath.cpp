@@ -90,16 +90,20 @@ std::expected<SchemaPath, Error> resolveSteps(const reflection::Schema& schema,
 // Check the same schema-only rules for parsed, typed and replayed paths.
 // Presence, padding, the remaining growth budget and payload validity are
 // decided separately against the running source during classification.
-std::expected<const reflection::Object*, Error> validatePath(
-    const reflection::Schema* schema, const reflection::Object* scope,
-    Operation operation, std::span<const uint32_t> path, size_t* tableDepth,
-    std::string* spelling) {
+std::expected<Destination, Error> validatePath(const reflection::Schema* schema,
+                                               const reflection::Object* scope,
+                                               Operation operation,
+                                               std::span<const uint32_t> path,
+                                               size_t* tableDepth,
+                                               std::string* spelling) {
   const auto invalid = [] {
     return std::unexpected(Error{ErrorCode::InvalidPath, "invalid edit path"});
   };
   const bool removing = operation == Operation::Delete;
   const bool inserting = operation == Operation::Insert;
   if (path.empty() && (removing || inserting)) return invalid();
+  Destination result;
+  result.object = scope;
   while (!path.empty()) {
     if (removing && scope->is_struct()) return invalid();
     const auto* field = fieldAtOffset(scope, path.front());
@@ -108,6 +112,11 @@ std::expected<const reflection::Object*, Error> validatePath(
         *spelling += "<offset " + std::to_string(path.front()) + ">";
       return invalid();
     }
+    result.insideStruct |= scope->is_struct();
+    result.field = field;
+    result.element = false;
+    result.selected = nullptr;
+    result.object = nullptr;
     if (spelling) {
       if (!spelling->empty()) *spelling += '.';
       *spelling += field->name()->string_view();
@@ -127,7 +136,9 @@ std::expected<const reflection::Object*, Error> validatePath(
       return invalid();
     if (kind == reflection::Vector64) {
       if (!removing || !path.empty()) return invalid();
-      return nullptr;
+      if (type->element() == reflection::Obj)
+        result.object = layout::objectOf(schema, type);
+      return result;
     }
     if (kind == reflection::Vector || kind == reflection::Array) {
       const bool array = kind == reflection::Array;
@@ -137,8 +148,11 @@ std::expected<const reflection::Object*, Error> validatePath(
         if (operation == Operation::Patch
             || (!removing && kind == reflection::Union))
           return invalid();
-        return nullptr;
+        if (kind == reflection::Obj)
+          result.object = layout::objectOf(schema, type);
+        return result;
       }
+      result.element = true;
       const auto index = path.front();
       if (spelling) *spelling += "[" + std::to_string(index) + "]";
       path = path.subspan(1);
@@ -158,18 +172,18 @@ std::expected<const reflection::Object*, Error> validatePath(
     }
     if (kind == reflection::Union) {
       if (path.empty()) {
-        if (removing) return nullptr;
+        if (removing) return result;
         return invalid();
       }
       scope = getUnionTableDefFromEnumIndex(schema, field, path.front());
       if (!scope) return invalid();
+      result.selected = schema->enums()
+                            ->Get(type->index())
+                            ->values()
+                            ->LookupByKey(path.front());
       if (spelling) {
-        const auto* entry = schema->enums()
-                                ->Get(type->index())
-                                ->values()
-                                ->LookupByKey(path.front());
         *spelling += '.';
-        *spelling += entry->name()->string_view();
+        *spelling += result.selected->name()->string_view();
       }
       path = path.subspan(1);
       // Removing the selected member clears a scalar union. For a vector
@@ -182,11 +196,12 @@ std::expected<const reflection::Object*, Error> validatePath(
       scope = schema->objects()->Get(type->index());
     } else {
       if (!path.empty() || operation == Operation::Patch) return invalid();
-      return nullptr;
+      return result;
     }
+    result.object = scope;
     if (tableDepth && !scope->is_struct()) ++*tableDepth;
   }
-  return scope;
+  return result;
 }
 
 }  // namespace fbrequest::detail

@@ -285,20 +285,20 @@ bool tableText(TableParser& parser, const reflection::Schema& schema,
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
-bool writeText(TableParser& parser, const Path& path, Operation type,
-               const void* op, Text& out) {
+bool writeText(TableParser& parser, const reflection::Schema& schema,
+               const Destination& target, Operation type, const void* op,
+               Text& out) {
   std::vector<PayloadWord> storage;
   const auto bytes = alignPayload(wireWrite(type, op).bytes(), storage);
-  const auto* def = path.object();
-  const bool table = def && !def->is_struct();
-  if (table && path.type() != reflection::Vector)
-    return tableText(parser, path.schema(), *def, bytes, out);
+  const auto* def = target.object;
+  if (target.payloadKind() == PayloadKind::Table)
+    return tableText(parser, schema, *def, bytes, out);
   if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
     return false;
   const auto value = payloadFlexRoot(bytes);
-  if (!table) {
-    if (!payloadFits(&path.schema(), path.field().type(), path.isElement(),
-                     value, type == Operation::Insert))
+  if (target.payloadKind() == PayloadKind::Flex) {
+    if (!payloadFits(&schema, target.field->type(), target.element, value,
+                     type == Operation::Insert))
       return false;
     flexText(value, out);
     return true;
@@ -310,8 +310,7 @@ bool writeText(TableParser& parser, const Path& path, Operation type,
     if (!list[i].IsBlob()) return false;
     const auto blob = list[i].AsBlob();
     if (i) out += ',';
-    if (!tableText(parser, path.schema(), *def, {blob.data(), blob.size()},
-                   out))
+    if (!tableText(parser, schema, *def, {blob.data(), blob.size()}, out))
       return false;
   }
   out += ']';
@@ -320,8 +319,8 @@ bool writeText(TableParser& parser, const Path& path, Operation type,
 
 std::expected<RequestDescription, Error> describeOperation(
     TableParser& parser, const reflection::Schema& schema,
-    const reflection::Object* scope, std::string prefix, Operation type,
-    const void* op, size_t& remaining, BuilderBudget* budget) try {
+    const reflection::Object* scope, Operation type, const void* op,
+    size_t& remaining, BuilderBudget* budget) try {
   RequestDescription result{type, {}, {}, {}};
   const auto node = decodeOperation(type, op);
   auto target = validatePath(&schema, scope, type, operationPath(node.offsets),
@@ -343,16 +342,11 @@ std::expected<RequestDescription, Error> describeOperation(
     default:
       out.charge(sizeof("patch {}") - 1 + !result.path.empty());
   }
-  if (!result.path.empty()) {
-    if (!prefix.empty()) prefix += '.';
-    prefix += result.path;
-  }
   if (type == Operation::Put || type == Operation::Insert) {
-    auto path = resolvePath(schema, prefix);
-    if (!path || result.path.empty())
+    if (!target->field)
       return std::unexpected(
           Error{ErrorCode::InvalidPath, "put needs a named target"});
-    if (!writeText(parser, *path, type, op, out)) {
+    if (!writeText(parser, schema, *target, type, op, out)) {
       Error error{
           ErrorCode::InvalidValue,
           "invalid payload or value cannot be represented without loss"};
@@ -364,7 +358,7 @@ std::expected<RequestDescription, Error> describeOperation(
     for (uoffset_t i = 0; i < patch->updates()->size(); ++i) {
       if (i) out.charge(2);
       auto child = describeOperation(
-          parser, schema, *target, prefix, patch->updates_type()->Get(i),
+          parser, schema, target->object, patch->updates_type()->Get(i),
           patch->updates()->Get(i), remaining, budget);
       if (!child) {
         child.error().operations.insert(child.error().operations.begin(), i);
@@ -415,7 +409,7 @@ std::expected<RequestDescription, Error> describe(
   BuilderBudget storage(construction);
   TableParser parser(schema, true, storage.active());
   return describeOperation(
-      parser, schema, schema.root_table(), {}, request.operation(),
+      parser, schema, schema.root_table(), request.operation(),
       request.serialized().operation(), remaining, storage.active());
 }
 }  // namespace fbrequest

@@ -70,7 +70,7 @@ std::optional<fbrequest::detail::SchemaPath> parseEditPath(
     context.error.message = target.error().message;
     return std::nullopt;
   }
-  return std::move(*path);
+  return fbrequest::detail::SchemaPath{*target, std::move(path->offsets)};
 }
 
 std::optional<Offset<Vector<uint8_t>>> parseFlatbufferPut_ParseVector(
@@ -152,18 +152,10 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
   assert(not elementInVector or type->base_type() == reflection::Vector
          or type->base_type() == reflection::Array);
 
-  // The payload is parsed AGAINST the schema exactly when the path resolved
-  // to a table: a table, a union member, or a vector of either. Reading
-  // `type->index()` instead would say yes for an enum-typed scalar as well,
-  // since its type names the enum, and the path parser leaves no object for
-  // one to be parsed against. Everything else -- scalars, enums, strings,
-  // structs, and vectors of any of them -- is a flexbuffer payload. A struct
-  // is carried as a flexbuffer map: it has no vtable to build, the apply
-  // writes its members into a fixed-size image by name, and the table parser
-  // would need it as a root type, which a struct cannot be.
+  using fbrequest::detail::PayloadKind;
   std::optional<Offset<Vector<uint8_t>>> payload;
-  if (typeObject && !typeObject->is_struct()) {
-    if (type->base_type() == reflection::Vector && !elementInVector)
+  if (path->payloadKind() != PayloadKind::Flex) {
+    if (path->payloadKind() == PayloadKind::TableVector)
       payload = parseFlatbufferPut_ParseVector(fbb, requestString,
                                                context.tables, *typeObject);
     else

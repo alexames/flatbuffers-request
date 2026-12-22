@@ -25,30 +25,26 @@ struct detail::ValueEncoder {
       b.String(value);
   }
 
-  static bool encode(const Value& input, const Path& path,
-                     const reflection::Object* target, ByteBuffer& payload) {
-    const auto& schema = path.schema();
+  static bool encode(const Value& input, const reflection::Schema& schema,
+                     const Destination& target, ByteBuffer& payload) {
     if (const auto* table = std::get_if<ByteBuffer>(&input.data_)) {
-      if (!target || target->is_struct()
-          || !verifyTableBuffer(&schema, target, *table, {}))
+      if (target.payloadKind() != PayloadKind::Table
+          || !verifyTableBuffer(&schema, target.object, *table, {}))
         return false;
       payload = *table;
       return true;
     }
-    const auto* type = path.field().type();
+    const auto* type = target.field->type();
     flexbuffers::Builder b;
     const bool valid = std::visit(
         [&](const auto& value) {
           using T = std::decay_t<decltype(value)>;
           if constexpr (std::same_as<T, std::vector<ByteBuffer>>) {
-            const auto* element = path.object();
-            if (path.isElement() || type->base_type() != reflection::Vector
-                || type->element() != reflection::Obj || !element
-                || element->is_struct())
-              return false;
+            if (target.payloadKind() != PayloadKind::TableVector) return false;
             const auto start = b.StartVector();
             for (const auto& bytes : value) {
-              if (!verifyTableBuffer(&schema, element, bytes, {})) return false;
+              if (!verifyTableBuffer(&schema, target.object, bytes, {}))
+                return false;
               b.Blob(bytes.data(), bytes.size());
             }
             b.EndVector(start, false, false);
@@ -56,7 +52,7 @@ struct detail::ValueEncoder {
                                || std::is_arithmetic_v<T>) {
             scalar(b, value);
           } else {
-            if (path.isElement()
+            if (target.element
                 || (type->base_type() != reflection::Vector
                     && type->base_type() != reflection::Array))
               return false;
@@ -77,7 +73,7 @@ struct detail::ValueEncoder {
     if (!valid) return false;
     b.Finish();
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
-        && !payloadFits(&schema, type, path.isElement(),
+        && !payloadFits(&schema, type, target.element,
                         flexbuffers::GetRoot(b.GetBuffer())))
       return false;
     payload = b.GetBuffer();
@@ -107,7 +103,7 @@ std::expected<Update, Error> makeUpdate(const Path& path, const Value* value,
   if (value) {
     fbrequest::wire::PutT p;
     p.offsets.assign(offsets.begin(), offsets.end());
-    if (!detail::ValueEncoder::encode(*value, path, *target, p.payload))
+    if (!detail::ValueEncoder::encode(*value, schema, *target, p.payload))
       return std::unexpected(
           Error{ErrorCode::InvalidValue, "value does not match the field"});
     if (inserting) {

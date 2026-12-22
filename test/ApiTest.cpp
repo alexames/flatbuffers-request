@@ -1711,6 +1711,39 @@ TEST(PatchComposition, BuilderAppendRetainsChildVerifierDepthLimit) {
   EXPECT_EQ(rejected.error().operations, std::vector<size_t>{1});
 }
 
+TEST(PatchComposition, DescriptionKeepsRelativeTargetsAndUnionAliases) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    struct Pair { values:[int:2]; }
+    table Leaf { n:int; p:Pair; }
+    union Choice { First:Leaf = 2, Second:Leaf = 7 }
+    table Root { child:Root; us:[Choice]; items:[Leaf]; }
+    root_type Root;
+  )")) << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto request =
+      parse(schema,
+            "patch child {patch us[1].Second {put p.values[0] 9; put n 3}; put "
+            "items [{n:5}]; put items[0] {n:4}; put us[0].First {n:1}}");
+  ASSERT_TRUE(request);
+  auto description = describe(schema, request->view());
+  ASSERT_TRUE(description);
+  ASSERT_EQ(description->children.size(), 4u);
+  const auto& nested = description->children[0];
+  EXPECT_EQ(nested.path, "us[1].Second");
+  ASSERT_EQ(nested.children.size(), 2u);
+  EXPECT_EQ(nested.children[0].path, "p.values[0]");
+  EXPECT_EQ(nested.children[1].path, "n");
+  EXPECT_EQ(description->children[3].path, "us[0].First");
+  auto replay = parse(schema, description->format());
+  ASSERT_TRUE(replay);
+  EXPECT_EQ(describe(schema, replay->view())->format(), description->format());
+}
+
 TEST(PatchComposition, SharedValidationAgreesAcrossRequestSources) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
