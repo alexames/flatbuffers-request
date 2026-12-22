@@ -7,25 +7,6 @@
 
 namespace fbrequest::detail {
 using flatbuffers::IsScalar;
-// Whether `value` is a list of between 1 and `maxLength` scalars of
-// `elementType`.
-bool scalarListFits(flexbuffers::Reference value,
-                    reflection::BaseType elementType, size_t maxLength) {
-  if (not isList(value)) {
-    return false;
-  }
-  const auto elements = value.AsVector();
-  if (elements.size() == 0 or elements.size() > maxLength) {
-    return false;
-  }
-  for (size_t i = 0; i < elements.size(); i++) {
-    if (not scalarFits(elements[i], elementType)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 namespace {
 // Whether `value` is a list of elements of a vector of `structDef`, each a
 // map naming every member of the struct (see writeStructVectorPayload), and no

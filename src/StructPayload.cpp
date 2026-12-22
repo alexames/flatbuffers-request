@@ -1,8 +1,11 @@
+#include "StructPayload.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
 
-#include "PayloadValue.hpp"
+#include "PayloadList.hpp"
+#include "PayloadNumber.hpp"
 #include "flatbuffers/flatbuffers.h"
 
 namespace fbrequest::detail {

@@ -5,14 +5,17 @@
 namespace fbrequest::detail {
 bool isDigit(char c) { return c >= '0' and c <= '9'; }
 
-static bool isHexDigit(char c) {
+namespace {
+bool isHexDigit(char c) {
   return isDigit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
 }
 
-static bool isIdentifierChar(char c) {
+bool isIdentifierChar(char c) {
   return isDigit(c) or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
          or c == '_';
 }
+
+}  // namespace
 
 // Takes the identifier at the front of `text`, or answers an empty view.
 std::string_view takeIdentifier(std::string_view& text) {
@@ -28,8 +31,9 @@ std::string_view takeIdentifier(std::string_view& text) {
   return identifier;
 }
 
+namespace {
 // Reads `digits` hex digits from the front of `text` into `value`.
-static bool takeHex(std::string_view& text, size_t digits, uint32_t& value) {
+bool takeHex(std::string_view& text, size_t digits, uint32_t& value) {
   if (text.size() < digits) {
     return false;
   }
@@ -48,7 +52,7 @@ static bool takeHex(std::string_view& text, size_t digits, uint32_t& value) {
   return true;
 }
 
-static void appendUtf8(std::string& out, uint32_t codepoint) {
+void appendUtf8(std::string& out, uint32_t codepoint) {
   if (codepoint < 0x80) {
     out += static_cast<char>(codepoint);
   } else if (codepoint < 0x800) {
@@ -68,7 +72,7 @@ static void appendUtf8(std::string& out, uint32_t codepoint) {
 
 // Reads the `\u` escape after its backslash and `u`, taking a following low
 // surrogate where the first names a high one. A lone surrogate is refused.
-static bool takeUnicodeEscape(std::string_view& text, std::string& out) {
+bool takeUnicodeEscape(std::string_view& text, std::string& out) {
   constexpr auto kHighFirst = uint32_t{0xD800};
   constexpr auto kLowFirst = uint32_t{0xDC00};
   constexpr auto kLowEnd = uint32_t{0xE000};
@@ -101,7 +105,7 @@ static bool takeUnicodeEscape(std::string_view& text, std::string& out) {
 // The length of the UTF-8 sequence at the front of `text`, which starts with
 // a byte of 0x80 or more, or 0 where it is not one: an overlong encoding, a
 // surrogate, a code point past U+10FFFF, or one cut short.
-static size_t utf8SequenceLength(std::string_view text) {
+size_t utf8SequenceLength(std::string_view text) {
   const auto byte = [&text](size_t i) { return static_cast<uint8_t>(text[i]); };
   const auto lead = byte(0);
   // The lowest and highest second byte each lead allows, which is what rules
@@ -132,6 +136,8 @@ static size_t utf8SequenceLength(std::string_view text) {
   }
   return length;
 }
+
+}  // namespace
 
 // Reads the quoted string at the front of `text`, quoted with `"` or `'`. As
 // the FlatBuffers JSON parser does, it refuses a control character and text
@@ -211,8 +217,9 @@ bool takeString(std::string_view& text, std::string& out) {
   return false;
 }
 
+namespace {
 // The length of the run of digits at `from` in `text`, in `base` 10 or 16.
-static size_t digitsAt(std::string_view text, size_t from, bool hex) {
+size_t digitsAt(std::string_view text, size_t from, bool hex) {
   auto end = from;
   while (end < text.size()
          and (hex ? isHexDigit(text[end]) : isDigit(text[end]))) {
@@ -220,6 +227,8 @@ static size_t digitsAt(std::string_view text, size_t from, bool hex) {
   }
   return end - from;
 }
+
+}  // namespace
 
 std::optional<NumberToken> takeNumeral(std::string_view& text) {
   auto rest = text;

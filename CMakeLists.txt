@@ -136,6 +136,8 @@ cpp_library(
             SchemaPath.cpp
             SchemaPath.hpp
             StructPayload.cpp
+            StructPayload.hpp
+            PayloadList.hpp
             StringScan.cpp
             StringScan.hpp
             ReflectionLayout.hpp
@@ -253,6 +255,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/RequestApply.hpp
           # And the index-shift map for its equivalence test.
           src/IndexChanges.hpp
+          src/PayloadLexer.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp

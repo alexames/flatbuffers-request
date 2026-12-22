@@ -256,16 +256,18 @@ type, and apply writes its members by name into the image.
 ### Payload implementation
 
 `PayloadLexer.cpp` scans identifiers, escaped strings and numeric tokens
-without schema access. `PayloadText.cpp` parses maps and lists, tracks
-the selected field and passes numeric tokens and enum names to
-`PayloadNumber.cpp`. That unit also owns destination-width conversion,
-scalar range checks and stored bytes.
+without schema access. `PayloadText.cpp` parses maps and lists and tracks
+the selected field. It gives `takeNumber` the remaining text and the field
+type. `PayloadNumber.cpp` calls the lexer to consume one numeral, converts
+it at the destination width and handles enum names, scalar range checks
+and stored bytes.
 
 `TableJson.cpp` checks table tokens after union tags determine the field
 types. The parser retains its schema and builder across elements.
 `PayloadValue.cpp` checks decoded values and lists. `StructPayload.cpp`
 validates members and writes partial or complete struct images using
-the same scalar rules. Replay requires no text conversion.
+the same scalar rules. Both units use `PayloadList.hpp` for list checks.
+Replay requires no text conversion.
 The helper headers stay private to the library.
 
 ## Coupling to FlatBuffers internals
