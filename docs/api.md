@@ -64,6 +64,7 @@ on temporary storage and schema-instance identity when wrapping views.
 | Verified wire envelope | RequestView::fromBytes | Optional view borrowing aligned bytes |
 | Serialized bytes to retain | Request::fromBytes | Optional owner accepting a moved vector |
 | Schema and typed values | put, insert, remove, PatchBuilder | Owned request or construction error |
+| Schema and request view | validate | Success or Error without a source document |
 | Source span and text or view | edit | Finished byte vector or Error |
 | Reusable independent builder and view | editInto | Verified DocumentView of the destination or Error |
 | Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
@@ -219,6 +220,27 @@ vector of structs requires complete images. Combine typed member writes
 with parsed complete structs as in the [decision on typed maps](insertion.md#decision-on-typed-maps).
 Use a parsed request for struct maps and whole struct lists. Arrays of
 structs are unsupported.
+
+## Validate a request without a document
+
+Use `validate` from `fbrequest/Parse.hpp` to check a loaded or bound request
+against a trusted reflection schema before storing or queuing it.
+
+```cpp
+auto check = fbrequest::validate(schema, request.view(),
+                                 fbrequest::Limits::external());
+if (!check) std::cerr << fbrequest::toString(check.error()) << '\n';
+```
+
+Validation checks the schema root, request structure, paths, write permissions
+and payload types. Errors include the failing operation's relative path when
+available and zero-based child indices. Only `maxRequestBytes`,
+`maxOperations`, `maxPathDepth` and `maxPatchDepth` apply. A legacy put
+replacing its enclosing patch can pass even when it has no text spelling.
+
+A valid request can still fail on a given document. Checked editing checks
+presence, insertion positions, vector growth, final key order and output
+verification. Calling `validate` before every edit is unnecessary.
 
 ## Inspect and format a request
 

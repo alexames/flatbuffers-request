@@ -1,6 +1,7 @@
 #include "ApplyInternal.hpp"
 #include "PayloadPolicy.hpp"
 #include "SchemaPath.hpp"
+#include "fbrequest/Parse.hpp"
 namespace fbrequest::detail {
 // ---------------------------------------------------------------------------
 // Classification
@@ -622,6 +623,15 @@ struct OperationValidator {
       auto target = validatePath(&schema, scope, type, path, &tableDepth);
       if (!target) return std::unexpected(std::move(target.error()));
       scope = target->object;
+      if (phase == ValidationPhase::Payload
+          && (type == Operation::Put || type == Operation::Insert)
+          && !visitPayload(
+              schema, *target,
+              {wireWrite(type, operation).bytes(), type == Operation::Insert},
+              [](auto) { return true; }, [](auto, size_t) { return true; }))
+        return std::unexpected(
+            Error{ErrorCode::InvalidValue,
+                  "write payload does not match its destination"});
       if (phase == ValidationPhase::Application
           && (type == Operation::Put || type == Operation::Insert)
           && tableDepth > flatbuffers::Verifier::Options{}.max_depth)
@@ -679,4 +689,17 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
   return check;
 }
 
+std::expected<void, Error> validate(const reflection::Schema& schema,
+                                    RequestView request, const Limits& limits) {
+  if (auto error = detail::rootError(schema))
+    return std::unexpected(std::move(*error));
+  if (auto check = checkRequestLimits(schema, request, limits); !check)
+    return check;
+  auto result =
+      detail::OperationValidator{schema, detail::ValidationPhase::Payload}
+          .visit(schema.root_table(), request.operation(),
+                 request.serialized().operation());
+  if (!result) detail::locateError(schema, request, result.error());
+  return result;
+}
 }  // namespace fbrequest

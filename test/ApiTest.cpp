@@ -932,6 +932,102 @@ TEST(EditLimits, StopsAggregateVectorGrowthBeforeFinishingThePatch) {
                    options));
 }
 
+TEST(RequestValidation, ChecksRequestLimitsWithoutRequiringAStoredSource) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table R { child:R; xs:[int]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto request = parse(schema, "patch {patch child {insert xs[5] 3}}");
+  ASSERT_TRUE(request);
+  auto saved = bindSchema(request->view(), "r");
+  ASSERT_TRUE(saved);
+  auto bound = readBound(*saved, "r");
+  ASSERT_TRUE(bound);
+  Limits limits;
+  limits.maxRequestBytes = bound->bytes().size();
+  limits.maxOperations = 3;
+  limits.maxPatchDepth = 2;
+  limits.maxPathDepth = 3;
+  limits.maxOutputBytes = limits.maxVectorBytes = limits.maxDescriptionBytes =
+      0;
+  limits.maxBuilderBytes = 0;
+  EXPECT_TRUE(validate(schema, *bound, limits));
+  EXPECT_FALSE(edit(schema, input, *bound));
+  for (auto* cap : {&limits.maxOperations, &limits.maxPatchDepth,
+                    &limits.maxPathDepth, &limits.maxRequestBytes}) {
+    --*cap;
+    auto validation = validate(schema, *bound, limits);
+    ASSERT_FALSE(validation);
+    EXPECT_EQ(validation.error().code, ErrorCode::ResourceLimit);
+    ++*cap;
+  }
+  flatbuffers::Parser noRoot;
+  ASSERT_TRUE(noRoot.Parse("table R { child:R; }"));
+  noRoot.Serialize();
+  EXPECT_EQ(validate(*reflection::GetSchema(noRoot.builder_.GetBufferPointer()),
+                     *bound)
+                .error()
+                .code,
+            ErrorCode::InvalidSchema);
+}
+
+TEST(RequestValidation,
+     ReportsRelativePathAndIndicesForIncompatibleWirePayloads) {
+  flatbuffers::Parser source;
+  ASSERT_TRUE(
+      source.Parse("table R { child:R; a:int; rows:[R]; } root_type R;"));
+  source.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(source.builder_.GetBufferPointer());
+  flatbuffers::Parser dest;
+  ASSERT_TRUE(
+      dest.Parse("table R { child:R; a:byte; rows:[R]; } root_type R;"));
+  dest.Serialize();
+  const auto& other = *reflection::GetSchema(dest.builder_.GetBufferPointer());
+  for (auto path : {"a", "rows", "child"}) {
+    auto request =
+        parse(schema, std::string("patch {delete a; patch child {put ") + path
+                          + (std::string_view(path) == "a"      ? " 300}}"
+                             : std::string_view(path) == "rows" ? " [{a:1}]}}"
+                                                                : " {a:1}}}"));
+    ASSERT_TRUE(request);
+    EXPECT_TRUE(validate(schema, request->view()));
+    ByteBuffer bytes(request->bytes().begin(), request->bytes().end());
+    if (std::string_view(path) != "a") {
+      const auto* outer = wire::GetRequest(bytes.data())->operation_as_Patch();
+      const auto* nested =
+          static_cast<const wire::Patch*>(outer->updates()->Get(1));
+      const auto* payload =
+          static_cast<const wire::Put*>(nested->updates()->Get(0))->payload();
+      std::fill_n(bytes.data() + (payload->data() - bytes.data()),
+                  payload->size(), uint8_t{0});
+    }
+    auto view = RequestView::fromBytes(bytes);
+    ASSERT_TRUE(view);
+    auto failed = validate(other, *view);
+    ASSERT_FALSE(failed);
+    EXPECT_EQ(failed.error().code, ErrorCode::InvalidValue);
+    EXPECT_EQ(failed.error().path, path);
+    EXPECT_EQ(failed.error().operations, (std::vector<size_t>{1, 0}));
+  }
+  flatbuffers::Parser smaller;
+  ASSERT_TRUE(smaller.Parse("table R { child:R; } root_type R;"));
+  smaller.Serialize();
+  auto badPath = parse(schema, "patch child {put a 1}");
+  ASSERT_TRUE(badPath);
+  auto result =
+      validate(*reflection::GetSchema(smaller.builder_.GetBufferPointer()),
+               badPath->view());
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+}
+
 TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:int; } root_type Root;"));
@@ -976,6 +1072,10 @@ TEST(CheckedEdit, DistinguishesMissingWireFieldsFromBudgetExhaustion) {
       ASSERT_FALSE(description);
       EXPECT_EQ(description.error().code, ErrorCode::InvalidRequest);
       EXPECT_EQ(description.error().operations, indices);
+      auto validation = validate(schema, *request);
+      ASSERT_FALSE(validation);
+      EXPECT_EQ(validation.error().code, ErrorCode::InvalidRequest);
+      EXPECT_EQ(validation.error().operations, indices);
       auto appended = PatchBuilder(schema)
                           .remove("x")
                           .append(*request)
@@ -1632,6 +1732,8 @@ TEST(PatchComposition, ReplaceScopeFromParentAndKeepWireReplay) {
       b, wire::CreateRequest(b, Operation::Patch, scope.Union()));
   auto replay = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
   ASSERT_TRUE(replay);
+  EXPECT_TRUE(validate(schema, *replay));
+  EXPECT_FALSE(describe(schema, *replay));
   for (auto scopeName : {"", "child", "child.child"}) {
     auto rejected = PatchBuilder(schema, scopeName)
                         .put("x", 1)
