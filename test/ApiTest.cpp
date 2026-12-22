@@ -825,6 +825,17 @@ TEST(RequestValidation, BoundsKeyVerificationWork) {
                                         empty.GetBuffer().size()));
   EXPECT_TRUE(detail::verifyFlexBuffer(empty.GetBuffer()));
 
+  // Unshared empty keys in a row start inside one run of zeros, which the
+  // library scans from each start. The allowance accepts small cases.
+  for (int keys : {100, 2000}) {
+    flexbuffers::Builder unshared(512, flexbuffers::BUILDER_FLAG_NONE);
+    auto list = unshared.StartVector();
+    for (int i = 0; i < keys; ++i) unshared.Key("");
+    unshared.EndVector(list, false, false);
+    unshared.Finish();
+    EXPECT_EQ(detail::verifyFlexBuffer(unshared.GetBuffer()), keys == 100);
+  }
+
   // Builder output that shares keys and key vectors among many maps.
   flexbuffers::Builder shared(256, flexbuffers::BUILDER_FLAG_SHARE_ALL);
   auto list = shared.StartVector();

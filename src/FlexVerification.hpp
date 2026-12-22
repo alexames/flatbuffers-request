@@ -35,17 +35,18 @@ namespace fbrequest::detail {
 // use of a key costs one unit for its slot, and the first use of each key
 // start also costs one unit per byte the library will scan from it, since
 // the tracked verifier scans each start once. Keys may cost two units per
-// encoded byte in total. An unshared key costs two units and spends at
-// least two bytes on its slot and string, and a shared one costs one unit
-// per further use of its slot.
-// The tracked verifier then checks everything else once. Every path it
-// can recurse along is at most 64 levels deep, so its leaking nesting
-// counter can be disabled without unbounding its recursion. Its work is
-// bounded by the units FlexShape charged.
+// encoded byte in total, plus a fixed allowance. An unshared key costs two
+// units and spends at least two bytes on its slot and string, and a shared one
+// costs one unit per further use of its slot. The tracked verifier then checks
+// everything else once. Every path it can recurse along is at most 64 levels
+// deep, so its leaking nesting counter can be disabled without unbounding its
+// recursion. Its work is bounded by the units FlexShape charged.
 class FlexShape {
  public:
   explicit FlexShape(std::span<const uint8_t> bytes)
-      : bytes_(bytes), remaining_(bytes.size()), keyWork_(2 * bytes.size()) {}
+      : bytes_(bytes),
+        remaining_(bytes.size()),
+        keyWork_(2 * bytes.size() + keySlack) {}
 
   [[nodiscard]] bool valid() {
     if (bytes_.size() < 3) return false;
@@ -59,6 +60,11 @@ class FlexShape {
 
  private:
   static constexpr size_t maxDepth = 64;
+  // Unshared empty keys written in a row share one run of zero bytes, and
+  // the library scans the rest of the run for each, so their work grows
+  // with the square of their number. This allowance accepts small
+  // payloads that do so at a fixed cost.
+  static constexpr size_t keySlack = 65536;
 
   static bool validWidth(uint64_t width) {
     return width == 1 || width == 2 || width == 4 || width == 8;

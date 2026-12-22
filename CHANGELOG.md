@@ -206,8 +206,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that share wide vectors many times now fail with `InvalidValue`, or fail
   `verifyBuffer` for documents. Keys must end inside the buffer, and the
   key work the verifier would spend is bounded in the same way. Builder
-  output that shares strings, keys or key vectors still verifies, and the
-  64-level nesting limit is unchanged.
+  output with the default flags still verifies, including output sharing
+  strings, keys or key vectors. Without shared keys, hundreds of empty
+  keys in a row can now fail. The 64-level nesting limit is unchanged.
 
 - Reject malformed FlexBuffers maps with unequal key and value counts.
   Describing them could crash and edits could silently drop values.

@@ -712,10 +712,13 @@ counting every use of a shared child, and each map needs one key per
 value. Every key, whether a value or in a key vector, must end with a
 zero byte inside the buffer. Uses of keys may also total at most one per
 encoded byte, and a key that begins with a run of zero bytes counts once
-more for each of them the first time it is used. As in FlatBuffers, at
-most 64 vectors, maps, strings or blobs may nest. These limits reject
-cycles. Builder output that shares keys, key vectors or strings stays
-within them. Verification uses up to six temporary bytes per encoded
+more for each of them the first time it is used, with an allowance of
+65,536 more. As in FlatBuffers, at most 64 vectors, maps, strings or
+blobs may nest. These limits reject cycles. Builder output with the
+default flags stays within them, including output that shares strings,
+keys or key vectors. Without shared keys, each empty key adds a zero byte
+to any run before it, so hundreds of empty keys written in a row can
+exceed the key limit. Verification uses up to six temporary bytes per encoded
 byte.
 
 `Limits::external()` is an opt-in starting point for small edits from
