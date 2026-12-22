@@ -154,6 +154,9 @@ array. Anything else is refused.
 | vector of structs | A list, possibly empty, of maps each naming every member of the struct exactly once: a nested struct by a map of the same form, an array by a list of exactly its length. |
 
 Floating destinations round the original decimal once at the field width.
+For a float32 destination, typed and serialized integer inputs now convert
+directly to float32. Older versions could round large integers twice via
+double. Formatting uses the resulting float32 value for replay.
 Both `-0` and `-0.0` preserve negative zero. Hexadecimal integers such as
 `0xFF` require an integer destination in both direct and table writes.
 
