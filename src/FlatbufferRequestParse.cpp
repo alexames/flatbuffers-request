@@ -3,6 +3,7 @@
 #include <span>
 #include <string>
 
+#include "PayloadText.hpp"
 #include "PayloadValue.hpp"
 #include "RequestApply.hpp"
 #include "SchemaPath.hpp"

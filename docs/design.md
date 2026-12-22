@@ -239,6 +239,20 @@ A struct payload, and each element of a whole vector of structs, is carried
 as a **flexbuffer map**, not as a table: a struct cannot be a parser root
 type, and apply writes its members by name into the image.
 
+### Payload implementation
+
+The private payload code separates reading text from checking and storing
+a value. `PayloadText.cpp` scans strings, escapes, numbers, enum names and
+containers. It records table JSON tokens for `TableJson.cpp`, where the
+reflected table and its union tags determine the destination fields.
+The table parser retains its schema and builder across elements.
+
+`PayloadNumber.cpp` owns decimal conversion at the target width, scalar
+range checks and stored scalar bytes. `PayloadValue.cpp` uses those same
+rules for arrays, struct merges, complete images and vectors. These checks
+operate on decoded values so replay does not require a text conversion.
+The helper headers stay private to the library.
+
 ## Coupling to FlatBuffers internals
 
 Apply and parse use FlatBuffers surface that is **not** part of its stable

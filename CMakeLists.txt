@@ -121,6 +121,10 @@ cpp_library(
             ApplyDelete.cpp
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
+            PayloadNumber.cpp
+            PayloadNumber.hpp
+            PayloadText.cpp
+            PayloadText.hpp
             PayloadValue.cpp
             PayloadValue.hpp
             Request.cpp
@@ -135,6 +139,7 @@ cpp_library(
             Verification.cpp
             TableCopy.cpp
             TableCopy.hpp
+            TableJson.cpp
             TableJson.hpp
     DEPENDENCIES
         PUBLIC
