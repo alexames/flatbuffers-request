@@ -999,7 +999,16 @@ void comparePatch(const reflection::Schema& schema, const ByteBuffer& input,
   } else {
     compareErrors(reference.error(), ordered.error());
     compareErrors(actual.error(), optimized.error());
-    EXPECT_EQ(contents(a), contents(b));
+    // Bounded edits are staged. Unbounded destinations are scratch
+    // on failure and their layout is not a result of the operation.
+    if (options.limits.maxBuilderBytes
+        || options.limits.maxOutputBytes < Limits{}.maxOutputBytes) {
+      EXPECT_EQ(contents(a), sentinel);
+      EXPECT_EQ(contents(b), sentinel);
+    } else if (actual.error().code == ErrorCode::NotStored) {
+      EXPECT_EQ(a.GetSize(), 0u);
+      EXPECT_EQ(b.GetSize(), 0u);
+    }
   }
   a.Clear();
   b.Clear();
@@ -1070,7 +1079,54 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
       ASSERT_FALSE(failed);
       EXPECT_EQ(failed.error().code, ErrorCode::ResourceLimit);
     }
-    limited.limits.maxBuilderBytes = 4096;
+    // Measure the allocation boundary on this platform. Both builder
+    // capacity and the offset scratch space count toward the budget.
+    SCOPED_TRACE(text);
+    const auto run = [&](PatchMode mode, size_t cap) {
+      limited.limits.maxBuilderBytes = cap;
+      return fbrequest::detail::editWithMode(*source, request->view(), limited,
+                                             mode);
+    };
+    const auto minimum = [&](PatchMode mode) {
+      size_t lo = 0, hi = 4096;
+      while (lo + 1 < hi) {
+        const auto mid = lo + (hi - lo) / 2;
+        if (run(mode, mid))
+          hi = mid;
+        else
+          lo = mid;
+      }
+      return hi;
+    };
+    const auto fast = minimum(PatchMode::Optimized);
+    const auto ordered = minimum(PatchMode::Sequential);
+    ASSERT_LE(fast, ordered);
+    // Reuse still needs the last copy. The other five shortcuts
+    // save at least one live allocation in these cases.
+    if (!std::string_view(text).starts_with("patch {put nums")) {
+      EXPECT_LT(fast, ordered);
+    }
+    auto expected = run(PatchMode::Sequential, ordered);
+    ASSERT_TRUE(expected);
+    for (auto cap : {fast, ordered - 1, ordered, ordered + 1, size_t{4096}}) {
+      SCOPED_TRACE(cap);
+      auto reference = run(PatchMode::Sequential, cap);
+      auto result = run(PatchMode::Optimized, cap);
+      EXPECT_EQ(reference.has_value(), cap >= ordered);
+      if (reference) {
+        ASSERT_TRUE(result);
+      } else {
+        EXPECT_EQ(reference.error().code, ErrorCode::ResourceLimit);
+      }
+      ASSERT_EQ(result.has_value(), cap >= fast);
+      if (result) {
+        EXPECT_EQ(*result, *expected);
+      }
+    }
+    limited.limits.maxBuilderBytes = ordered;
+    limited.limits.maxOutputBytes = expected->size();
+    comparePatch(schema, input, text, limited);
+    --limited.limits.maxOutputBytes;
     comparePatch(schema, input, text, limited);
     limited.limits.maxOutputBytes = 8;
     comparePatch(schema, input, text, limited);
@@ -1083,11 +1139,42 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
         R"(patch child {put a "x"; delete b})"})
     comparePatch(schema, input, text);
   std::mt19937 random(286);
+  // Instrumenting only the seeded loop below across the three APIs
+  // recorded 144 successful batches, 144 refusals, 144 child edits,
+  // 195 final puts, 159 final deletes, 144 slices and 432 slot reuses.
   auto batch = parse(schema, "patch {put a 7; put b 8; put c 9}");
   ASSERT_TRUE(batch);
   for (int i = 0; i < 48; ++i) {
     SCOPED_TRACE(i);
     const auto index = random() % 3;
+    const auto n = std::to_string(10 + random() % 500);
+    const auto slot = std::to_string(random() % 4);
+    const auto del = "delete nums[" + slot + "]";
+    const auto reuse =
+        "patch {put nums[0] " + n + "; put nums[1] 4; put nums[2] 7}";
+    for (const auto& generated :
+         {"patch {put a " + n + "; put b 3; put c 2}",
+          "patch child {put a \"" + n + "\"; put b \"stored\"}",
+          "patch {" + del + "; put b " + n + "}",
+          "patch {put a " + n + "; " + del + "}",
+          "patch {" + del + "; " + del + "}", reuse}) {
+      comparePatch(schema, input, generated);
+    }
+    // Corrupt the third payload after the second reused the scratch
+    // buffer. No private write is allowed to leak into the input.
+    auto siblings = parse(schema, reuse);
+    ASSERT_TRUE(siblings);
+    auto broken =
+        ByteBuffer(siblings->bytes().begin(), siblings->bytes().end());
+    auto* third = static_cast<const wire::Put*>(wire::GetRequest(broken.data())
+                                                    ->operation_as_Patch()
+                                                    ->updates()
+                                                    ->Get(2))
+                      ->payload();
+    broken[third->data() - broken.data() + third->size() - 1] = 0;
+    auto late = RequestView::fromBytes(broken);
+    ASSERT_TRUE(late);
+    comparePatch(schema, input, *late, {});
     auto bytes = ByteBuffer(batch->bytes().begin(), batch->bytes().end());
     auto* patch = wire::GetRequest(bytes.data())->operation_as_Patch();
     auto* payload =
@@ -1098,11 +1185,13 @@ TEST(RequestProperties, PatchStrategiesCoverFastPathsAndFailures) {
     comparePatch(schema, input, *request, {});
     constexpr std::string_view ops[] = {"put a 2", "delete b", "delete nums[0]",
                                         "put nums[1] 3", "insert nums[1] 5"};
+    const bool fail = random() % 2 != 0;
     std::string text = "patch {";
     for (int j = 0; j < 3; ++j) {
       if (j) text += "; ";
-      text += j == static_cast<int>(index) ? "delete nums[9]"
-                                           : ops[random() % std::size(ops)];
+      text += fail && j == static_cast<int>(index)
+                  ? "delete nums[9]"
+                  : ops[random() % std::size(ops)];
     }
     comparePatch(schema, input, text + "}");
   }

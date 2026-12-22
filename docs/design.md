@@ -57,11 +57,12 @@ identify those values.
 
 Plan.cpp checks operation shape, resolves stored values and classifies edits
 before the caller's builder is touched. ApplyPut.cpp and ApplyDelete.cpp
-write individual operations. ApplyPatch.cpp executes ordered updates and can batch
-scalar puts, edit a child locally, reuse stored scalars, write a final put
-or delete directly, or remove a scalar slice. Private sequential mode
-bypasses these shortcuts, including in nested patches. ApplyInternal.hpp is private to these
-implementations. The installed API remains in the fbrequest headers.
+write individual operations. ApplyPatch.cpp executes ordered updates and
+can batch scalar puts, edit a child locally, reuse stored scalars, write a
+final put or delete directly, or remove a scalar slice. Private sequential
+mode bypasses these shortcuts, including in nested patches.
+ApplyInternal.hpp is private to these implementations. The installed API
+remains in the fbrequest headers.
 
 ## Reporting what was written
 

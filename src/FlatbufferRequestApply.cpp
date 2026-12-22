@@ -25,8 +25,8 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
     bool useStringPooling, uint64_t largestGrownVectorBytes,
     std::optional<Error>* error, const VectorLimit* limit,
     BuilderBudget* storage, detail::PatchMode mode) {
-  const BuildOptions build{useStringPooling, storage,
-                           mode == detail::PatchMode::Optimized};
+  const BuildOptions build{useStringPooling,
+                           mode == detail::PatchMode::Optimized, storage};
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
@@ -143,8 +143,9 @@ std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
         Error{ErrorCode::Refused, "cannot copy all stored fields faithfully"});
   BuilderBudget storage(limits);
   FlatBufferBuilder builder(1024, storage.active());
-  const auto root = copyTableDeep(builder, &schema, schema.root_table(), table,
-                                  {useStringPooling, storage.active()});
+  const auto root =
+      copyTableDeep(builder, &schema, schema.root_table(), table,
+                    {.pool = useStringPooling, .budget = storage.active()});
   finishBuffer(builder, schema, root);
   if (builder.GetSize() > limits.maxOutputBytes)
     return std::unexpected(
