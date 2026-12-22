@@ -360,7 +360,9 @@ recursion at 60 levels to bound the parser stack, even with a higher policy.
 Construction uses a conservative lower bound on serialized bytes before
 retaining children. It counts payloads and minimum per-operation overhead,
 then checks the exact serialized size at `finish()`. Appended builders and
-views are inspected before copying their contents. Values already own their
+views are inspected before retaining their contents. Appending a builder with
+its own reduced byte limit also serializes it once as scratch to check its
+exact size, even if the parent has a larger limit or none. Values already own their
 inputs. Path resolution, payload encoding and final serialization can allocate
 scratch space before the exact byte count is known. Output, vector growth,
 builder capacity and description budgets apply during editing, copying or
@@ -734,7 +736,7 @@ auto result = fbrequest::edit(schema, input, text, options);
 
 | Allowance | Preset | When checked |
 | --- | ---: | --- |
-| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, lower bound during typed patch construction, exact wire size at serialization and before checked replay |
+| `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, lower bound during typed patch construction, exact wire size at serialization, when appending a limited builder and before checked replay |
 | `maxDescriptionBytes` | 4 MiB | While generating a description, before formatting it |
 | `maxOperations` | 64 | Includes patch containers, during parsing, typed patch construction and before checked execution |
 | `maxPatchDepth` | 8 | Nested patches, during parsing, typed patch construction and before checked execution |
