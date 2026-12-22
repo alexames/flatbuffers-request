@@ -49,6 +49,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `SchemaBuffer::fromBytes` refuses a `.bfbs` whose type or enum indices
+  name missing definitions, or whose structs hold non-struct objects or
+  contain themselves, with `InvalidSchema`. Such schemas previously passed
+  and could be read out of bounds.
+
 - `Limits` now has a dedicated `fbrequest/Limits.hpp` header. Both
   `Parse.hpp` and `Edit.hpp` include it. Include `Parse.hpp` directly
   if you relied on `Edit.hpp` to declare `parse` or `split`.
