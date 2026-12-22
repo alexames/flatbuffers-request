@@ -250,7 +250,14 @@ or invalid payload returns `InvalidValue`.
 A wire put with no path has no text spelling and returns `InvalidPath`.
 Inspection uses the default request limits. Pass a third `Limits`
 argument to `describe` to constrain request bytes, operation count,
-path depth and patch nesting. Output and vector budgets apply to edits.
+path depth and patch nesting. `maxDescriptionBytes` caps the exact number
+of bytes in `format()`, including escapes, paths and patch separators.
+The formatter charges text as it expands shared values. Table round trips
+share a `maxBuilderBytes` allowance across the JSON parser's FlatBuffer
+builder, both normalized copies and their offset arrays. The automatic
+allowance uses the description cap in place of the binary output cap.
+Parser tokens, strings and other heap allocations remain outside this
+allowance. Either limit returns `ResourceLimit` on exhaustion.
 Inspection cannot predict whether an
 operation will succeed on a particular document. Keep the original request
 bytes for exact replay.
@@ -587,6 +594,7 @@ auto result = fbrequest::edit(schema, input, text, options);
 | Allowance | Preset | When checked |
 | --- | ---: | --- |
 | `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, wire after serialization and before checked replay |
+| `maxDescriptionBytes` | 4 MiB | While generating a description, before formatting it |
 | `maxOperations` | 64 | Includes patch containers, during parsing and before checked execution |
 | `maxPatchDepth` | 8 | Nested patches, during parsing and before checked execution |
 | `maxPathDepth` | 32 | Composed wire offsets after serialization and before checked execution |
@@ -603,8 +611,8 @@ For a bounded copy, pass `copyBuffer(view, {.limits = limits})` or
 pass `CopyOptions{.useStringPooling = true, .limits = limits}` to either
 form. Only the output and builder caps apply to copies.
 Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
-Description checks request limits. Bound its text output and formatting
-memory separately.
+Descriptions check request limits, formatted text and builder capacity.
+For shared tables the builder allowance can run out before the text cap.
 See [budget accounting](design.md#edit-budgets) and
 [measured memory use](benchmarks.md#checked-edit-limits) for scratch costs.
 

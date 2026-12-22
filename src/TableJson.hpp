@@ -33,8 +33,9 @@ inline bool prepareTableParser(flatbuffers::Parser& parser,
 // table. Parsed bytes remain valid only until the next value.
 class TableParser {
  public:
-  TableParser(const reflection::Schema& schema, bool requireEnd)
-      : schema_(schema), requireEnd_(requireEnd) {}
+  TableParser(const reflection::Schema& schema, bool requireEnd,
+              flatbuffers::Allocator* allocator = nullptr)
+      : schema_(schema), requireEnd_(requireEnd), allocator_(allocator) {}
   // Input is a suffix of a NUL-terminated request.
   bool parse(const reflection::Object& root, std::string_view text);
   auto bytes() const { return parser_->builder_.GetBufferSpan(); }
@@ -45,6 +46,7 @@ class TableParser {
  private:
   const reflection::Schema& schema_;
   bool requireEnd_;
+  flatbuffers::Allocator* allocator_;
   std::unique_ptr<flatbuffers::Parser> parser_;
 };
 }  // namespace fbrequest::detail

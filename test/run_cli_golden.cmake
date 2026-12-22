@@ -243,8 +243,12 @@ if(MODE STREQUAL "file")
   set(line "patch {insert i32_vector[0] 7; patch {put i8 99}}")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 "${line}"
                   OUTPUT_FILE "${bound}" COMMAND_ERROR_IS_FATAL ANY)
+  string(LENGTH "${line}" description_bytes)
+  math(EXPR shorter "${description_bytes}-1")
+  expect_file_failure(1 --max-description-bytes "${shorter}" --describe matcher/1 "${bound}")
+  expect_file_failure(2 --max-description-bytes 100 "${REQUEST}" "${document}")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --describe matcher/1 "${bound}"
-                  OUTPUT_VARIABLE formatted COMMAND_ERROR_IS_FATAL ANY)
+                  --max-description-bytes "${description_bytes}" OUTPUT_VARIABLE formatted COMMAND_ERROR_IS_FATAL ANY)
   if(NOT formatted STREQUAL "${line}\n")
     message(FATAL_ERROR "Unexpected description: ${formatted}")
   endif()
@@ -257,6 +261,19 @@ if(MODE STREQUAL "file")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 --request-file "${request_file}"
                   -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
   expect_file_failure(1 --describe other "${bound}")
+  expect_file_failure(2 --max-description-bytes 1 --bind a "${REQUEST}" -o "${output}")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 "put object {i8:7}"
+                  -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --max-builder-bytes 65536
+                  --describe matcher/1 "${bound}" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+  expect_file_failure(1 --max-builder-bytes 0 --describe matcher/1 "${bound}")
+  set(shared "${CMAKE_CURRENT_LIST_DIR}/golden/shared.fbrq")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --external-limits --describe matcher/1 "${shared}"
+                  RESULT_VARIABLE rc ERROR_VARIABLE message OUTPUT_VARIABLE result)
+  if(NOT rc EQUAL 1 OR NOT message MATCHES "ResourceLimit: description exceeds byte limit"
+     OR NOT result STREQUAL "")
+    message(FATAL_ERROR "Expected shared string expansion to exceed the description limit: ${message}")
+  endif()
   file(SIZE "${document}" input_bytes)
   file(SIZE "${GOLDEN}" output_bytes)
   math(EXPR short_input "${input_bytes}-1")

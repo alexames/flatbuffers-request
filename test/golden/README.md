@@ -35,3 +35,10 @@ fixtures exercise [old and new readers](../../docs/insertion.md).
 | `insert.fbrq` | `insert i32_vector[0] 7` |
 | `insert-patch.fbrq` | `patch {put i32 21; patch {insert i32_vector[0] 9}}` |
 | `insert-union.fbrq` | `insert number_vector[0].Integer {value:11}` |
+
+`shared.fbrq` is a `matcher/1` envelope for a typed `put object` against
+the same schema. To reproduce, create one string of 2,048 ASCII `a` bytes
+and use its offset 2,304 times in the child TestSchema's `string_vector`.
+Finish that table without an identifier, pass it to `Value::table`, and
+bind the resulting request. The request fits in 64 KiB and the formatted
+text exceeds the 4 MiB external description limit.

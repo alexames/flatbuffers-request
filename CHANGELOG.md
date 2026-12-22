@@ -23,6 +23,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Use `--bind ID` to save an envelope or `--describe ID` to format
   one. Both modes run without a document.
 
+- `describe` limits formatted bytes with `maxDescriptionBytes` and
+  table round-trip builders with `maxBuilderBytes`. The CLI accepts
+  `--max-description-bytes` with `--describe`.
+
 - Insert one vector element with `insert`, `PatchBuilder::insert` or
   `insert scores[1] 20`. Send [tag 4](docs/insertion.md) only to readers
   that support it. Existing requests remain readable.
