@@ -109,6 +109,7 @@ cpp_library(
             Builder.cpp
             Describe.cpp
             Edit.cpp
+            EditInPlace.cpp
             ElementIndex.hpp
             BuilderBudget.hpp
             IndexChanges.cpp
@@ -148,6 +149,16 @@ if(FBREQUEST_BUILD_BENCHMARKS)
       SOURCE_DIR "tools"
       SOURCES
           "DocumentBenchmark.cpp"
+      DEPENDENCIES
+          PRIVATE
+              FlatbuffersRequest
+              flatbuffers::flatbuffers
+  )
+  cpp_binary(
+      TARGET InPlaceBenchmark
+      SOURCE_DIR "tools"
+      SOURCES
+          "InPlaceBenchmark.cpp"
       DEPENDENCIES
           PRIVATE
               FlatbuffersRequest
@@ -237,6 +248,7 @@ if(FBREQUEST_BUILD_TESTS)
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp
+          test/EditInPlaceTest.cpp
           test/InsertTest.cpp
           test/InsertCompatibility.cpp
           test/KeyOrderTest.cpp

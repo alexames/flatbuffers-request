@@ -348,10 +348,11 @@ std::expected<RequestDescription, Error> describeOperation(
     prefix += result.path;
   }
   if (type == Operation::Put || type == Operation::Insert) {
-    auto path = resolvePath(schema, prefix);
-    if (!path || result.path.empty())
+    if (result.path.empty())
       return std::unexpected(
           Error{ErrorCode::InvalidPath, "put needs a named target"});
+    auto path = resolvePath(schema, prefix);
+    if (!path) return std::unexpected(std::move(path.error()));
     if (!writeText(parser, *path, type, op, out)) {
       Error error{
           ErrorCode::InvalidValue,

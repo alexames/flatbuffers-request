@@ -3711,8 +3711,8 @@ TEST(PathResolution, ComparesResolvedIndicesAndChecksParents) {
   EXPECT_EQ(n->type(), reflection::Int);
   EXPECT_TRUE(n->isDescendantOf(*items));
   EXPECT_FALSE(n->isDescendantOf(*n));
-  EXPECT_EQ(n, resolvePath(schema, "items[01].n"));
-  EXPECT_NE(n, resolvePath(schema, "items[10].n"));
+  EXPECT_EQ(*n, resolvePath(schema, "items[01].n"));
+  EXPECT_NE(*n, resolvePath(schema, "items[10].n"));
   EXPECT_FALSE(items->append("n"));
   EXPECT_FALSE(resolvePath(schema, "items[1].unknown"));
 }
