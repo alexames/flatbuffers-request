@@ -335,12 +335,8 @@ class InPlacePlan {
     std::vector<detail::PayloadWord> storage;
     const auto value = [&]() -> std::optional<flexbuffers::Reference> {
       auto root = detail::verifiedFlex(detail::alignPayload(raw, storage));
-      if (root) return *root;
-      // Preserve fallback for undecodable bytes. Once a map is decoded,
-      // mismatched counts are a malformed write, never a partial update.
-      if (root.error() == detail::FlexFailure::MapSize)
-        failure = detail::applicationError(ApplyOutcome::Refused);
-      return std::nullopt;
+      if (!root) failure = detail::applicationError(ApplyOutcome::Refused);
+      return root;
     };
     const auto* table = flatbuffers::GetAnyRoot(doc_.data());
     const auto* object = schema_.root_table();

@@ -90,7 +90,9 @@ void numberText(T number, Text& out) {
   if (digits.find_first_of(".eE") == std::string_view::npos) out += ".0";
 }
 
-// payloadFits has already checked every value against its destination.
+// Payload verification and destination checks have already accepted the
+// entire value tree. The null check and recursive failure propagation are
+// defensive in case a future caller skips those checks.
 bool flexText(flexbuffers::Reference value, Text& out,
               const reflection::Schema& schema, const reflection::Type& type,
               bool element) {
