@@ -151,7 +151,7 @@ std::expected<ReadResult, Error> DocumentView::get(const Path& path) const {
 }
 std::expected<ReadResult, Error> DocumentView::get(
     std::string_view name) const {
-  auto path = resolvePathChecked(schema(), name);
+  auto path = resolvePath(schema(), name);
   if (!path) return std::unexpected(std::move(path.error()));
   return get(*path);
 }
@@ -171,7 +171,7 @@ std::expected<ReadResult, Error> get(const Path& path,
 std::expected<ReadResult, Error> get(const reflection::Schema& schema,
                                      std::span<const uint8_t> source,
                                      std::string_view name) {
-  auto path = resolvePathChecked(schema, name);
+  auto path = resolvePath(schema, name);
   if (!path) return std::unexpected(std::move(path.error()));
   return get(*path, source);
 }
