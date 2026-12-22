@@ -158,8 +158,8 @@ std::expected<Request, Error> finishRequest(
   fbrequest::wire::FinishRequestBuffer(
       b, fbrequest::wire::CreateRequest(b, type, op));
   if (b.GetSize() > maxBytes)
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "serialized request exceeds byte limit"});
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, detail::kRequestBytes});
   return Request::fromBytes(
       ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()));
 }
@@ -239,6 +239,30 @@ std::optional<Error> chargeChildren(Limits& remaining,
   return {};
 }
 
+// Render only the failing branch of a native snapshot. Each child is
+// already schema-checked and stores a path relative to its parent.
+void locateChild(const reflection::Schema& schema,
+                 std::span<const uint32_t> prefix,
+                 const std::vector<Update>& updates, Error& error) {
+  auto scope = detail::validatePath(&schema, schema.root_table(),
+                                    Operation::Patch, prefix);
+  auto* children = &updates;
+  for (auto index : error.operations) {
+    if (!scope || !*scope) return;
+    const auto& child = (*children)[index];
+    const auto* patch = child.AsPatch();
+    const auto& offsets = patch              ? patch->offsets
+                          : child.AsInsert() ? child.AsInsert()->offsets
+                          : child.AsPut()    ? child.AsPut()->offsets
+                                             : child.AsDelete()->offsets;
+    error.path.clear();
+    scope = detail::validatePath(&schema, *scope, child.type, offsets, nullptr,
+                                 &error.path);
+    if (!patch) break;
+    children = &patch->updates;
+  }
+}
+
 // Old requests may contain a put replacing its enclosing patch. Such
 // bytes remain replayable, but have no relative path to spell in text.
 std::optional<Error> checkChildren(const wire::PatchT& patch) {
@@ -310,7 +334,7 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
     return;
   }
   if (remaining_ && path->offsets().size() > remaining_->maxPathDepth) {
-    error_.emplace(ErrorCode::ResourceLimit, "patch scope exceeds path limit");
+    error_.emplace(ErrorCode::ResourceLimit, detail::kPathLimit);
     error_->path = scope;
     return;
   }
@@ -319,6 +343,8 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
 PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value,
                                 bool inserting) {
   if (error_) return *this;
+  if (remaining_ && !remaining_->maxOperations)
+    return fail({ErrorCode::ResourceLimit, detail::kOperationLimit});
   auto full = scope_;
   if (!full.empty()) full += '.';
   full.append(path);
@@ -345,8 +371,7 @@ PatchBuilder& PatchBuilder::add(const Path& path, const Value* value,
         detail::chargeOperation(*remaining_, path.offsets().size(), 1, 0);
     if (!error && value
         && !detail::ValueEncoder::fits(*value, remaining_->maxRequestBytes))
-      error.emplace(ErrorCode::ResourceLimit,
-                    "payload exceeds request byte limit");
+      error.emplace(ErrorCode::ResourceLimit, detail::kRequestBytes);
     if (error) {
       error->path = spelling;
       return fail(std::move(*error));
@@ -361,8 +386,7 @@ PatchBuilder& PatchBuilder::add(const Path& path, const Value* value,
     const auto bytes = inserting ? op->AsInsert()->payload.size()
                                  : op->AsPut()->payload.size();
     if (bytes > remaining_->maxRequestBytes) {
-      Error error{ErrorCode::ResourceLimit,
-                  "payload exceeds request byte limit"};
+      Error error{ErrorCode::ResourceLimit, detail::kRequestBytes};
       error.path = spelling;
       return fail(std::move(error));
     }
@@ -448,11 +472,15 @@ PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
   if (child.error_) return fail(*child.error_);
   if (remaining_) {
     if (auto error =
-            detail::chargeOperation(*remaining_, child.prefix_.size(), 2, 0))
+            detail::chargeOperation(*remaining_, child.prefix_.size(), 2, 0)) {
+      error->path = child.scope_;
       return fail(std::move(*error));
+    }
     if (auto error = chargeChildren(*remaining_, child.updates_,
-                                    child.prefix_.size(), 2))
+                                    child.prefix_.size(), 2)) {
+      locateChild(*schema_, child.prefix_, child.updates_, *error);
       return fail(std::move(*error));
+    }
   }
   const flatbuffers::Verifier::Options limits;
   // Reserve the child's Request and its root Patch.

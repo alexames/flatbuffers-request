@@ -1810,6 +1810,7 @@ TEST(PatchComposition, ConstructionLimitsRetainFirstFailure) {
   ASSERT_FALSE(failed);
   EXPECT_EQ(failed.error().operations, std::vector<size_t>{2});
   EXPECT_EQ(failed.error().code, ErrorCode::ResourceLimit);
+  limits.maxOperations = Limits{}.maxOperations;
   limits.maxRequestBytes = 256;
   auto oversize = PatchBuilder(schema, {}, limits)
                       .put("x", std::string(260, 'x'))
@@ -1825,6 +1826,97 @@ TEST(PatchComposition, ConstructionLimitsRetainFirstFailure) {
   ASSERT_FALSE(total);
   EXPECT_EQ(total.error().operations, (std::vector<size_t>{1, 0}));
   EXPECT_EQ(total.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(total.error().message, "request exceeds byte limit");
+  EXPECT_EQ(total.error().path, "x");
+  auto serialized = child.finish();
+  ASSERT_TRUE(serialized);
+  auto viaWire = PatchBuilder(schema, {}, limits)
+                     .append(serialized->view())
+                     .append(serialized->view())
+                     .finish();
+  ASSERT_FALSE(viaWire);
+  EXPECT_EQ(viaWire.error().message, total.error().message);
+  EXPECT_EQ(viaWire.error().operations, total.error().operations);
+  EXPECT_EQ(viaWire.error().path, total.error().path);
+}
+
+TEST(PatchComposition, ChecksLimitsBeforeAndAfterPayloadEncoding) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:string; n:int; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  Limits limits;
+  limits.maxRequestBytes = 20;
+  // Five bytes do not fit even before checking the destination type.
+  auto before = PatchBuilder(schema, {}, limits).put("n", "abcde").finish();
+  ASSERT_FALSE(before);
+  EXPECT_EQ(before.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(before.error().message, "request exceeds byte limit");
+  EXPECT_EQ(before.error().path, "n");
+  // Four characters fit until FlexBuffers adds the string length and tag.
+  auto after =
+      PatchBuilder(schema, {}, limits).put("x", "abcd").remove("bad").finish();
+  ASSERT_FALSE(after);
+  EXPECT_EQ(after.error().message, before.error().message);
+  EXPECT_EQ(after.error().operations, std::vector<size_t>{0});
+  EXPECT_EQ(after.error().path, "x");
+  limits = Limits{};
+  limits.maxOperations = 1;
+  auto bad = PatchBuilder(schema, {}, limits).put("bad", 1).finish();
+  ASSERT_FALSE(bad);
+  EXPECT_EQ(bad.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(bad.error().message,
+            parse(schema, "patch {put bad 1}", limits).error().message);
+}
+
+TEST(PatchComposition, LimitsLocateRelativePathOfNativeGrandchild) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table R { a:R; x:int; } root_type R;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  Limits limits;
+  limits.maxPathDepth = 2;
+  EXPECT_TRUE(PatchBuilder(schema, "a.a", limits).finish());
+  auto scope = PatchBuilder(schema, "a.a.a", limits).finish();
+  ASSERT_FALSE(scope);
+  EXPECT_EQ(scope.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(scope.error().path, "a.a.a");
+  PatchBuilder inner(schema, "a.a");
+  inner.put("x", 1);
+  PatchBuilder child(schema, "a");
+  child.append(inner);
+  auto wire = child.finish();
+  ASSERT_TRUE(wire);
+  auto full = PatchBuilder(schema).append(child).finish();
+  ASSERT_TRUE(full);
+  constexpr auto text = "patch {patch a {patch a {put x 1}}}";
+  for (auto* cap :
+       {&limits.maxPathDepth, &limits.maxPatchDepth, &limits.maxOperations}) {
+    limits = Limits{};
+    *cap = cap == &limits.maxPatchDepth   ? 2
+           : cap == &limits.maxOperations ? 3
+                                          : 2;
+    auto native = PatchBuilder(schema, {}, limits).append(child).finish();
+    auto replay =
+        PatchBuilder(schema, {}, limits).append(wire->view()).finish();
+    auto parsed = parse(schema, text, limits);
+    auto inspected = describe(schema, full->view(), limits);
+    ASSERT_FALSE(native || replay || parsed || inspected);
+    for (const Error* error : {&native.error(), &replay.error(),
+                               &parsed.error(), &inspected.error()}) {
+      EXPECT_EQ(error->code, ErrorCode::ResourceLimit);
+      EXPECT_EQ(error->message, native.error().message);
+      EXPECT_EQ(error->operations, native.error().operations);
+    }
+    if (cap == &limits.maxPathDepth) {
+      EXPECT_EQ(native.error().operations, (std::vector<size_t>{0, 0, 0}));
+      EXPECT_EQ(native.error().path, "x");
+      EXPECT_EQ(native.error().path, parsed.error().path);
+      EXPECT_EQ(native.error().path, replay.error().path);
+    }
+  }
 }
 
 TEST(PatchComposition, BuilderAppendRetainsChildVerifierDepthLimit) {

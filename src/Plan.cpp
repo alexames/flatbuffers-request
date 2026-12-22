@@ -633,14 +633,16 @@ std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
   // length, even when its path is empty. Replay can alias these objects.
   constexpr size_t minimumBytes =
       sizeof(flatbuffers::soffset_t) + sizeof(flatbuffers::uoffset_t);
-  if (!remaining.maxOperations || pathDepth > remaining.maxPathDepth
-      || patchDepth > remaining.maxPatchDepth)
-    return Error{ErrorCode::ResourceLimit,
-                 "request exceeds operation or path limits"};
+  if (!remaining.maxOperations)
+    return Error{ErrorCode::ResourceLimit, kOperationLimit};
+  if (pathDepth > remaining.maxPathDepth)
+    return Error{ErrorCode::ResourceLimit, kPathLimit};
+  if (patchDepth > remaining.maxPatchDepth)
+    return Error{ErrorCode::ResourceLimit, kPatchLimit};
   if (payloadBytes) {
     if (remaining.maxRequestBytes < minimumBytes
         || *payloadBytes > remaining.maxRequestBytes - minimumBytes)
-      return Error{ErrorCode::ResourceLimit, "request exceeds byte limit"};
+      return Error{ErrorCode::ResourceLimit, kRequestBytes};
     remaining.maxRequestBytes -= minimumBytes + *payloadBytes;
   }
   --remaining.maxOperations;
@@ -666,11 +668,15 @@ struct OperationValidator {
     };
     if (!operation) return malformed();
     if (limits && !limits->maxOperations)
-      return std::unexpected(
-          Error{ErrorCode::ResourceLimit, "request exceeds operation limit"});
+      return std::unexpected(Error{ErrorCode::ResourceLimit, kOperationLimit});
     const auto node = decodeOperation(type, operation);
     if (!node.offsets || node.missingPayload) return malformed();
     const auto path = operationPath(node.offsets);
+    if (node.patch
+        && (!node.patch->updates() || !node.patch->updates_type()
+            || node.patch->updates()->size()
+                   != node.patch->updates_type()->size()))
+      return malformed();
     if (limits) {
       pathDepth += path.size();
       const size_t bytes =
@@ -697,8 +703,6 @@ struct OperationValidator {
     if (!node.patch) return {};
     const auto* types = node.patch->updates_type();
     const auto* updates = node.patch->updates();
-    if (!types || !updates || types->size() != updates->size())
-      return malformed();
     for (uoffset_t i = 0; i < updates->size(); ++i) {
       auto child = visit(scope, types->Get(i), updates->Get(i), pathDepth,
                          depth + 1, tableDepth);
@@ -729,8 +733,8 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                               RequestView request,
                                               const Limits& limits) {
   if (request.bytes().size() > limits.maxRequestBytes)
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "serialized request exceeds byte limit"});
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, detail::kRequestBytes});
   // The input size is exact. Only charge bytes when creating new copies.
   auto remaining = limits;
   return detail::chargeRequest(schema, request, remaining, 0);

@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   struct members. A name is stored as its value. Bit-flag enums take one
   flag name, as in table JSON; combine flags with a numeric mask.
 
+- An optional `Limits` argument to `PatchBuilder(schema, scope, limits)`
+  checks operation count, nesting, composed path depth and request bytes
+  as patches are built and combined.
+
 - `PatchBuilder::put(const Path&, const Value&)` and `PatchBuilder::remove(const Path&)`
   reuse root-relative paths in scoped patches.
 
@@ -113,6 +117,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Replay refuses struct maps naming the same member twice, including
   nested maps in raw and bound requests. Previously a partial edit could
   store the last value and describe the map as text that failed to parse.
+
+- Request limit diagnostics now identify the specific operation count,
+  path depth, patch depth or byte limit across parsing, typed patches and replay.
 
 - A malformed FlexBuffers payload in a replayed put can now return
   `InvalidValue` from checked edits. Callers handling `Refused` should

@@ -267,7 +267,9 @@ std::optional<Offset<void>> parseFlatbufferOperation(
           && context.error.operations.size()
                  >= std::min<size_t>(60, context.limits.maxPatchDepth))) {
     context.at(*requestString, fbrequest::ErrorCode::ResourceLimit,
-               "operation count or nesting limit exceeded");
+               context.operations > context.limits.maxOperations
+                   ? fbrequest::detail::kOperationLimit
+                   : fbrequest::detail::kPatchLimit);
     return std::nullopt;
   }
   auto path = *requestString;
@@ -454,8 +456,8 @@ std::expected<fbrequest::Request, fbrequest::Error> fbrequest::parse(
   auto size = fbb.GetSize();
 
   if (size > limits.maxRequestBytes)
-    return std::unexpected(Error{ErrorCode::ResourceLimit,
-                                 "serialized request exceeds byte limit"});
+    return std::unexpected(
+        Error{ErrorCode::ResourceLimit, detail::kRequestBytes});
   auto result = Request::fromBytes(ByteBuffer(buffer, buffer + size));
   if (!result) return std::unexpected(std::move(result.error()));
   if (auto check = checkRequestLimits(schema, result->view(), limits); !check)

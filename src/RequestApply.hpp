@@ -20,6 +20,11 @@ std::expected<const reflection::Object*, Error> validatePath(
     const reflection::Schema* schema, const reflection::Object* scope,
     Operation operation, std::span<const uint32_t> path,
     size_t* tableDepth = nullptr, std::string* spelling = nullptr);
+inline constexpr char kOperationLimit[] = "request exceeds operation limit";
+inline constexpr char kPathLimit[] = "request exceeds path depth limit";
+inline constexpr char kPatchLimit[] = "request exceeds patch depth limit";
+inline constexpr char kRequestBytes[] = "request exceeds byte limit";
+
 // Charge one node against the remaining operations and payload bytes.
 // Path and patch depth apply independently to each branch.
 std::optional<Error> chargeOperation(Limits& remaining, size_t pathDepth,
