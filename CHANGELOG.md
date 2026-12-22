@@ -199,9 +199,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Bound verification of request maps and vectors with shared FlexBuffers
-  children. Highly shared request payloads can now return `InvalidValue`.
-  Embedded FlexBuffers fields retain the document verifier's existing rules.
+- Verify FlexBuffers in linear time. Request payloads, embedded
+  `(flexbuffer)` fields in documents and table payloads, and builder
+  output share one verifier. A shared child counts each time it is used
+  towards a limit of one map or vector entry per encoded byte, so payloads
+  that share wide vectors many times now fail with `InvalidValue`, or fail
+  `verifyBuffer` for documents. Shared strings, keys and typed vectors are
+  not limited, and the 64-level nesting limit is unchanged.
 
 - Reject malformed FlexBuffers maps with unequal key and value counts.
   Describing them could crash and edits could silently drop values.

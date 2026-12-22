@@ -172,8 +172,7 @@ struct detail::ValueEncoder {
     // The wire verifier also counts nested vectors, including scalar
     // spans emitted without a recursive call. Check before publication.
     if (std::holds_alternative<Value::OwnedComposite>(input.data_)
-        && !flexbuffers::VerifyBuffer(b.GetBuffer().data(),
-                                      b.GetBuffer().size()))
+        && !detail::verifyFlexBuffer(b.GetBuffer()))
       return false;
     // Keep the operation kind through conversion. Struct inserts require
     // complete images, unlike a put that merges selected members.

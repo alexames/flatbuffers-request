@@ -85,8 +85,8 @@ inline bool valueFits(const reflection::Schema& schema,
 // The caller keeps the aligned input alive while using the reference.
 inline std::optional<flexbuffers::Reference> verifiedFlex(
     std::span<const uint8_t> bytes) {
-  assert(bytes.empty() || isPayloadAligned(bytes));
-  return RequestFlexVerifier{}.verify(bytes);
+  if (bytes.empty() || !verifyFlexBuffer(bytes)) return std::nullopt;
+  return payloadFlexRoot(bytes);
 }
 
 template <class Fits>
