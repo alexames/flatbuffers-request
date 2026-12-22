@@ -169,7 +169,8 @@ payload into that image, and pushes it inline.
   (`put scalars.i32_array[3] 9`) or whole (`put scalars.i32_array [7, 8]`,
   leaving the elements the payload does not reach). An array cannot grow or
   shrink, so a payload longer than `N` is refused.
-- **A struct put writes what its payload names, or is refused.** A map
+- **A struct put writes what its payload names, or is refused.** Each
+  declared member may appear at most once, including in nested maps. A map
   naming no member (`put scalars {}`), or naming any member the struct does
   not declare (`put scalars {"i8": 1, "zzz": 2}`), an empty array, an array
   longer than its length, and any of these as the value of a member a map
@@ -331,7 +332,10 @@ elements. Two more cannot be kept by a copy that rebuilds tables field by
 field from the schema: a discriminant stored without the union it names,
 which the builders write only beside its value, and a field at a vtable
 offset the schema does not declare. A request that would copy any of these
-is `Refused` before anything is built. Indexed puts and inserts also refuse
+is `Refused` before anything is built. The text parser checks replacement
+tables for copy fidelity, including nested tables and list elements, and
+reports `InvalidValue` for orphaned tags. Application still checks tables
+in requests constructed elsewhere. Indexed puts and inserts also refuse
 a nonempty union tag vector without its values, even for a single tag at
 the requested index. Empty tags can grow alongside a new values vector.
 One that does not copy it -- a delete of the union, the element or a table

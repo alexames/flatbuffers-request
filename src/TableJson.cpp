@@ -23,7 +23,6 @@ struct TableTokens {
   using Value = flexbuffers::Reference;
 
   bool restoreFloats = false;
-  bool embeddedBytes = false;
 
   // Validate first. Only touch verified bytes when restoring float values.
   bool object(const reflection::Object& def, Value token,
@@ -60,13 +59,6 @@ struct TableTokens {
       }
       if (list) {
         if (!isList(value)) return false;
-        if (kind == reflection::UByte && !embeddedBytes) {
-          fbrequest::layout::attributeValue(field, "nested_flatbuffer",
-                                            embeddedBytes);
-          if (!embeddedBytes)
-            fbrequest::layout::attributeValue(field, "flexbuffer",
-                                              embeddedBytes);
-        }
         auto elements = value.AsVector();
         if (kind == reflection::Union
             && (!isList(tags) || tags.AsVector().size() != elements.size()))
@@ -146,10 +138,7 @@ struct TableTokens {
           const auto value = token.AsDouble();
           if (std::abs(value) >= 0x1p53) {
             restoreFloats = true;
-            if (data)
-              flatbuffers::WriteScalar(
-                  data, token.IsInt() ? static_cast<float>(token.AsInt64())
-                                      : static_cast<float>(token.AsUInt64()));
+            if (data) flatbuffers::WriteScalar(data, asFloat32(token));
           }
         }
         if (token.IsFloat() && std::isnan(token.AsDouble())
@@ -204,9 +193,10 @@ bool TableParser::parse(const reflection::Object& root, std::string_view text) {
   TableTokens check{schema};
   if (!check.object(root, value) || !parser.ParseJson(text.data()))
     return false;
-  if (!check.restoreFloats && !check.embeddedBytes) return true;
+  // Apply the same structural and copy-fidelity checks as Value::table.
+  // ParseJson can store a nonempty union tag without a matching value.
   auto* data = parser.builder_.GetBufferPointer();
-  if (!verifyTableStructure(&schema, &root, {data, parser.builder_.GetSize()}))
+  if (!verifyTableBuffer(&schema, &root, {data, parser.builder_.GetSize()}, {}))
     return false;
   return !check.restoreFloats
          || check.object(root, value,

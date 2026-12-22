@@ -150,7 +150,7 @@ std::array<uint8_t, 8> scalarBytes(flexbuffers::Reference value,
       store(value.AsUInt64());
       break;
     case reflection::Float:
-      store(value.AsFloat());
+      store(asFloat32(value));
       break;
     case reflection::Double:
       store(value.AsDouble());

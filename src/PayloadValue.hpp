@@ -25,6 +25,14 @@ inline bool isList(flexbuffers::Reference value) {
 // finite float it does not round to infinity; a float64 any number.
 bool scalarFits(flexbuffers::Reference value, reflection::BaseType type);
 
+// Convert at the destination width. AsFloat converts integers via double,
+// which loses information just beyond a float midpoint.
+inline float asFloat32(flexbuffers::Reference value) {
+  if (value.IsInt()) return static_cast<float>(value.AsInt64());
+  if (value.IsUInt()) return static_cast<float>(value.AsUInt64());
+  return value.AsFloat();
+}
+
 // The bytes of `value` as a scalar of `type`, in the first GetTypeSize(type)
 // of the array. `value` must fit (see scalarFits).
 std::array<uint8_t, 8> scalarBytes(flexbuffers::Reference value,
