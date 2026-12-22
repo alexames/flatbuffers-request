@@ -621,6 +621,7 @@ bool writeStructMap(const reflection::Schema* schema,
                     std::span<uint8_t> image, flexbuffers::Map map) {
   const auto keys = map.Keys();
   const auto values = map.Values();
+  // Bound duplicate checks by the number of declared members.
   if (!keys.size() || keys.size() > structDef->fields()->size()) return false;
   StructMembers members(*structDef);
   for (size_t i = 0; i < keys.size(); i++) {

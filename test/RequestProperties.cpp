@@ -736,6 +736,10 @@ TEST(RequestProperties, RejectsRepeatedMembersInWireMerges) {
                                        matcher_test::CreateTestSchema(source));
   const ByteBuffer input(source.GetBufferPointer(),
                          source.GetBufferPointer() + source.GetSize());
+  auto stored = edit(schema, input,
+                     "patch {put scalars.i32 7; put nested.inner.a 8; put "
+                     "struct_vector[0].i32 9}");
+  ASSERT_TRUE(stored);
   for (std::string_view name : {"scalars", "nested", "struct_vector[0]"}) {
     SCOPED_TRACE(name);
     auto path = resolvePath(schema, name);
@@ -768,6 +772,11 @@ TEST(RequestProperties, RejectsRepeatedMembersInWireMerges) {
     for (auto view : {*request, *replay}) {
       EXPECT_FALSE(describe(schema, view));
       EXPECT_FALSE(edit(schema, input, view));
+      auto document = *stored;
+      auto changed = editInPlace(schema, document, view);
+      ASSERT_TRUE(changed);
+      EXPECT_FALSE(*changed);
+      EXPECT_EQ(document, *stored);
       flatbuffers::FlatBufferBuilder dest;
       auto result = tryApplyRequest(
           dest, schema, *flatbuffers::GetAnyRoot(input.data()), view);

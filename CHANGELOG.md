@@ -101,6 +101,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   omit it for the default. Retaining the boolean overload would let
   `{}` select the boolean and bypass `CopyOptions`.
 
+- Replay refuses struct maps naming the same member twice, including
+  nested maps in raw and bound requests. Previously a partial edit could
+  store the last value and describe the map as text that failed to parse.
+
 - A malformed FlexBuffers payload in a replayed put can now return
   `InvalidValue` from checked edits. Callers handling `Refused` should
   handle this code too. Low-level `tryApplyRequest` still returns `Refused`.
