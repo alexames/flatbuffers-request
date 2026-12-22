@@ -1084,6 +1084,55 @@ TEST(RequestValidation,
   EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
 }
 
+TEST(RequestValidation, RejectsMismatchedNestedMapCountsBeforeWriting) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("struct Pair { x:int; y:int; } struct S { p:Pair; } table R "
+                   "{ n:int; s:S; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{n:1,s:{p:{x:1,y:2}}}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto valid = parse(schema, "patch {put n 5; patch {put s {p:{x:7,y:8}}}}");
+  ASSERT_TRUE(valid);
+  auto bytes = std::move(*valid).release();
+  const auto* outer = wire::GetRequest(bytes.data())->operation_as_Patch();
+  const auto* inner = static_cast<const wire::Patch*>(outer->updates()->Get(1));
+  const auto* payload =
+      static_cast<const wire::Put*>(inner->updates()->Get(0))->payload();
+  // In this small map the one-byte key count follows the two C strings.
+  // Keep both values, but make the key vector expose just the first key.
+  const ByteBuffer marker{'x', 0, 'y', 0, 2};
+  auto data =
+      std::span{bytes}.subspan(payload->data() - bytes.data(), payload->size());
+  auto keys = std::ranges::search(data, marker);
+  ASSERT_FALSE(keys.empty());
+  keys.back() = 1;
+  auto request = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(request);
+  auto document = input;
+  const auto check = [](const auto& result) {
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+    EXPECT_EQ(result.error().path, "s");
+    EXPECT_EQ(result.error().operations, (std::vector<size_t>{1, 0}));
+  };
+  check(describe(schema, *request));
+  check(validate(schema, *request));
+  check(edit(schema, input, *request));
+  check(editInPlace(schema, document, *request));
+  EXPECT_EQ(document, input);
+  flatbuffers::FlatBufferBuilder builder;
+  EXPECT_EQ(tryApplyRequest(builder, schema,
+                            *flatbuffers::GetAnyRoot(input.data()), *request)
+                .outcome,
+            ApplyOutcome::Refused);
+  EXPECT_EQ(builder.GetSize(), 0u);
+}
+
 TEST(RequestValidation, MatchesEditForWireWritesAndFailureOrder) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

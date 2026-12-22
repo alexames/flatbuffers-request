@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased] — 0.7.0
 
+### Fixed
+
+- Reject malformed FlexBuffers maps with unequal key and value counts
+  before applying or describing a request.
+
 ### Added
 
 - `validate(schema, request, limits)` checks request paths and payloads

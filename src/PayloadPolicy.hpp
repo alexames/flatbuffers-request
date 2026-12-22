@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
-#include <optional>
+#include <expected>
 #include <span>
 #include <vector>
 
@@ -81,12 +81,29 @@ inline bool valueFits(const reflection::Schema& schema,
                         inserting);
 }
 
+// The wire verifier bounds depth and verifies each vector separately,
+// but a map also needs exactly one key for each value. Only maps and
+// untyped vectors can contain further maps.
+inline bool validMapSizes(flexbuffers::Reference value) {
+  if (!value.IsMap() && value.GetType() != flexbuffers::FBT_VECTOR) return true;
+  const auto values = value.AsVector();
+  if (value.IsMap() && value.AsMap().Keys().size() != values.size())
+    return false;
+  for (size_t i = 0; i < values.size(); ++i)
+    if (!validMapSizes(values[i])) return false;
+  return true;
+}
+
+enum class FlexFailure { Encoding, MapSize };
+
 // The caller keeps the aligned input alive while using the reference.
-inline std::optional<flexbuffers::Reference> verifiedFlex(
+inline std::expected<flexbuffers::Reference, FlexFailure> verifiedFlex(
     std::span<const uint8_t> bytes) {
   if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
-    return std::nullopt;
-  return payloadFlexRoot(bytes);
+    return std::unexpected(FlexFailure::Encoding);
+  auto root = payloadFlexRoot(bytes);
+  if (!validMapSizes(root)) return std::unexpected(FlexFailure::MapSize);
+  return root;
 }
 
 template <class Fits>
