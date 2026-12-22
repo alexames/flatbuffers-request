@@ -726,9 +726,6 @@ bool wellFormed(const reflection::Schema* schema,
   if (!result && error) *error = std::move(result.error());
   return result.has_value();
 }
-}  // namespace fbrequest::detail
-
-namespace fbrequest {
 std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                               RequestView request,
                                               const Limits& limits) {
@@ -752,4 +749,4 @@ std::expected<void, Error> detail::chargeRequest(
   return check;
 }
 
-}  // namespace fbrequest
+}  // namespace fbrequest::detail

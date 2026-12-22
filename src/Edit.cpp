@@ -1,3 +1,5 @@
+#include "fbrequest/Edit.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -5,7 +7,9 @@
 #include "ElementIndex.hpp"
 #include "RequestApply.hpp"
 #include "TableCopy.hpp"
-#include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/Buffer.hpp"
+#include "fbrequest/Inspect.hpp"
+#include "fbrequest/Parse.hpp"
 
 namespace fbrequest {
 namespace {
@@ -13,7 +17,7 @@ namespace {
 // deletion removed its target and every insert shifted exactly one suffix.
 void trackChanges(const reflection::Schema& schema,
                   const reflection::Object* scope, Operation operation,
-                  const void* data, IndexChanges* changes) {
+                  const void* data, detail::IndexChanges* changes) {
   if (operation == Operation::Put && changes->children.empty()
       && changes->shifts.empty())
     return;
@@ -65,21 +69,24 @@ void trackChanges(const reflection::Schema& schema,
 
 static std::expected<void, Error> buildEdit(
     flatbuffers::FlatBufferBuilder& destination, DocumentView view,
-    RequestView request, EditOptions options, BuilderBudget* storage) try {
+    RequestView request, EditOptions options,
+    detail::BuilderBudget* storage) try {
   const auto& schema = view.schema();
   const auto source = view.bytes();
-  if (auto check = checkRequestLimits(schema, request, options.limits); !check)
+  if (auto check = detail::checkRequestLimits(schema, request, options.limits);
+      !check)
     return std::unexpected(std::move(check.error()));
   destination.Clear();
   std::optional<Error> failure;
-  VectorUsage usage{options.limits.maxOutputBytes};
-  const VectorLimit limit{std::min<uint64_t>(options.limits.maxVectorBytes,
-                                             options.limits.maxOutputBytes),
-                          &usage};
-  auto applied = tryApplyRequestGrowingWithin(
+  detail::VectorUsage usage{options.limits.maxOutputBytes};
+  const detail::VectorLimit limit{
+      std::min<uint64_t>(options.limits.maxVectorBytes,
+                         options.limits.maxOutputBytes),
+      &usage};
+  auto applied = detail::tryApplyRequestGrowingWithin(
       destination, &schema, flatbuffers::GetAnyRoot(source.data()),
-      &request.serialized(), options.useStringPooling, kLargestGrownVectorBytes,
-      &failure, &limit, storage);
+      &request.serialized(), options.useStringPooling,
+      detail::kLargestGrownVectorBytes, &failure, &limit, storage);
   if (applied.outcome != ApplyOutcome::Applied || usage.exceeded) {
     if (!failure) failure = detail::applicationError(applied.outcome);
     if (usage.pastEnd) {
@@ -96,12 +103,12 @@ static std::expected<void, Error> buildEdit(
   if (destination.GetSize() > options.limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
-  IndexChanges changes;
+  detail::IndexChanges changes;
   trackChanges(schema, schema.root_table(), request.operation(),
                request.serialized().operation(), &changes);
-  OutputChecks output{flatbuffers::GetAnyRoot(source.data()),
-                      changes.children.empty() ? nullptr : &changes};
-  if (!verifyTableStructure(
+  detail::OutputChecks output{flatbuffers::GetAnyRoot(source.data()),
+                              changes.children.empty() ? nullptr : &changes};
+  if (!detail::verifyTableStructure(
           &schema, schema.root_table(),
           {destination.GetBufferPointer(), destination.GetSize()}, {},
           &output)) {
@@ -116,7 +123,7 @@ static std::expected<void, Error> buildEdit(
         Error{ErrorCode::Refused,
               "changed vector keys must be in nondecreasing order"});
   return {};
-} catch (BuilderBudget::Exceeded& failure) {
+} catch (detail::BuilderBudget::Exceeded& failure) {
   Error error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"};
   error.operations = std::move(failure.operations);
   detail::locateError(view.schema(), request, error);
@@ -143,7 +150,7 @@ std::expected<DocumentView, Error> editInto(
                                  "source and destination must be independent"});
   // A caller's builder may have an arbitrary allocator and retained capacity.
   // Publish a bounded build only after the completed bytes pass verification.
-  BuilderBudget storage(options.limits);
+  detail::BuilderBudget storage(options.limits);
   flatbuffers::FlatBufferBuilder staged(1024, storage.active());
   auto& builder = storage.active() ? staged : destination;
   auto result = buildEdit(builder, view, request, options, storage.active());
@@ -168,7 +175,7 @@ std::expected<ByteBuffer, Error> edit(const reflection::Schema& schema,
 
 std::expected<ByteBuffer, Error> edit(DocumentView source, RequestView request,
                                       EditOptions options) {
-  BuilderBudget storage(options.limits);
+  detail::BuilderBudget storage(options.limits);
   flatbuffers::FlatBufferBuilder dest(1024, storage.active());
   auto result = buildEdit(dest, source, request, options, storage.active());
   if (!result) return std::unexpected(std::move(result.error()));

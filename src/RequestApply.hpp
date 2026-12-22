@@ -1,19 +1,24 @@
 #pragma once
 #include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
 
-#include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/Apply.hpp"
+#include "fbrequest/Error.hpp"
+#include "fbrequest/Limits.hpp"
+#include "fbrequest/RequestTypes.hpp"
 
 // Internal to the library; not part of the installed public headers. The
 // function below is an external symbol of the library all the same, reached
 // only by code that includes this header from src/, which the tests do to
 // name a bound small enough to reach.
 
+namespace fbrequest::detail {
 struct VectorLimit;
 class BuilderBudget;
 
-namespace fbrequest {
-
-namespace detail {
 // Validate offsets relative to a patch scope. A successful result names
 // the target object, or nullptr for a non-object endpoint.
 std::expected<const reflection::Object*, Error> validatePath(
@@ -43,7 +48,6 @@ inline Error applicationError(ApplyOutcome outcome) {
             "the input does not store what the request deletes"};
   return {ErrorCode::Refused, "the request cannot be applied faithfully"};
 }
-}  // namespace detail
 
 std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
                                               RequestView request,
@@ -72,4 +76,4 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
     uint64_t largestGrownVectorBytes, std::optional<Error>* error = nullptr,
     const VectorLimit* limit = nullptr, BuilderBudget* storage = nullptr);
 
-}  // namespace fbrequest
+}  // namespace fbrequest::detail

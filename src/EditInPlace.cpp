@@ -7,7 +7,8 @@
 #include "ApplyInternal.hpp"
 #include "RequestApply.hpp"
 #include "TableCopy.hpp"
-#include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/Edit.hpp"
+#include "fbrequest/Inspect.hpp"
 #include "flatbuffers/flexbuffers.h"
 
 // Overwrite stored scalars and structs where they lie instead of rebuilding.
@@ -143,7 +144,7 @@ class InPlacePlan {
       pending.pop_back();
       // A rebuild refuses what it cannot copy, such as fields a newer schema
       // declares, so a write in place leaves those documents to it.
-      if (!::copiesFaithfully(&schema_, object, table, nullptr, false))
+      if (!detail::copiesFaithfully(&schema_, object, table, nullptr, false))
         return false;
       const auto* base = reinterpret_cast<const uint8_t*>(table);
       const auto* vtable = table->GetVTable();
@@ -283,8 +284,8 @@ class InPlacePlan {
 
   bool scalar(const uint8_t* at, reflection::BaseType kind,
               flexbuffers::Reference value) {
-    if (!::scalarFits(value, kind)) return false;
-    const auto bytes = ::scalarBytes(value, kind);
+    if (!detail::scalarFits(value, kind)) return false;
+    const auto bytes = detail::scalarBytes(value, kind);
     const auto size = flatbuffers::GetTypeSize(kind);
     return plan(at, {bytes.begin(), bytes.begin() + size});
   }
@@ -316,10 +317,10 @@ class InPlacePlan {
                    bool element) {
     if (writesKey(def, path)) return false;
     auto image = current(at, def.bytesize());
-    const bool written =
-        element
-            ? ::writeStructElementPayload(&schema_, &def, image, path, value)
-            : ::writeStructPayload(&schema_, &def, image, path, value);
+    const bool written = element ? detail::writeStructElementPayload(
+                                       &schema_, &def, image, path, value)
+                                 : detail::writeStructPayload(
+                                       &schema_, &def, image, path, value);
     return written && plan(at, std::move(image));
   }
 
@@ -429,7 +430,7 @@ std::expected<bool, Error> editInPlace(const reflection::Schema& schema,
   const std::span<const uint8_t> bytes(document.data(), document.size());
   auto view = DocumentView::fromBytes(schema, bytes);
   if (!view) return std::unexpected(std::move(view.error()));
-  if (auto check = checkRequestLimits(schema, request, limits); !check)
+  if (auto check = detail::checkRequestLimits(schema, request, limits); !check)
     return std::unexpected(std::move(check.error()));
   if (std::optional<Error> invalid;
       !detail::wellFormed(&schema, schema.root_table(), request.operation(),

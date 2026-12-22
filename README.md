@@ -10,15 +10,7 @@ patch player { put name "Aria" ; delete title }
 delete inventory[3]
 ```
 
-> Status: **0.7.0 development**, extracted from the [Composer](https://github.com/alexames) engine's editor. Tables, vectors, unions, strings, scalars, enums and structs are supported, including fixed-size arrays of scalars inside a struct and vectors of structs, edited by member, by element or whole (see [CHANGELOG.md](CHANGELOG.md)).
-
-## Migrating from 0.6
-
-The 0.7 C++ API removes deprecated entry points and the global
-`serialized` alias. Rebuild callers and use `fbrequest::wire` for generated
-types. The request and replay wire formats are unchanged. See the
-[migration guide](docs/api.md#migrating-from-06) for replacements and
-the new checked path, text splitting, request loading, copy and edit results.
+> **0.7.0 is in development.** The library supports tables, vectors, unions, strings, scalars, enums and structs. You can edit fixed-size scalar arrays inside structs and vectors of structs by member, by element or as a whole. See the [changelog](CHANGELOG.md).
 
 ## Install (vcpkg)
 
