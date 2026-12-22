@@ -570,6 +570,14 @@ PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
   size_t tablesLeft = limits.max_tables - 2;
   if (!fitsEnvelope(child.updates_, limits.max_depth - 2, tablesLeft))
     return fail({ErrorCode::InvalidRequest, "invalid request"});
+  // The charges made while building are a lower bound. Only serializing the
+  // child tells whether it meets its own byte limit.
+  if (child.maxBytes_ < Limits{}.maxRequestBytes) {
+    if (auto finished = child.finish(); !finished) {
+      finished.error().path = child.scope_;
+      return fail(std::move(finished.error()));
+    }
+  }
   // Snapshot before modifying updates_, including when child is *this.
   wire::PatchT snapshot;
   snapshot.offsets = child.prefix_;

@@ -359,7 +359,9 @@ recursion at 60 levels to bound the parser stack, even with a higher policy.
 
 Construction uses a conservative lower bound on serialized bytes before
 retaining children. It counts payloads and minimum per-operation overhead,
-then checks the exact serialized size at `finish()`. Appended builders and
+then checks the exact serialized size at `finish()`. Appending a builder
+that has its own byte limit checks that child's exact size too, even if the
+parent has a larger limit or none. Appended builders and
 views are inspected before copying their contents. Values already own their
 inputs. Path resolution, payload encoding and final serialization can allocate
 scratch space before the exact byte count is known. Output, vector growth,

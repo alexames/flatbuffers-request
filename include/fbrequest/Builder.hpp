@@ -141,6 +141,8 @@ class PatchBuilder {
   // begin with the scope. Match raw requests to the same schema before use.
   PatchBuilder& append(RequestView request);
   // Snapshot another builder as one nested operation using the same schema.
+  // A child whose own finish would fail, its request byte limit included,
+  // fails here too, whatever this builder's limits.
   PatchBuilder& append(const PatchBuilder& child);
   [[nodiscard]] std::expected<Request, Error> finish() const;
 

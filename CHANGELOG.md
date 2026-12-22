@@ -210,6 +210,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   strings, keys or key vectors. Without shared keys, hundreds of empty
   keys in a row can now fail. The 64-level nesting limit is unchanged.
 
+- `PatchBuilder::append` accepted a child builder over its own
+  `maxRequestBytes`, though the child's `finish()` would fail. It now fails
+  with the same `ResourceLimit`.
+
 - Reject malformed FlexBuffers maps with unequal key and value counts.
   Describing them could crash and edits could silently drop values.
   `editInPlace` now returns `InvalidValue` for malformed payloads it decodes,

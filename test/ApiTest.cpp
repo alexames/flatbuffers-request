@@ -2607,6 +2607,39 @@ TEST(PatchComposition, SharesTheConstructionBudgetAcrossStructElements) {
   EXPECT_EQ(unlimited.error().code, ErrorCode::InvalidValue);
 }
 
+TEST(PatchComposition, ChildrenKeepTheirOwnByteLimit) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse("table Root { x:string; a:Root; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto child = [&](std::optional<Limits> limits) {
+    return PatchBuilder(schema, "a", limits).put("x", std::string(40, 'x'));
+  };
+  const auto exact = child({}).finish()->bytes().size();
+  for (const auto& parentLimits :
+       {std::optional<Limits>{}, std::optional{Limits{}}}) {
+    Limits limits;
+    limits.maxRequestBytes = exact;
+    EXPECT_TRUE(
+        PatchBuilder(schema, {}, parentLimits).append(child(limits)).finish());
+    // The payload still fits, so only the finished size exceeds the limit.
+    --limits.maxRequestBytes;
+    const auto small = child(limits);
+    ASSERT_FALSE(small.finish());
+    auto result = PatchBuilder(schema, {}, parentLimits)
+                      .put("x", "first")
+                      .append(small)
+                      .remove("bad")
+                      .finish();
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(result.error().message, small.finish().error().message);
+    EXPECT_EQ(result.error().operations, std::vector<size_t>{1});
+    EXPECT_EQ(result.error().path, "a");
+  }
+}
+
 TEST(PatchComposition, ChecksLimitsBeforeAndAfterPayloadEncoding) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:string; n:int; } root_type Root;"));
