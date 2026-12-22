@@ -598,16 +598,33 @@ const reflection::Field* structFieldAtOffset(
   return nullptr;
 }
 
+// A verified wire map may still name the same member twice. Check field
+// identity independently of the order in which its keys were encoded.
+class StructMembers {
+ public:
+  explicit StructMembers(const reflection::Object& def) : def_(def) {}
+  const reflection::Field* take(const char* key) {
+    const auto* field = def_.fields()->LookupByKey(key);
+    if (!field || std::ranges::find(named_, field->offset()) != named_.end())
+      return nullptr;
+    named_.push_back(field->offset());
+    return field;
+  }
+
+ private:
+  const reflection::Object& def_;
+  std::vector<uint16_t> named_;
+};
+
 bool writeStructMap(const reflection::Schema* schema,
                     const reflection::Object* structDef,
                     std::span<uint8_t> image, flexbuffers::Map map) {
   const auto keys = map.Keys();
   const auto values = map.Values();
-  if (keys.size() == 0) {
-    return false;
-  }
+  if (!keys.size() || keys.size() > structDef->fields()->size()) return false;
+  StructMembers members(*structDef);
   for (size_t i = 0; i < keys.size(); i++) {
-    const auto* fieldDef = structDef->fields()->LookupByKey(keys[i].AsKey());
+    const auto* fieldDef = members.take(keys[i].AsKey());
     if (fieldDef == nullptr) {
       return false;
     }
@@ -635,16 +652,10 @@ bool writeWholeStruct(const reflection::Schema* schema,
   if (keys.size() != fields->size()) {
     return false;
   }
-  // Each member of a struct is at an offset of its own, so a key named twice
-  // is caught by its member's offset.
-  auto named = std::vector<uint16_t>{};
+  StructMembers members(*structDef);
   for (size_t i = 0; i < keys.size(); i++) {
-    const auto* fieldDef = fields->LookupByKey(keys[i].AsKey());
-    if (fieldDef == nullptr or fieldDef->offset() >= image.size()
-        or std::ranges::find(named, fieldDef->offset()) != named.end()) {
-      return false;
-    }
-    named.push_back(fieldDef->offset());
+    const auto* fieldDef = members.take(keys[i].AsKey());
+    if (!fieldDef || fieldDef->offset() >= image.size()) return false;
     const auto at = image.subspan(fieldDef->offset());
     const auto* type = fieldDef->type();
     const auto member = values[i];
