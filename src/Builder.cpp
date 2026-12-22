@@ -147,7 +147,7 @@ std::expected<Update, Error> makeUpdate(const reflection::Schema& schema,
                                         std::string_view name,
                                         const Value* value,
                                         bool inserting = false) {
-  auto path = resolvePathChecked(schema, name);
+  auto path = resolvePath(schema, name);
   if (!path) return std::unexpected(std::move(path.error()));
   return makeUpdate(*path, value, {}, inserting);
 }
@@ -160,11 +160,8 @@ std::expected<Request, Error> finishRequest(
   if (b.GetSize() > maxBytes)
     return std::unexpected(Error{ErrorCode::ResourceLimit,
                                  "serialized request exceeds byte limit"});
-  auto req = Request::fromBytes(
+  return Request::fromBytes(
       ByteBuffer(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()));
-  if (!req)
-    return std::unexpected(Error{ErrorCode::InvalidRequest, "invalid request"});
-  return std::move(*req);
 }
 std::expected<Request, Error> single(std::expected<Update, Error> update,
                                      std::string_view name) {
@@ -301,7 +298,7 @@ PatchBuilder::PatchBuilder(const reflection::Schema& schema,
     if (error_) return;
   }
   if (scope.empty()) return;
-  auto path = resolvePathChecked(schema, scope);
+  auto path = resolvePath(schema, scope);
   if (!path) {
     error_ = std::move(path.error());
     return;
@@ -325,7 +322,7 @@ PatchBuilder& PatchBuilder::add(std::string_view path, const Value* value,
   auto full = scope_;
   if (!full.empty()) full += '.';
   full.append(path);
-  auto resolved = resolvePathChecked(*schema_, full);
+  auto resolved = resolvePath(*schema_, full);
   if (!resolved) {
     auto error = std::move(resolved.error());
     const auto prefix = full.size() - path.size();

@@ -278,8 +278,6 @@ bool tableText(TableParser& parser, const reflection::Schema& schema,
       || !parser.parse(def, std::string_view(out.value).substr(start)))
     return false;
   auto rebuilt = parser.bytes();
-  if (!verifyTableBuffer(&schema, &def, {rebuilt.data(), rebuilt.size()}, {}))
-    return false;
   auto a = normalized(schema, def, bytes.data(), out.budget);
   auto b = normalized(schema, def, rebuilt.data(), out.budget);
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
@@ -348,10 +346,11 @@ std::expected<RequestDescription, Error> describeOperation(
     prefix += result.path;
   }
   if (type == Operation::Put || type == Operation::Insert) {
-    auto path = resolvePath(schema, prefix);
-    if (!path || result.path.empty())
+    if (result.path.empty())
       return std::unexpected(
           Error{ErrorCode::InvalidPath, "put needs a named target"});
+    auto path = resolvePath(schema, prefix);
+    if (!path) return std::unexpected(std::move(path.error()));
     if (!writeText(parser, *path, type, op, out)) {
       Error error{
           ErrorCode::InvalidValue,
