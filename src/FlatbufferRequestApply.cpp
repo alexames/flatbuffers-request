@@ -32,12 +32,9 @@ fbrequest::ApplyResult fbrequest::detail::tryApplyRequestGrowingWithin(
   if (!schema || !schema->root_table() || schema->root_table()->is_struct()
       || !sourceTable || !request)
     return {};
-  // Rebuild in order where a table may outgrow its vtable, so the failure
-  // names the operation that caused it.
-  const BuildOptions build{
-      useStringPooling,
-      mode == detail::PatchMode::Optimized && !mayExceedTableSize(*schema),
-      storage, tableSlack};
+  const BuildOptions build{useStringPooling,
+                           mode == detail::PatchMode::Optimized, storage,
+                           tableSlack};
   const auto* rootTableDef = schema->root_table();
   layout::FieldIndex lookup;
   if (not wellFormed(lookup, schema, rootTableDef, request->operation_type(),
@@ -114,7 +111,7 @@ fbrequest::ApplyResult fbrequest::tryApplyRequest(
           kLargestGrownVectorBytes, nullptr, nullptr, nullptr,
           PatchMode::Optimized, kTrialTableSlack);
       if (result.outcome != ApplyOutcome::Applied) return {0, result.outcome};
-    } catch (const BuilderBudget::Exceeded&) {
+    } catch (const TableTooWide&) {
       return {0, ApplyOutcome::Refused};
     }
   }
@@ -149,7 +146,7 @@ flatbuffers::Offset<const Table*> fbrequest::tryCopyTable(
       FlatBufferBuilder trial;
       copyTableDeep(trial, &schema, schema.root_table(), table,
                     {.pool = useStringPooling, .tableSlack = kTrialTableSlack});
-    } catch (const BuilderBudget::Exceeded&) {
+    } catch (const TableTooWide&) {
       return 0;
     }
   }
@@ -184,9 +181,10 @@ std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});
   const auto* bytes = builder.GetBufferPointer();
   return ByteBuffer(bytes, bytes + builder.GetSize());
-} catch (const BuilderBudget::Exceeded& failure) {
-  return std::unexpected(Error{ErrorCode::ResourceLimit,
-                               failure.message
-                                   ? failure.message
-                                   : "builder storage exceeds byte limit"});
+} catch (const TableTooWide& failure) {
+  return std::unexpected(
+      Error{ErrorCode::ResourceLimit, tableSizeError(*failure.table)});
+} catch (const BuilderBudget::Exceeded&) {
+  return std::unexpected(
+      Error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"});
 }

@@ -19,10 +19,8 @@ namespace fbrequest::detail {
 // capacity until the last use, even when the next builder is already live.
 class BuilderBudget final : public flatbuffers::Allocator {
  public:
-  // Also thrown by endTable, which names its own limit in `message`.
   struct Exceeded {
     std::vector<size_t> operations;
-    const char* message = nullptr;
   };
 
   explicit BuilderBudget(const fbrequest::Limits& limits)

@@ -288,6 +288,11 @@ if(FBREQUEST_BUILD_TESTS)
               GTest::gmock_main
   )
 
+  # Debug template instantiations exceed the default COFF section limit.
+  if(MSVC)
+    target_compile_options(FlatbufferRequestTest PRIVATE /bigobj)
+  endif()
+
   # Compile private headers in isolation, as for the installed examples.
   file(GLOB private_headers CONFIGURE_DEPENDS
        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")

@@ -124,12 +124,21 @@ static std::expected<void, Error> buildEdit(
         Error{ErrorCode::Refused,
               "changed vector keys must be in nondecreasing order"});
   return {};
+} catch (detail::TableTooWide& failure) {
+  // The patch shortcuts cannot tell which operation overflowed. Repeat the
+  // patch in order, which also reports a limit the shortcut avoided.
+  if (mode == detail::PatchMode::Optimized
+      && request.operation() == Operation::Patch)
+    return buildEdit(destination, view, request, options, storage,
+                     detail::PatchMode::Sequential);
+  // Do not leave the caller's builder inside the table.
+  destination.Clear();
+  Error error{ErrorCode::ResourceLimit, detail::tableSizeError(*failure.table)};
+  error.operations = std::move(failure.operations);
+  detail::locateError(view.schema(), request, error);
+  return std::unexpected(std::move(error));
 } catch (detail::BuilderBudget::Exceeded& failure) {
-  // An oversized table leaves the caller's builder inside that table.
-  if (!storage) destination.Clear();
-  Error error{
-      ErrorCode::ResourceLimit,
-      failure.message ? failure.message : "builder storage exceeds byte limit"};
+  Error error{ErrorCode::ResourceLimit, "builder storage exceeds byte limit"};
   error.operations = std::move(failure.operations);
   detail::locateError(view.schema(), request, error);
   return std::unexpected(std::move(error));

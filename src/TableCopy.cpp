@@ -405,10 +405,47 @@ InlineLayout inlineLayout(const reflection::Schema* schema,
 }
 }  // namespace
 
-size_t widestInlineField(const reflection::Schema* schema,
-                         const reflection::Field* fieldDef) {
+std::string tableSizeError(const reflection::Object& table) {
+  return "table " + table.name()->str() + " exceeds 64 KiB of inline fields";
+}
+
+// The vtable offset, and the padding before it.
+static constexpr size_t kWidestTableHeader =
+    2 * sizeof(flatbuffers::soffset_t) - 1;
+
+// The most bytes a field takes with the worst padding before it.
+static size_t widestInlineField(const reflection::Schema* schema,
+                                const reflection::Field* fieldDef) {
   const auto [size, alignment] = inlineLayout(schema, fieldDef);
   return size + alignment - 1;
+}
+
+JsonTableSize::JsonTableSize(const reflection::Object& table)
+    // Also count the padding before the first field.
+    : grouped_(true),
+      size_(kWidestTableHeader + sizeof(flatbuffers::largest_scalar_t) - 1) {
+  if (table.attributes() != nullptr) {
+    for (const auto* attribute : *table.attributes()) {
+      if (attribute->key()->string_view() == "original_order") {
+        grouped_ = false;
+      }
+    }
+  }
+}
+
+bool JsonTableSize::add(const reflection::Schema& schema,
+                        const reflection::Field& field) {
+  const auto [size, alignment] = inlineLayout(&schema, &field);
+  size_ += size;
+  if (not grouped_) {
+    size_ += alignment - 1;
+  } else if (field.type()->base_type() == reflection::Obj
+             or isWideOffsetField(&field)) {
+    // The parser groups these by the size of an offset. Besides their own
+    // padding, they can leave the next field up to three bytes short.
+    size_ += alignment - 1 + sizeof(uoffset_t) - 1;
+  }
+  return size_ < kTableSizeLimit;
 }
 
 bool mayExceedTableSize(const reflection::Schema& schema) {
@@ -440,14 +477,14 @@ bool mayExceedTableSize(const reflection::Schema& schema) {
 }
 
 uoffset_t endTable(FlatBufferBuilder& fbb, uoffset_t start,
-                   BuildOptions build) {
+                   const reflection::Object* objectDef, BuildOptions build) {
   // EndTable aligns and pushes the vtable offset before measuring the table.
   constexpr auto kHeader = sizeof(flatbuffers::soffset_t);
   const auto size = size_t{fbb.GetSizeRelative32BitRegion() - start}
                     + flatbuffers::PaddingBytes(fbb.GetSize(), kHeader)
                     + kHeader;
   if (size + build.tableSlack >= kTableSizeLimit) {
-    throw BuilderBudget::Exceeded{{}, kTableSize};
+    throw TableTooWide(objectDef);
   }
   return fbb.EndTable(start);
 }
@@ -495,7 +532,7 @@ uoffset_t copyTableDeep(FlatBufferBuilder& fbb,
     writeInlineField(fbb, schema, fieldDef,
                      table->GetAddressOf(fieldDef->offset()));
   }
-  return endTable(fbb, start, build);
+  return endTable(fbb, start, objectDef, build);
 }
 
 }  // namespace fbrequest::detail

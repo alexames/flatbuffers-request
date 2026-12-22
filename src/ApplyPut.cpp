@@ -725,7 +725,7 @@ static uoffset_t applyRequestPut_BuildTable(
     fbb.ClearOffsets();
     return fbb.EndStruct();
   }
-  return endTable(fbb, start, build);
+  return endTable(fbb, start, tableDef, build);
 }
 
 // Rebuilds `sourceTable` with `payload` written at `path`, copying every

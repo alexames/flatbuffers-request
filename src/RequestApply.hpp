@@ -77,8 +77,8 @@ std::expected<void, Error> checkRequestLimits(const reflection::Schema& schema,
 //     in the vectors a request grows, or builds whole, together. A value
 //     above kLargestGrownVectorBytes is taken as kLargestGrownVectorBytes.
 // @param tableSlack Bytes every table must leave free below 64 KiB.
-// @return As for `tryApplyRequest`. Throws BuilderBudget::Exceeded for a table
-//     that does not fit, or a build past `storage`.
+// @return As for `tryApplyRequest`. Throws TableTooWide for a table that does
+//     not fit, and BuilderBudget::Exceeded for a build past `storage`.
 [[nodiscard]] ApplyResult tryApplyRequestGrowingWithin(
     flatbuffers::FlatBufferBuilder& fbb, const reflection::Schema* schema,
     const flatbuffers::Table* sourceTable,

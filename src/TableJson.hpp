@@ -39,8 +39,8 @@ class TableParser {
   // Input is a suffix of a NUL-terminated request. On success bytes()
   // holds a verified table that the reflection copier can preserve.
   bool parse(const reflection::Object& root, std::string_view text);
-  // Whether the last parse failed on a table that may not fit its vtable.
-  bool oversized() const { return oversized_; }
+  // The table that may not fit its vtable, if the last parse failed on one.
+  const reflection::Object* oversized() const { return oversized_; }
   auto bytes() const { return parser_->builder_.GetBufferSpan(); }
   size_t consumed() const {
     return static_cast<size_t>(parser_->BytesConsumed());
@@ -49,7 +49,7 @@ class TableParser {
  private:
   const reflection::Schema& schema_;
   bool requireEnd_;
-  bool oversized_ = false;
+  const reflection::Object* oversized_ = nullptr;
   flatbuffers::Allocator* allocator_;
   std::unique_ptr<flatbuffers::Parser> parser_;
 };

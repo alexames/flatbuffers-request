@@ -168,9 +168,9 @@ std::optional<Offset<void>> parseWrite(FlatBufferBuilder& fbb,
     payload = parseFlatbufferPut_ParsePrimitive(
         fbb, requestString, schema, *path, operation == Operation::Insert);
   }
-  if (!payload && context.tables.oversized()) {
+  if (const auto* table = context.tables.oversized(); !payload && table) {
     context.error.code = fbrequest::ErrorCode::ResourceLimit;
-    context.error.message = fbrequest::detail::kTableSize;
+    context.error.message = fbrequest::detail::tableSizeError(*table);
   }
   if (!payload) return std::nullopt;
   if (operation == Operation::Insert)

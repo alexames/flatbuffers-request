@@ -30,9 +30,9 @@ enum class ApplyOutcome : uint8_t {
   // only as it would be for an empty builder; a hand-built request can still
   // carry one.
   //
-  // Also an edit that leaves a table with 64 KiB or more of inline fields,
-  // which its vtable cannot describe. Where the schema allows such a table,
-  // up to 32 bytes below that limit are refused too.
+  // Also a request that would write any table, edited or only copied, with 64
+  // KiB or more of inline fields, which its vtable cannot describe. Tables
+  // within 32 bytes of that limit are refused too.
   //
   // A put path exceeding the default verifier depth (including the root)
   // is refused before building, even for a well-formed request.

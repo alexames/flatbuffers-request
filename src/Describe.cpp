@@ -353,6 +353,10 @@ std::expected<RequestDescription, Error> describeOperation(
       Error error{
           ErrorCode::InvalidValue,
           "invalid payload or value cannot be represented without loss"};
+      if (const auto* table = parser.oversized()) {
+        error.code = ErrorCode::ResourceLimit;
+        error.message = tableSizeError(*table);
+      }
       error.path = result.path;
       return std::unexpected(std::move(error));
     }
@@ -374,11 +378,12 @@ std::expected<RequestDescription, Error> describeOperation(
 } catch (const DescriptionLimit&) {
   return std::unexpected(
       Error{ErrorCode::ResourceLimit, "description exceeds byte limit"});
-} catch (const BuilderBudget::Exceeded& failure) {
+} catch (const TableTooWide& failure) {
+  return std::unexpected(
+      Error{ErrorCode::ResourceLimit, tableSizeError(*failure.table)});
+} catch (const BuilderBudget::Exceeded&) {
   return std::unexpected(Error{ErrorCode::ResourceLimit,
-                               failure.message
-                                   ? failure.message
-                                   : "description builder exceeds byte limit"});
+                               "description builder exceeds byte limit"});
 }
 }  // namespace
 

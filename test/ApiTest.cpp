@@ -3241,7 +3241,7 @@ struct WideTable {
         get(*resolvePath(schema(), path), bytes).value().value);
   }
 };
-constexpr std::string_view kWide = "table exceeds 64 KiB of inline fields";
+constexpr std::string_view kWide = "table Root exceeds 64 KiB of inline fields";
 }  // namespace
 
 TEST(TableSize, RefusesFieldsPastTheVtableRange) {
@@ -3361,4 +3361,197 @@ TEST(TableSize, RefusesCopiesWhosePaddingOutgrowsTheTable) {
   flatbuffers::FlatBufferBuilder builder;
   EXPECT_TRUE(tryCopyTable(builder, schema, input).IsNull());
   EXPECT_EQ(builder.GetSize(), 0u);
+}
+
+namespace {
+struct ParsedSchema {
+  flatbuffers::Parser parser;
+  explicit ParsedSchema(const std::string& text) {
+    EXPECT_TRUE(parser.Parse(text.c_str())) << parser.error_;
+    parser.Serialize();
+  }
+  const reflection::Schema& schema() const {
+    return *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  }
+};
+
+ByteBuffer emptyRoot() {
+  flatbuffers::FlatBufferBuilder b;
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(b.StartTable())));
+  return {b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize()};
+}
+}  // namespace
+
+TEST(TableSize, JsonAcceptsScalarTablesUpToTheLimit) {
+  // 8188 longs take 65508 bytes with the vtable offset, near the most fields
+  // that a 16-bit vtable size allows.
+  for (int count : {4400, 8188, 8191}) {
+    SCOPED_TRACE(count);
+    std::string fields, values;
+    for (int i = 0; i < count; ++i) {
+      const auto name = "f" + std::to_string(i);
+      fields += name + ":long;";
+      values += (i ? "," : "") + name + ":1";
+    }
+    const ParsedSchema parsed("table C { " + fields
+                              + " } table Root { c:C; } root_type Root;");
+    auto request = parse(parsed.schema(), "put c {" + values + "}");
+    if (count == 8191) {
+      ASSERT_FALSE(request);
+      EXPECT_EQ(request.error().code, ErrorCode::ResourceLimit);
+      EXPECT_EQ(request.error().message,
+                "table C exceeds 64 KiB of inline fields");
+      continue;
+    }
+    ASSERT_TRUE(request) << toString(request.error());
+    EXPECT_TRUE(describe(parsed.schema(), request->view()));
+    const auto source = emptyRoot();
+    auto result = edit(parsed.schema(), source, request->view());
+    ASSERT_TRUE(result) << toString(result.error());
+    const auto last = "c.f" + std::to_string(count - 1);
+    auto value = get(*resolvePath(parsed.schema(), last), *result);
+    ASSERT_TRUE(value);
+    EXPECT_EQ(std::get<int64_t>(value->value), 1);
+  }
+}
+
+TEST(TableSize, JsonBoundsMixedAndOriginalOrder) {
+  for (std::string attribute : {"", " (original_order)"}) {
+    for (int count : {4080, 4092, 4093, 4094, 4095, 4096}) {
+      SCOPED_TRACE(attribute + std::to_string(count));
+      const ParsedSchema parsed(
+          "struct Big { v:[long:" + std::to_string(count)
+          + "]; } struct Odd { a:ubyte; b:ubyte; c:ubyte; } table W" + attribute
+          + " { a:ubyte; b:Big; c:Odd; d:Big; e:short; f:string; g:long; } "
+            "table Root { w:W; } root_type Root;");
+      std::string big = "{v:[1";
+      for (int i = 1; i < count; ++i) big += ",1";
+      big += "]}";
+      auto request =
+          parse(parsed.schema(), "put w {a:42,b:" + big + ",c:{a:1,b:2,c:3},d:"
+                                     + big + ",e:43,f:\"x\",g:44}");
+      if (count == 4080) {
+        EXPECT_TRUE(request);
+      }
+      if (count == 4096) {
+        EXPECT_FALSE(request);
+      }
+      if (!request) {
+        EXPECT_EQ(request.error().code, ErrorCode::ResourceLimit);
+        continue;
+      }
+      const auto source = emptyRoot();
+      auto result = edit(parsed.schema(), source, request->view());
+      if (!result) {
+        EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+        continue;
+      }
+      for (auto [path, expected] :
+           {std::pair{"w.a", 42}, {"w.e", 43}, {"w.g", 44}}) {
+        auto value = get(*resolvePath(parsed.schema(), path), *result);
+        ASSERT_TRUE(value);
+        const auto* stored = std::get_if<int64_t>(&value->value);
+        EXPECT_EQ(stored
+                      ? *stored
+                      : static_cast<int64_t>(std::get<uint64_t>(value->value)),
+                  expected);
+      }
+    }
+  }
+}
+
+TEST(TableSize, UnusedWideTablesKeepPatchShortcuts) {
+  const ParsedSchema parsed(
+      "struct Big { v:[int:8192]; } table Unused { a:Big; b:Big; } "
+      "table Root { xs:[int]; u:Unused; } root_type Root;");
+  std::string text = "put xs [1";
+  for (int i = 1; i < 20000; ++i) text += ",1";
+  const auto empty = emptyRoot();
+  auto source = edit(parsed.schema(), empty, text + "]");
+  ASSERT_TRUE(source);
+  // One 80 KB document fits this budget, but not one per delete as well.
+  EditOptions options;
+  options.limits.maxBuilderBytes = 260 * 1024;
+  auto result =
+      edit(parsed.schema(), *source,
+           "patch {delete xs[5]; delete xs[5]; delete xs[5]}", options);
+  EXPECT_TRUE(result) << toString(result.error());
+}
+
+TEST(TableSize, LowLevelCallsLeaveAnyBuilderUnchanged) {
+  // Sweep the table across the limit from every starting alignment.
+  for (int count = 32736; count <= 32768; ++count) {
+    const ParsedSchema parsed(
+        "struct A { v:[ubyte:32700]; } struct B (force_align: 16) { v:[ubyte:"
+        + std::to_string(count)
+        + "]; } table Root { a:ubyte; b:B; c:A; d:long; } root_type Root;");
+    const auto& schema = parsed.schema();
+    const auto empty = emptyRoot();
+    auto source =
+        edit(schema, empty, "patch {put a 42; put d 7; put b {v:[1]}}");
+    ASSERT_TRUE(source) << toString(source.error());
+    auto request = parse(schema, "put c {v:[9]}");
+    ASSERT_TRUE(request);
+    const auto checked = edit(schema, *source, request->view());
+    for (size_t prefix = 0; prefix < 32; ++prefix) {
+      flatbuffers::FlatBufferBuilder builder;
+      const std::vector<uint8_t> bytes(prefix, 1);
+      if (prefix) builder.PushBytes(bytes.data(), bytes.size());
+      const auto size = builder.GetSize();
+      const auto applied = tryApplyRequest(
+          builder, schema,
+          *flatbuffers::GetRoot<flatbuffers::Table>(source->data()),
+          request->view());
+      if (applied.outcome == ApplyOutcome::Applied) {
+        EXPECT_TRUE(checked);
+        finishBuffer(builder, schema, applied.root);
+        const ByteBuffer built(builder.GetBufferPointer(),
+                               builder.GetBufferPointer() + builder.GetSize());
+        auto value = get(*resolvePath(schema, "a"), built);
+        ASSERT_TRUE(value) << toString(value.error());
+        EXPECT_EQ(std::get<uint64_t>(value->value), 42u);
+      } else {
+        EXPECT_EQ(applied.outcome, ApplyOutcome::Refused);
+        EXPECT_EQ(builder.GetSize(), size);
+        builder.CreateString("usable");
+      }
+    }
+  }
+}
+
+TEST(TableSize, FinalCopyFailuresNameTheLastOperation) {
+  // An edit writes the union tag beside its value. A copy writes it by name,
+  // after `u_a`, which adds padding.
+  const ParsedSchema parsed(
+      "struct B1 { v:[long:4094]; } struct B2 { v:[long:4095]; } "
+      "table Z { q:int; } union U { Z } "
+      "table Root { a:B1; b:B2; u:U; u_a:long; } root_type Root;");
+  const auto& schema = parsed.schema();
+  const std::vector<uint8_t> bytes(4095 * 8);
+  const auto offset = [&](const char* name) {
+    return schema.root_table()->fields()->LookupByKey(name)->offset();
+  };
+  flatbuffers::FlatBufferBuilder b;
+  const flatbuffers::Offset<flatbuffers::Table> member(
+      b.EndTable(b.StartTable()));
+  const auto start = b.StartTable();
+  for (auto [name, size] : {std::pair{"a", 4094}, {"b", 4095}}) {
+    b.Align(8);
+    b.PushBytes(bytes.data(), size_t(size) * 8);
+    b.TrackField(offset(name), b.GetSize());
+  }
+  b.AddElement<int64_t>(offset("u_a"), 1);
+  b.AddOffset(offset("u"), member);
+  b.AddElement<uint8_t>(offset("u_type"), 1);
+  b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+  const ByteBuffer input(b.GetBufferPointer(),
+                         b.GetBufferPointer() + b.GetSize());
+  ASSERT_TRUE(verifyBuffer(schema, input));
+  EXPECT_TRUE(edit(schema, input, "put u_a 5"));
+  auto patched = edit(schema, input, "patch {put u_a 4; put u_a 5}");
+  ASSERT_FALSE(patched);
+  EXPECT_EQ(patched.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(patched.error().message, kWide);
+  EXPECT_FALSE(patched.error().operations.empty());
+  EXPECT_EQ(patched.error().path, "u_a");
 }

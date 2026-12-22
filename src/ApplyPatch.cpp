@@ -391,7 +391,7 @@ static std::optional<fbrequest::ApplyResult> batchScalars(
                                     write.payload, write.path, offsets, index);
   }
   FLATBUFFERS_ASSERT(index == offsets.size());
-  return fbrequest::ApplyResult{endTable(fbb, start, build),
+  return fbrequest::ApplyResult{endTable(fbb, start, root, build),
                                 ApplyOutcome::Applied};
 }
 
@@ -515,10 +515,16 @@ fbrequest::ApplyResult applyRequestPatch(layout::FieldIndex& lookup,
 
   if (final.root) return {final.root, ApplyOutcome::Applied};
 
-  // Fold the accumulated result into the caller's builder.
-  return {copyTableDeep(fbb, schema, rootDef,
-                        flatbuffers::GetAnyRoot(result.data()), build),
-          ApplyOutcome::Applied};
+  // Fold the accumulated result into the caller's builder. A copy pads fields
+  // in name order, so it can overflow a table the last operation just fit.
+  try {
+    return {copyTableDeep(fbb, schema, rootDef,
+                          flatbuffers::GetAnyRoot(result.data()), build),
+            ApplyOutcome::Applied};
+  } catch (TableTooWide& failure) {
+    failure.operations.assign(1, updates->size() - 1);
+    throw;
+  }
 }
 
 }  // namespace fbrequest::detail
