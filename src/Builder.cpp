@@ -565,19 +565,23 @@ PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
       return fail(std::move(*error));
     }
   }
-  const flatbuffers::Verifier::Options limits;
-  // Reserve the child's Request and its root Patch.
-  size_t tablesLeft = limits.max_tables - 2;
-  if (!fitsEnvelope(child.updates_, limits.max_depth - 2, tablesLeft))
-    return fail({ErrorCode::InvalidRequest, "invalid request"});
   // The charges made while building are a lower bound. Only serializing the
-  // child tells whether it meets its own byte limit.
-  if (child.maxBytes_ < Limits{}.maxRequestBytes) {
+  // child tells whether it meets its own byte limit. Leave a child outside
+  // this scope to appendRoot, since no limit would make it fit.
+  const bool inScope =
+      child.prefix_.size() >= prefix_.size()
+      && std::equal(prefix_.begin(), prefix_.end(), child.prefix_.begin());
+  if (inScope && child.maxBytes_ < Limits{}.maxRequestBytes) {
     if (auto finished = child.finish(); !finished) {
       finished.error().path = child.scope_;
       return fail(std::move(finished.error()));
     }
   }
+  const flatbuffers::Verifier::Options limits;
+  // Reserve the child's Request and its root Patch.
+  size_t tablesLeft = limits.max_tables - 2;
+  if (!fitsEnvelope(child.updates_, limits.max_depth - 2, tablesLeft))
+    return fail({ErrorCode::InvalidRequest, "invalid request"});
   // Snapshot before modifying updates_, including when child is *this.
   wire::PatchT snapshot;
   snapshot.offsets = child.prefix_;

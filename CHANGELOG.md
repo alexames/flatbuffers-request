@@ -212,7 +212,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `PatchBuilder::append` accepted a child builder over its own
   `maxRequestBytes`, though the child's `finish()` would fail. It now fails
-  with the same `ResourceLimit`.
+  with `ResourceLimit`.
 
 - Reject malformed FlexBuffers maps with unequal key and value counts.
   Describing them could crash and edits could silently drop values.

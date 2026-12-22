@@ -2640,6 +2640,64 @@ TEST(PatchComposition, ChildrenKeepTheirOwnByteLimit) {
   }
 }
 
+TEST(PatchComposition, ChildByteLimitCoversEveryKindOfChild) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table Root { x:string; a:Root; b:Root; } root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto payload = std::string(40, 'x');
+  const auto view = put(schema, "a.x", payload);
+  ASSERT_TRUE(view);
+  // Each child is one byte over its limit, or exactly at it.
+  const auto check = [&](auto build) {
+    Limits limits;
+    limits.maxRequestBytes =
+        build(PatchBuilder(schema, "a")).finish()->bytes().size();
+    const auto exact = build(PatchBuilder(schema, "a", limits));
+    EXPECT_TRUE(PatchBuilder(schema).append(exact).finish());
+    --limits.maxRequestBytes;
+    const auto over = build(PatchBuilder(schema, "a", limits));
+    auto result = PatchBuilder(schema).append(over).finish();
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+    // The failure passes through a middle builder without limits.
+    auto nested =
+        PatchBuilder(schema).append(PatchBuilder(schema).append(over)).finish();
+    ASSERT_FALSE(nested);
+    EXPECT_EQ(nested.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(nested.error().operations, (std::vector<size_t>{0, 0}));
+    auto self = over;
+    EXPECT_FALSE(self.append(self).finish());
+    // A scope mismatch is reported first, since no limit would fix it.
+    auto outside = PatchBuilder(schema, "b").append(over).finish();
+    ASSERT_FALSE(outside);
+    EXPECT_EQ(outside.error().code, ErrorCode::InvalidPath);
+  };
+  check([](PatchBuilder child) { return child; });
+  check([&](PatchBuilder child) { return child.put("x", payload); });
+  check([&](PatchBuilder child) { return child.append(view->view()); });
+
+  // Too deep for the verifier as well, but the byte limit is checked first,
+  // as in finish.
+  PatchBuilder deep(schema);
+  while (PatchBuilder(schema).append(deep).finish())
+    deep = PatchBuilder(schema).append(deep);
+  Limits limits;
+  limits.maxRequestBytes = 1000;
+  limits.maxPatchDepth = 1000;
+  PatchBuilder child(schema, {}, limits);
+  child.append(deep);
+  const auto alone = child.finish();
+  const auto appended = PatchBuilder(schema).append(child).finish();
+  ASSERT_FALSE(alone);
+  ASSERT_FALSE(appended);
+  EXPECT_EQ(alone.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(appended.error().code, alone.error().code);
+}
+
 TEST(PatchComposition, ChecksLimitsBeforeAndAfterPayloadEncoding) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse("table Root { x:string; n:int; } root_type Root;"));
