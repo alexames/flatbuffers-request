@@ -10,7 +10,7 @@ patch player { put name "Aria" ; delete title }
 delete inventory[3]
 ```
 
-> **0.7.0 is in development.** The library supports tables, vectors, unions, strings, scalars, enums and structs. You can edit fixed-size scalar arrays inside structs and vectors of structs by member, by element or as a whole. See the [changelog](CHANGELOG.md).
+> The library supports tables, vectors, unions, strings, scalars, enums and structs. You can edit fixed-size scalar arrays inside structs and vectors of structs by member, by element or as a whole. See the [changelog](CHANGELOG.md).
 
 ## Install (vcpkg)
 
