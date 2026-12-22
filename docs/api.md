@@ -652,7 +652,12 @@ Use `toString(error)` for the CLI diagnostic without the program name
 or trailing newline. The formatted operation indices run from the outermost
 patch to the innermost child. Missing fields are omitted. The formatted message is
 for people and can change. Malformed FlexBuffers in replayed puts report
-`InvalidValue` separately from a fidelity refusal.
+`InvalidValue` separately from a fidelity refusal. FlexBuffers verification remembers
+shared children within each container payload. Request maps and untyped
+vectors may visit at most one entry per encoded byte in total, counting
+every use of a shared child, with at most 64 nested containers. A payload
+that exceeds these structural limits also returns `InvalidValue`.
+The verifier may use one temporary byte per encoded byte.
 The optional position is a byte offset into text. During parsing and
 application, `operations` holds zero-based child indices from the outermost
 patch and `path` is relative to the innermost patch. Application reconstructs

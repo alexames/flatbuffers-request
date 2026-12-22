@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
@@ -1082,6 +1083,59 @@ TEST(RequestValidation,
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().code, ErrorCode::InvalidPath);
   EXPECT_EQ(result.error().operations, std::vector<size_t>{0});
+}
+
+TEST(RequestValidation, BoundsRepeatedVisitsToSharedStructMaps) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      "struct S { a:[int:32]; } table R { items:[S]; } root_type R;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  auto path = resolvePath(schema, "items");
+  ASSERT_TRUE(path);
+  for (int copies : {2, 16}) {
+    flexbuffers::Builder flex;
+    auto items = flex.StartVector();
+    auto item = flex.StartMap();
+    flex.Key("a");
+    auto list = flex.StartVector();
+    for (int i = 0; i < 32; ++i) flex.Int(i);
+    flex.EndVector(list, false, false);
+    flex.EndMap(item);
+    auto first = flex.LastValue();
+    for (int i = 1; i < copies; ++i) flex.ReuseValue(first);
+    flex.EndVector(items, false, false);
+    flex.Finish();
+    flatbuffers::FlatBufferBuilder b;
+    const auto offsets = path->offsets();
+    auto write =
+        wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                        b.CreateVector(flex.GetBuffer()));
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, write.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto valid = validate(schema, *request);
+    auto desc = describe(schema, *request);
+    auto result = edit(schema, input, *request);
+    if (copies == 2) {
+      EXPECT_TRUE(valid);
+      EXPECT_TRUE(desc);
+      EXPECT_TRUE(result);
+    } else {
+      ASSERT_FALSE(valid);
+      ASSERT_FALSE(desc);
+      ASSERT_FALSE(result);
+      EXPECT_EQ(valid.error().code, ErrorCode::InvalidValue);
+      EXPECT_EQ(desc.error().code, ErrorCode::InvalidValue);
+      EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+    }
+  }
 }
 
 TEST(RequestValidation, RejectsMismatchedNestedMapCountsBeforeWriting) {

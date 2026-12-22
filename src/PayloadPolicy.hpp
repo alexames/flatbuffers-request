@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "FlexVerification.hpp"
 #include "PayloadValue.hpp"
 #include "SchemaPath.hpp"
 #include "TableCopy.hpp"
@@ -81,29 +82,31 @@ inline bool valueFits(const reflection::Schema& schema,
                         inserting);
 }
 
-// The wire verifier bounds depth and verifies each vector separately,
-// but a map also needs exactly one key for each value. Only maps and
-// untyped vectors can contain further maps. VerifyBuffer runs without
-// a reuse tracker, so its depth and vector limits charge each visit,
-// including repeated references. If verification starts skipping shared
-// children, this traversal must also deduplicate or budget its visits.
-inline bool validMapSizes(flexbuffers::Reference value) {
-  if (!value.IsMap() && value.GetType() != flexbuffers::FBT_VECTOR) return true;
+// The verifier checks the two vectors of a map independently. Check
+// their lengths together before using either one. Unlike the verifier,
+// this traversal charges every occurrence of a shared container. Each
+// unshared slot occupies at least one byte, so ordinary requests always
+// fit. Limit both expanded work and recursion even for shared subtrees.
+inline bool validContainers(flexbuffers::Reference value, size_t& remaining,
+                            size_t depth = 64) {
+  if (!value.IsVector()) return true;
   const auto values = value.AsVector();
+  if (!depth || values.size() > remaining) return false;
+  remaining -= values.size();
   if (value.IsMap() && value.AsMap().Keys().size() != values.size())
     return false;
   for (size_t i = 0; i < values.size(); ++i)
-    if (!validMapSizes(values[i])) return false;
+    if (!validContainers(values[i], remaining, depth - 1)) return false;
   return true;
 }
 
 // The caller keeps the aligned input alive while using the reference.
 inline std::optional<flexbuffers::Reference> verifiedFlex(
     std::span<const uint8_t> bytes) {
-  if (bytes.empty() || !flexbuffers::VerifyBuffer(bytes.data(), bytes.size()))
-    return std::nullopt;
+  if (!verifyFlexBuffer(bytes)) return std::nullopt;
   auto root = payloadFlexRoot(bytes);
-  if (!validMapSizes(root)) return std::nullopt;
+  size_t remaining = bytes.size();
+  if (!validContainers(root, remaining)) return std::nullopt;
   return root;
 }
 
