@@ -351,3 +351,26 @@ intermediate finished. The destination allocator saw no allocations
 on either refusal. These measurements exclude the source and prebuilt
 request. See [edit budgets](design.md#edit-budgets) for the distinction
 between live construction capacity and total memory.
+
+## Repeated scalar vector deletes
+
+A root patch that repeatedly deletes the same scalar vector index removes
+one contiguous range. For example, deleting index 1 twice from `[1,2,3,4]`
+leaves `[1,4]`. The executor checks the first delete and sibling fidelity,
+checks that the entire range exists and compares every remaining operation
+and path before emitting the result once. A short vector, changing indices,
+mixed operations, nested patches, wide offsets and roots with union
+discriminators keep the ordered path.
+
+Run `PatchBenchmark` as above and select `sequential,4` rows. These are
+medians of three runs of 20 iterations on Windows x64, MSVC 19.44 Release,
+against `04b1f0c`. The four deletes target index zero. Scratch bytes count
+finished intermediate documents. The checked path still stages the final
+document under the external builder budget.
+
+| Vector | Phase | Before (us) | After (us) | Scratch before (bytes) | Scratch after (bytes) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4 KiB | apply | 4.13 | 1.45 | 12,492 | 0 |
+| 4 KiB | checked | 5.21 | 2.32 | 12,492 | 0 |
+| 1 MiB | apply | 1,045.89 | 298.66 | 3,145,932 | 0 |
+| 1 MiB | checked | 1,311.26 | 615.16 | 3,145,932 | 0 |

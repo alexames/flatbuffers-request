@@ -126,6 +126,27 @@ static bool directFinalPath(const reflection::Object* root,
   return true;
 }
 
+// Once the first delete is classified, repeated deletes of that same
+// scalar index remove a contiguous slice. The unchanged siblings have
+// already passed the fidelity check. Defer short vectors to ordered
+// execution so the first missing child and later refusals keep their indices.
+static bool removesSlice(const reflection::Object* root, const Table* source,
+                         std::span<const uint32_t> path,
+                         const Vector<Operation>* types,
+                         const Vector<Offset<void>>* updates) {
+  if (path.size() != 2 || !directFinalPath(root, path)) return false;
+  const auto* vector = getFieldVA(source, fieldAtOffset(root, path.front()));
+  if (!vector || path[1] >= vector->size()
+      || updates->size() > vector->size() - path[1])
+    return false;
+  for (uoffset_t i = 1; i < updates->size(); ++i) {
+    if (types->Get(i) != Operation::Delete) return false;
+    const auto* del = static_cast<const Delete*>(updates->Get(i));
+    if (!std::ranges::equal(path, operationPath(del->offsets()))) return false;
+  }
+  return true;
+}
+
 struct FinalWrite {
   FlatBufferBuilder& builder;
   uoffset_t root = 0;
@@ -268,6 +289,13 @@ static ApplyOutcome applyOperationList(
           if (deleteOutcome == ApplyOutcome::NotStored) {
             outcome = ApplyOutcome::NotStored;
             break;
+          }
+          if (i == 0 && final && prefix.empty() && updates->size() > 1
+              && removesSlice(rootDef, source, path, updateTypes, updates)) {
+            final->root =
+                applyRequestDelete(final->builder, schema, rootDef, source,
+                                   path, build, updates->size());
+            return ApplyOutcome::Applied;
           }
           if (commit && directFinalPath(rootDef, path)) {
             final->root = applyRequestDelete(final->builder, schema, rootDef,

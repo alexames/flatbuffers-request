@@ -248,8 +248,8 @@ uoffset_t applyRequestDelete(FlatBufferBuilder& fbb,
                              const reflection::Schema* schema,
                              const reflection::Object* tableDef,
                              const Table* sourceTable,
-                             std::span<const uint32_t> path,
-                             BuildOptions build);
+                             std::span<const uint32_t> path, BuildOptions build,
+                             uoffset_t scalarCount = 1);
 std::span<const uint32_t> updatePath(std::span<const uint32_t> path);
 bool canCreateTable(const reflection::Object* def,
                     const reflection::Field* written = nullptr);

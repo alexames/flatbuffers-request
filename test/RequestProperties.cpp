@@ -882,6 +882,49 @@ TEST(RequestProperties, StoredSiblingBatchesMatchForcedOrderedExecution) {
   EXPECT_EQ(input, original);
 }
 
+TEST(RequestProperties, RepeatedVectorDeletesMatchOrderedExecution) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    table Root { nums:[long]; other:[long]; a:string; b:string; }
+    root_type Root;
+  )"));
+  ASSERT_TRUE(parser.Parse(R"({nums:[1,2,3,4,5],other:[6,7],a:"x",b:"x"})"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  for (bool pool : {false, true}) {
+    EditOptions options{.useStringPooling = pool};
+    options.limits.maxVectorBytes = 0;
+    for (auto body :
+         {"delete nums[1]; delete nums[1]; delete nums[1]",
+          "delete nums[3]; delete nums[3]", "delete other[0]; delete other[0]",
+          "delete nums[1]; delete nums[2]", "delete nums[1]; delete other[1]",
+          "delete nums[1]; put nums[1] 7"}) {
+      SCOPED_TRACE(body);
+      auto request = std::string("patch {") + body + "}";
+      // A nested list always takes the ordered path.
+      auto expected = edit(schema, input, "patch {" + request + "}", options);
+      ASSERT_TRUE(expected);
+      expectSame(expected, edit(schema, input, request, options));
+    }
+    auto missing =
+        edit(schema, input,
+             "patch {delete nums[3]; delete nums[3]; delete nums[3]}", options);
+    ASSERT_FALSE(missing);
+    EXPECT_EQ(missing.error().code, ErrorCode::NotStored);
+    EXPECT_EQ(missing.error().operations, std::vector<size_t>{2});
+    options.limits.maxBuilderBytes = 0;
+    auto limited =
+        edit(schema, input, "patch {delete nums[1]; delete nums[1]}", options);
+    ASSERT_FALSE(limited);
+    EXPECT_EQ(limited.error().code, ErrorCode::ResourceLimit);
+    EXPECT_EQ(limited.error().operations, std::vector<size_t>{0});
+  }
+}
+
 TEST(RequestProperties,
      DirectFinalWriteMatchesNestedScratchAndPreservesFailures) {
   flatbuffers::Parser parser;
@@ -936,6 +979,8 @@ TEST(RequestProperties,
     EXPECT_TRUE(std::ranges::equal(
         before, std::span{dest.GetCurrentBufferPointer(), dest.GetSize()}));
   };
+  unchanged(input, "patch {delete nums[2]; delete nums[2]}",
+            ApplyOutcome::NotStored);
   unchanged(input, "patch {delete nums[9]; put a 2}", ApplyOutcome::NotStored);
   unchanged(input, "patch {put a 2; delete nums[9]}", ApplyOutcome::NotStored);
   unchanged(input, "patch {patch {delete nums[9]}; delete a}",
