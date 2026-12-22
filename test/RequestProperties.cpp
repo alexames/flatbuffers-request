@@ -134,6 +134,46 @@ void checkRequest(const reflection::Schema& schema, const ByteBuffer& input,
   }
 }
 
+TEST(RequestProperties, TypedStructDepthMatchesWireVerification) {
+  for (int depth : {64, 65, 70}) {
+    SCOPED_TRACE(depth);
+    std::string definition = "struct L0 { x:int; }";
+    auto value = Value::structure({{"x", 1}});
+    std::string text = "{x:1}";
+    for (int i = 1; i < depth; ++i) {
+      definition += "struct L" + std::to_string(i) + " { a:L"
+                    + std::to_string(i - 1) + "; }";
+      value = Value::structure({{"a", value}});
+      text = "{a:" + text + "}";
+    }
+    auto name = "L" + std::to_string(depth - 1);
+    definition +=
+        "table R { s:" + name + "; items:[" + name + "]; } root_type R;";
+    flatbuffers::Parser parser;
+    ASSERT_TRUE(parser.Parse(definition.c_str()));
+    ASSERT_TRUE(parser.Parse("{}"));
+    ByteBuffer input(
+        parser.builder_.GetBufferPointer(),
+        parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+    parser.Serialize();
+    const auto& schema =
+        *reflection::GetSchema(parser.builder_.GetBufferPointer());
+    for (bool inserting : {false, true}) {
+      auto typed = inserting ? insert(schema, "items[0]", value)
+                             : put(schema, "s", value);
+      auto parsed =
+          parse(schema, (inserting ? "insert items[0] " : "put s ") + text);
+      ASSERT_EQ(typed.has_value(), depth == 64);
+      ASSERT_EQ(typed.has_value(), parsed.has_value());
+      if (typed) {
+        EXPECT_TRUE(edit(schema, input, typed->view()));
+        EXPECT_TRUE(describe(schema, typed->view()));
+      } else
+        EXPECT_EQ(typed.error().code, ErrorCode::InvalidValue);
+    }
+  }
+}
+
 TEST(RequestProperties, OwnedStructsMergeAndReplaceWithoutNativeLayout) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(
@@ -184,6 +224,14 @@ TEST(RequestProperties, OwnedStructsMergeAndReplaceWithoutNativeLayout) {
   EXPECT_FALSE(put(schema, "xs", Value::structures({})));
   EXPECT_FALSE(put(schema, "ps", Value::structures({1})));
   EXPECT_FALSE(put(schema, "ps", Value::structures({merge})));
+  for (auto bad : {Value::table({}), Value::tables({})}) {
+    auto member = put(schema, "p", Value::structure({{"n", 1}, {"pair", bad}}));
+    ASSERT_FALSE(member);
+    EXPECT_EQ(member.error().code, ErrorCode::InvalidValue);
+    auto element = put(schema, "ps", Value::structures({bad, item}));
+    ASSERT_FALSE(element);
+    EXPECT_EQ(element.error().code, ErrorCode::InvalidValue);
+  }
   EXPECT_FALSE(insert(schema, "ps[0]", merge));
   EXPECT_FALSE(
       insert(schema, "ps[0]",

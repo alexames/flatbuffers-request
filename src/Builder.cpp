@@ -41,8 +41,9 @@ struct detail::ValueEncoder {
   }
 
   static bool emit(flexbuffers::Builder& b, const Value& input,
-                   const reflection::Schema& schema,
-                   const Destination& target) {
+                   const reflection::Schema& schema, const Destination& target,
+                   int depth = 0) {
+    if (depth > kMaxPayloadDepth) return false;
     const auto* type = target.field->type();
     return std::visit(
         [&](const auto& value) {
@@ -59,7 +60,7 @@ struct detail::ValueEncoder {
               element.element = true;
               const auto start = b.StartVector();
               for (const auto& item : *elements)
-                if (!emit(b, item, schema, element)) return false;
+                if (!emit(b, item, schema, element, depth + 1)) return false;
               b.EndVector(start, false, false);
             } else {
               if (list) return false;
@@ -75,7 +76,7 @@ struct detail::ValueEncoder {
                 if (field->type()->base_type() == reflection::Obj)
                   member.object = layout::objectOf(&schema, field->type());
                 b.Key(key.c_str());
-                if (!emit(b, item, schema, member)) return false;
+                if (!emit(b, item, schema, member, depth + 1)) return false;
               }
               b.EndMap(start);
               if (b.HasDuplicateKeys()) return false;
@@ -128,6 +129,12 @@ struct detail::ValueEncoder {
     flexbuffers::Builder b;
     if (!emit(b, input, schema, target)) return false;
     b.Finish();
+    // The wire verifier also counts nested vectors, including scalar
+    // spans emitted without a recursive call. Check before publication.
+    if (std::holds_alternative<Value::OwnedComposite>(input.data_)
+        && !flexbuffers::VerifyBuffer(b.GetBuffer().data(),
+                                      b.GetBuffer().size()))
+      return false;
     if (!std::holds_alternative<std::vector<ByteBuffer>>(input.data_)
         && !valueFits(schema, target, flexbuffers::GetRoot(b.GetBuffer()),
                       inserting))

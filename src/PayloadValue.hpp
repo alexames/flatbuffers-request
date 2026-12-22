@@ -8,6 +8,10 @@
 #include "flatbuffers/reflection.h"
 
 namespace fbrequest::detail {
+// How deeply maps and lists may nest in a payload, as the FlatBuffers parser
+// bounds it, so that a hostile request cannot exhaust the stack.
+inline constexpr int kMaxPayloadDepth = 64;
+
 // What a put's flexbuffer payload may hold, decided once for the parser, which
 // refuses a request whose payload does not fit, and for the apply, which
 // refuses a hand-built request the parser would not have produced. Internal

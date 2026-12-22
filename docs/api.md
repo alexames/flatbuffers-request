@@ -243,6 +243,13 @@ at the write, including duplicate names, unknown fields and numeric ranges.
 Arrays of structs are unsupported. See the [drawing example](../examples/installed/structs.cpp)
 for nested structures and fixed arrays.
 
+Typed floating-point values retain double precision in the request. Text
+numbers are read at the destination width. For a float field the two
+requests may have different bytes even when editing and formatting give
+the same result. Near the overflow boundary, a decimal can round to the
+largest finite float while the nearest double rounds to infinity as a
+float. In that case the typed write is rejected.
+
 ## Inspect and format a request
 
 `describe(schema, request.view())` returns an owned `RequestDescription`

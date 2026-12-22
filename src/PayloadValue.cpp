@@ -32,10 +32,6 @@ namespace {
 // neighbour, which is 2^128.
 constexpr double kFloatRoundsToInfinity = 0x1.ffffffp127;
 
-// How deeply maps and lists may nest in a payload, as the FlatBuffers parser
-// bounds it, so that a hostile request cannot exhaust the stack.
-constexpr int kMaxPayloadDepth = 64;
-
 // Whether a flexbuffer integer is a value `Integer` holds.
 template <typename Integer>
 bool integerFits(flexbuffers::Reference value) {
