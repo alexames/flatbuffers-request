@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 
+namespace fbrequest::detail {
 std::vector<uint32_t> IndexChanges::currentOriginals(uint32_t length) const {
   // Recover the length before the first shift. Its elements are numbered
   // as original() numbers them, even after an earlier replacement.
@@ -59,3 +60,5 @@ std::vector<uint32_t> IndexChanges::currentOriginals(uint32_t length) const {
   if (result.size() != length) return {};
   return result;
 }
+
+}  // namespace fbrequest::detail

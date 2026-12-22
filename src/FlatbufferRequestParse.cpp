@@ -9,11 +9,19 @@
 #include "SchemaPath.hpp"
 #include "StringScan.hpp"
 #include "TableJson.hpp"
-#include "fbrequest/FlatbufferRequest.hpp"
+#include "fbrequest/Parse.hpp"
+#include "fbrequest/Tokens.hpp"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/reflection.h"
 
+using fbrequest::detail::advanceOver;
+using fbrequest::detail::advanceOverIndex;
+using fbrequest::detail::checkRequestLimits;
+using fbrequest::detail::parseFlexValue;
+using fbrequest::detail::payloadFits;
+using fbrequest::detail::skipWhitespace;
 using fbrequest::detail::TableParser;
+using fbrequest::detail::takeItems;
 using fbrequest::wire::CreateDelete;
 using fbrequest::wire::CreatePatch;
 using fbrequest::wire::CreateRequest;
