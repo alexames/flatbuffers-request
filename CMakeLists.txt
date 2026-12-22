@@ -288,7 +288,7 @@ if(FBREQUEST_BUILD_TESTS)
     get_filename_component(name "${header}" NAME_WE)
     set(source "${CMAKE_CURRENT_BINARY_DIR}/header-checks/${name}.cpp")
     file(GENERATE OUTPUT "${source}" CONTENT "#include \"${header}\"\n")
-    target_sources(FlatbufferRequestTest PRIVATE "${source}")
+    target_sources(FlatbuffersRequest PRIVATE "${source}")
   endforeach()
 
   # CLI golden-file tests. Each I/O mode (file, stdin, in-place) applies a
