@@ -247,6 +247,7 @@ if(FBREQUEST_BUILD_TESTS)
           src/RequestApply.hpp
           # And the index-shift map for its equivalence test.
           src/IndexChanges.hpp
+          src/FlexVerification.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
           test/TestSchema.hpp
           test/ApiTest.cpp

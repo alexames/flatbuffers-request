@@ -9,6 +9,7 @@
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
+#include "src/FlexVerification.hpp"
 #include "test_schema_generated.h"
 using namespace fbrequest;
 
@@ -632,6 +633,130 @@ TEST(NestedDocument, FlexbufferAttributesUseTheirOwnVerifier) {
   EXPECT_TRUE(edit(schema, empty, "put data [1,4,1]"));
   EXPECT_FALSE(edit(schema, empty, "put data [1,2,3]"));
   EXPECT_FALSE(edit(schema, empty, "put data []"));
+}
+
+namespace {
+ByteBuffer nestedFlex(size_t depth, bool share) {
+  flexbuffers::Builder builder;
+  std::vector<size_t> starts;
+  for (size_t i = 0; i < depth; ++i) starts.push_back(builder.StartVector());
+  builder.Int(1);
+  while (!starts.empty()) {
+    if (share) builder.ReuseValue(builder.LastValue());
+    builder.EndVector(starts.back(), false, false);
+    starts.pop_back();
+  }
+  builder.Finish();
+  return builder.GetBuffer();
+}
+}  // namespace
+
+TEST(RequestValidation, BoundsSharedVectorVisitsAndContainerDepth) {
+  for (size_t levels : {64, 65}) {
+    auto bytes = nestedFlex(levels, false);
+    size_t remaining = bytes.size();
+    // Exercise the second walk independently of the library depth check.
+    EXPECT_EQ(detail::validContainers(flexbuffers::GetRoot(bytes), remaining),
+              levels == 64);
+    EXPECT_EQ(detail::RequestFlexVerifier{}.verify(bytes).has_value(),
+              levels == 64);
+  }
+  // A claimed length of three has no room for its type table.
+  const ByteBuffer shortVector{3, 0, 4, 2, 40, 1};
+  EXPECT_FALSE(detail::hasOnlyFlexLeaves(shortVector));
+  EXPECT_FALSE(detail::RequestFlexVerifier{}.verify(shortVector));
+
+  constexpr int count = 4000;
+  flexbuffers::Builder builder;
+  auto outer = builder.StartVector();
+  auto inner = builder.StartVector();
+  for (int i = 0; i < count; ++i) builder.Int(i);
+  builder.EndVector(inner, false, false);
+  const auto child = builder.LastValue();
+  for (int i = 1; i < count; ++i) builder.ReuseValue(child);
+  builder.EndVector(outer, false, false);
+  builder.Finish();
+  detail::RequestFlexVerifier verifier;
+  EXPECT_FALSE(verifier.verify(builder.GetBuffer()));
+  // Only the two distinct vectors need visiting. Turning tracking off
+  // would revisit all 4,000 integers for each reference.
+  EXPECT_EQ(std::ranges::count_if(verifier.seen,
+                                  [](auto marker) { return marker != 0; }),
+            2);
+}
+
+TEST(NestedDocument, FlexFieldsRejectCyclesAndKeepSharedStrings) {
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(
+      parser.Parse("table Root { data:[ubyte] (flexbuffer); names:[string]; } "
+                   "root_type Root;"));
+  ASSERT_TRUE(parser.Parse("{}"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto data = resolvePath(schema, "data");
+  ASSERT_TRUE(data);
+  const auto check = [&](const ByteBuffer& bytes, bool valid) {
+    flatbuffers::FlatBufferBuilder b;
+    auto payload = b.CreateVector(bytes);
+    auto start = b.StartTable();
+    b.AddOffset(4, payload);
+    b.Finish(flatbuffers::Offset<flatbuffers::Table>(b.EndTable(start)));
+    std::span<const uint8_t> document(b.GetBufferPointer(), b.GetSize());
+    EXPECT_EQ(verifyBuffer(schema, document), valid);
+    EXPECT_EQ(DocumentView::fromBytes(schema, document).has_value(), valid);
+    auto write = put(*data, Value(std::span{bytes}));
+    ASSERT_TRUE(write);
+    EXPECT_EQ(edit(schema, input, write->view()).has_value(), valid);
+  };
+  const ByteBuffer cycle{1, 0, 40, 2, 40, 1};
+  const auto expanded = nestedFlex(64, true);
+  for (const auto* invalid : {&cycle, &expanded}) {
+    check(*invalid, false);
+    flatbuffers::FlatBufferBuilder b;
+    const auto offsets = data->offsets();
+    auto write =
+        wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                        b.CreateVector(*invalid));
+    wire::FinishRequestBuffer(
+        b, wire::CreateRequest(b, Operation::Put, write.Union()));
+    auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+    ASSERT_TRUE(request);
+    auto result = validate(schema, *request);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::InvalidValue);
+  }
+  flexbuffers::Builder shared(256, flexbuffers::BUILDER_FLAG_SHARE_STRINGS);
+  auto map = shared.StartMap();
+  for (int i = 0; i < 100; ++i)
+    shared.String(std::to_string(i).c_str(), "alice");
+  shared.EndMap(map);
+  shared.Finish();
+  check(shared.GetBuffer(), true);
+
+  flexbuffers::Builder strings(256, flexbuffers::BUILDER_FLAG_SHARE_STRINGS);
+  auto list = strings.StartVector();
+  for (int i = 0; i < 100; ++i) strings.String("alice");
+  strings.EndVector(list, false, false);
+  strings.Finish();
+  flatbuffers::FlatBufferBuilder b;
+  auto names = resolvePath(schema, "names");
+  ASSERT_TRUE(names);
+  const auto offsets = names->offsets();
+  auto write =
+      wire::CreatePut(b, b.CreateVector(offsets.data(), offsets.size()),
+                      b.CreateVector(strings.GetBuffer()));
+  wire::FinishRequestBuffer(
+      b, wire::CreateRequest(b, Operation::Put, write.Union()));
+  auto request = RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  ASSERT_TRUE(request);
+  EXPECT_TRUE(validate(schema, *request));
+  EXPECT_TRUE(edit(schema, input, *request));
 }
 
 TEST(CheckedCopy, RejectsUnknownFieldsWithoutWriting) {

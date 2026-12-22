@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <variant>
 
-#include "FlexVerification.hpp"
 #include "ReflectionLayout.hpp"
 #include "TableCopy.hpp"
 #include "flatbuffers/flexbuffers.h"
@@ -222,7 +221,11 @@ bool verifyVector(const Verification& check,
                              {}, output, RootKind::Embedded);
       }
       attributeValue(fieldDef, "flexbuffer", present);
-      if (present) return verifyFlexBuffer({data, static_cast<size_t>(count)});
+      // Embedded fields follow the library's untracked verification.
+      // A tracker alone can accept cycles and charge shared siblings
+      // against the nesting limit.
+      if (present)
+        return flexbuffers::VerifyBuffer(data, static_cast<size_t>(count));
     }
     if (!count) return true;
     const auto alignment =

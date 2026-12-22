@@ -657,7 +657,14 @@ shared children within each container payload. Request maps and untyped
 vectors may visit at most one entry per encoded byte in total, counting
 every use of a shared child, with at most 64 nested containers. A payload
 that exceeds these structural limits also returns `InvalidValue`.
-The verifier may use one temporary byte per encoded byte.
+The verifier may use one temporary byte per encoded byte. In FlatBuffers
+25.12, repeated references to vector-like children in tracked containers
+also consume the library's nesting budget. Flat vectors of scalar values,
+strings or blobs use ordinary verification without tracking.
+
+Embedded `(flexbuffer)` fields in documents keep the library's untracked
+verification, including its depth and vector-count limits. This rejects
+cycles and allows shared strings without counting siblings as nesting.
 The optional position is a byte offset into text. During parsing and
 application, `operations` holds zero-based child indices from the outermost
 patch and `path` is relative to the innermost patch. Application reconstructs

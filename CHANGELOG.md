@@ -189,9 +189,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Track shared FlexBuffers children during verification and bound the
-  expanded size of request maps and vectors. Highly shared payloads can
-  now be rejected with `InvalidValue`.
+- Bound verification of request maps and vectors with shared FlexBuffers
+  children. Highly shared request payloads can now return `InvalidValue`.
+  Embedded FlexBuffers fields retain the document verifier's existing rules.
 
 - Reject malformed FlexBuffers maps with unequal key and value counts.
   Describing them could crash and edits could silently drop values.
