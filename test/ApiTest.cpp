@@ -551,13 +551,19 @@ TEST(EditLimits, CountsRepeatedOffsetsAndPublishesOnlySuccessfulBuilds) {
   Limits limits;
   limits.maxBuilderBytes = 1536;
   limits.maxVectorBytes = 0;
-  limited(copyBuffer(schema, bytes, false, limits));
-  const auto copy = copyBuffer(*doc, true, limits);
+  EXPECT_EQ(copyBuffer(*doc, {}).value(), copyBuffer(schema, bytes).value());
+  limited(copyBuffer(schema, bytes, {.limits = limits}));
+  const auto copy =
+      copyBuffer(*doc, {.useStringPooling = true, .limits = limits});
   ASSERT_TRUE(copy);
   limits.maxOutputBytes = copy->size();
-  EXPECT_EQ(copyBuffer(schema, bytes, true, limits).value(), *copy);
+  EXPECT_EQ(
+      copyBuffer(schema, bytes, {.useStringPooling = true, .limits = limits})
+          .value(),
+      *copy);
   --limits.maxOutputBytes;
-  limited(copyBuffer(*doc, true, limits));
+  limited(copyBuffer(*doc,
+                     CopyOptions{.useStringPooling = true, .limits = limits}));
 
   struct CountingAllocator final : flatbuffers::Allocator {
     size_t allocations = 0;
@@ -1742,8 +1748,8 @@ TEST(Inspection, ReusesVerifiedOutputAcrossIndependentBuilders) {
     EXPECT_EQ(std::get<int64_t>(next->get("n").value().value), i + 2);
     EXPECT_EQ(std::get<std::string_view>(next->get("text").value().value),
               "keep");
-    auto fromView = copyBuffer(*next, true);
-    auto fromBytes = copyBuffer(schema, *expected, true);
+    auto fromView = copyBuffer(*next, {.useStringPooling = true});
+    auto fromBytes = copyBuffer(schema, *expected, {.useStringPooling = true});
     ASSERT_TRUE(fromView && fromBytes);
     EXPECT_EQ(*fromView, *fromBytes);
     EXPECT_TRUE(tryCopyTable(scratch, *next).IsNull());

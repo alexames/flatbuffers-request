@@ -1042,9 +1042,11 @@ TEST(RequestProperties, EntryPointsAgreeAcrossReflectedShapes) {
         // field layout. Compare the bytes in a common traversal order here
         // and require exact output bytes within each execution route below.
         if (*expected != *patched) {
-          auto ordered = copyBuffer(schema, *expected, pooling);
+          auto ordered =
+              copyBuffer(schema, *expected, {.useStringPooling = pooling});
           ASSERT_TRUE(ordered);
-          auto normalized = copyBuffer(schema, *patched, pooling);
+          auto normalized =
+              copyBuffer(schema, *patched, {.useStringPooling = pooling});
           ASSERT_TRUE(normalized);
           EXPECT_EQ(*ordered, *normalized);
         }

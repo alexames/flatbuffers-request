@@ -19,7 +19,7 @@ Include individual headers under `fbrequest/` for new code. For example,
 | `Limits.hpp` | Shared request and edit budgets, including the external preset |
 | `Parse.hpp` | Parsing and splitting |
 | `Edit.hpp` | Checked edits and edit options |
-| `Buffer.hpp` | Buffer verification, faithful copying and finishing |
+| `Buffer.hpp` | Buffer verification, faithful copying, copy options and finishing |
 | `Builder.hpp` | Typed values, puts, inserts, removes and patch construction |
 | `Path.hpp`, `Inspect.hpp` | Path resolution and checked reads |
 | `Tokens.hpp` | Tokenization |
@@ -591,9 +591,10 @@ Small requests can still cause substantial copying or vector growth.
 The preset leaves room for existing document data alongside new vectors.
 Limit source and envelope sizes before loading them. Pass the limits to
 `parse` when parsing separately, and pass options again on replay.
-For a bounded copy, pass `copyBuffer(view, false, limits)` or
-`copyBuffer(schema, bytes, false, limits)`. The boolean enables string
-pooling when true. Only the output and builder caps apply to copies.
+For a bounded copy, pass `copyBuffer(view, {.limits = limits})` or
+`copyBuffer(schema, bytes, {.limits = limits})`. To pool equal strings,
+pass `CopyOptions{.useStringPooling = true, .limits = limits}` to either
+form. Only the output and builder caps apply to copies.
 Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
 Description checks request limits. Bound its text output and formatting
 memory separately.
@@ -696,6 +697,7 @@ Version 0.7 changes C++ interfaces. Rebuild dependents and request version
 | `Value::encode()` | Build a typed request and persist its bytes |
 | `verifyBuffer(pointer, bytes)` | Check the pointer and pass `*pointer` |
 | `expected<void, Error>` from span-based `editInto` | Check the returned `expected<DocumentView, Error>` and release any borrows before builder reuse |
+| `copyBuffer(schema, bytes, true)` | `copyBuffer(schema, bytes, {.useStringPooling = true})` |
 | `optional<ByteBuffer>` from `copyBuffer` | Check the returned `expected<ByteBuffer, Error>` and use `error().code` on failure |
 
 ### Parse and edit finished bytes

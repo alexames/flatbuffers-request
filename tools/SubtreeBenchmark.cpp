@@ -93,7 +93,7 @@ struct Trial {
     const auto expected = sequential();
     auto normalized = [&](const auto& bytes) {
       require(verifyBuffer(doc, bytes), "verification");
-      return checked(copyBuffer(doc, bytes, true));
+      return checked(copyBuffer(doc, bytes, {.useStringPooling = true}));
     };
     const auto reference = normalized(expected);
     auto measure = [&](const char* strategy, auto apply) {

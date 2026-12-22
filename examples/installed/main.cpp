@@ -47,7 +47,10 @@ int main() {
     std::cerr << updated.error().message << '\n';
     return 5;
   }
-  // A checked copy returns an unfinished root. Finish it exactly once.
+  auto owned = fbrequest::copyBuffer(schema, *updated,
+                                     {.limits = fbrequest::Limits::external()});
+  if (!owned || !fbrequest::verifyBuffer(schema, *owned)) return 15;
+  // A low-level copy returns an unfinished root. Finish it exactly once.
   flatbuffers::FlatBufferBuilder copy;
   auto copied = fbrequest::tryCopyTable(copy, schema, *updated);
   if (copied.IsNull()) return 8;

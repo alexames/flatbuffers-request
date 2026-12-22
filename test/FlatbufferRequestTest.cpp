@@ -3693,7 +3693,7 @@ TEST_F(BufferRequestTest, WholeVectorElementPatchAndCopyAgreeOnPooling) {
         edit(schema, *direct, R"(put string_vector[1] "a\u0000b")", options);
     ASSERT_TRUE(element);
     check(*element);
-    auto copy = copyBuffer(schema, *direct, pool);
+    auto copy = copyBuffer(schema, *direct, {.useStringPooling = pool});
     ASSERT_TRUE(copy);
     check(*copy);
   }

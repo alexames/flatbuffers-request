@@ -70,7 +70,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Both `editInto` forms now return a verified `DocumentView` of the destination.
   `copyBuffer` returns `std::expected<ByteBuffer, Error>` with verification or
-  fidelity diagnostics.
+  fidelity diagnostics. Its optional last argument is now `CopyOptions`.
+  Replace the old pooling boolean with `{.useStringPooling = true}` or
+  omit it for the default. The pre-1.0 migration combines both source
+  changes so `copyBuffer(view, {})` stays unambiguous.
 
 - A malformed FlexBuffers payload in a replayed put can now return
   `InvalidValue` from checked edits. Callers handling `Refused` should
