@@ -9,7 +9,7 @@ namespace fbrequest::detail {
 using flatbuffers::IsScalar;
 namespace {
 // Whether `value` is a list of elements of a vector of `structDef`, each a
-// map naming every member of the struct (see writeStructVectorPayload), and no
+// map naming every member of the struct (see StructWrite::Complete), and no
 // more of them than a flatbuffer holds.
 bool structListFits(const reflection::Schema* schema,
                     const reflection::Object* structDef,
@@ -21,7 +21,8 @@ bool structListFits(const reflection::Schema* schema,
   const auto elements = value.AsVector();
   auto image = std::vector<uint8_t>(structDef->bytesize());
   for (size_t i = 0; i < elements.size(); i++) {
-    if (not writeStructVectorPayload(schema, structDef, image, elements[i])) {
+    if (not writeStructPayload(schema, structDef, image, {}, elements[i],
+                               StructWrite::Complete)) {
       return false;
     }
   }
@@ -31,7 +32,8 @@ bool structListFits(const reflection::Schema* schema,
 }  // namespace
 
 bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
-                 bool element, flexbuffers::Reference value, bool inserting) {
+                 bool element, flexbuffers::Reference value, bool inserting,
+                 std::span<const uint32_t> rest) {
   const auto baseType = element ? type->element() : type->base_type();
   switch (baseType) {
     case reflection::String:
@@ -42,11 +44,10 @@ bool payloadFits(const reflection::Schema* schema, const reflection::Type* type,
         return false;
       }
       auto image = std::vector<uint8_t>(objectDef->bytesize());
-      if (inserting)
-        return writeStructVectorPayload(schema, objectDef, image, value);
-      return element ? writeStructElementPayload(schema, objectDef, image, {},
-                                                 value)
-                     : writeStructPayload(schema, objectDef, image, {}, value);
+      return writeStructPayload(schema, objectDef, image, rest, value,
+                                inserting ? StructWrite::Complete
+                                : element ? StructWrite::Element
+                                          : StructWrite::Field);
     }
     case reflection::Vector: {
       const auto elementType = type->element();

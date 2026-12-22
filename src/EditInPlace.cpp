@@ -282,9 +282,10 @@ class InPlacePlan {
     return true;
   }
 
-  bool scalar(const uint8_t* at, reflection::BaseType kind,
+  bool scalar(const uint8_t* at, const reflection::Type* type, bool element,
               flexbuffers::Reference value) {
-    if (!detail::scalarFits(value, kind)) return false;
+    if (!detail::payloadFits(&schema_, type, element, value)) return false;
+    const auto kind = element ? type->element() : type->base_type();
     const auto bytes = detail::scalarBytes(value, kind);
     const auto size = flatbuffers::GetTypeSize(kind);
     return plan(at, {bytes.begin(), bytes.begin() + size});
@@ -317,10 +318,9 @@ class InPlacePlan {
                    bool element) {
     if (writesKey(def, path)) return false;
     auto image = current(at, def.bytesize());
-    const bool written = element ? detail::writeStructElementPayload(
-                                       &schema_, &def, image, path, value)
-                                 : detail::writeStructPayload(
-                                       &schema_, &def, image, path, value);
+    const bool written = detail::writeStructPayload(
+        &schema_, &def, image, path, value,
+        element ? detail::StructWrite::Element : detail::StructWrite::Field);
     return written && plan(at, std::move(image));
   }
 
@@ -330,11 +330,7 @@ class InPlacePlan {
     // and the request envelope does not verify either.
     std::vector<detail::PayloadWord> storage;
     const auto value = [&]() -> std::optional<flexbuffers::Reference> {
-      const auto payload = detail::alignPayload(raw, storage);
-      if (payload.empty()
-          || !flexbuffers::VerifyBuffer(payload.data(), payload.size()))
-        return std::nullopt;
-      return detail::payloadFlexRoot(payload);
+      return detail::verifiedFlex(detail::alignPayload(raw, storage));
     };
     const auto* table = flatbuffers::GetAnyRoot(doc_.data());
     const auto* object = schema_.root_table();
@@ -350,7 +346,7 @@ class InPlacePlan {
         const auto* at = table->GetAddressOf(field->offset());
         if (!path.empty() || !at || field->key()) return false;
         const auto stored = value();
-        return stored && scalar(at, kind, *stored);
+        return stored && scalar(at, type, false, *stored);
       }
       if (kind == reflection::Obj) {
         const auto* def = layout::objectOf(&schema_, type);
@@ -396,7 +392,7 @@ class InPlacePlan {
         const auto size = flatbuffers::GetTypeSize(element);
         if (!path.empty()) return false;
         const auto stored = value();
-        return stored && scalar(slots + index * size, element, *stored);
+        return stored && scalar(slots + index * size, type, true, *stored);
       }
       if (element != reflection::Obj) return false;
       const auto* def = layout::objectOf(&schema_, type);

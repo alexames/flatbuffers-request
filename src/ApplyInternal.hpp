@@ -1,15 +1,13 @@
 #pragma once
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <span>
 #include <vector>
 
 #include "ElementIndex.hpp"
-#include "PayloadValue.hpp"
+#include "PayloadPolicy.hpp"
 #include "ReflectionLayout.hpp"
 #include "RequestApply.hpp"
 #include "TableCopy.hpp"
@@ -40,52 +38,6 @@ using flatbuffers::VectorOfAny;
 using flatbuffers::voffset_t;
 
 using fbrequest::ApplyOutcome;
-// The widest scalar a flatbuffer or a flexbuffer stores. A flexbuffer aligns
-// each value to its width from its start, and a finished flatbuffer is padded
-// so its fields align from its start too, so either is read in place only
-// from an address on this boundary.
-inline constexpr std::size_t kPayloadAlignment = 8;
-
-struct alignas(kPayloadAlignment) PayloadWord {
-  std::array<uint8_t, kPayloadAlignment> bytes;
-};
-
-inline bool isPayloadAligned(std::span<const uint8_t> bytes) {
-  return reinterpret_cast<std::uintptr_t>(bytes.data()) % kPayloadAlignment
-         == 0;
-}
-
-// `bytes`, or a copy of them in `storage` where they do not start on a
-// kPayloadAlignment boundary. A buffer nested in a request is only as aligned
-// as what carries it: a [uint8] vector's data is 4-byte aligned within the
-// request buffer, and a flexbuffer blob's only to the width of its length
-// prefix, often 1 byte. The span returned is valid while both `bytes` and
-// `storage` are.
-inline std::span<const uint8_t> alignPayload(
-    std::span<const uint8_t> bytes, std::vector<PayloadWord>& storage) {
-  if (bytes.empty() or isPayloadAligned(bytes)) {
-    return bytes;
-  }
-  storage.resize((bytes.size() + kPayloadAlignment - 1) / kPayloadAlignment);
-  std::memcpy(storage.data(), bytes.data(), bytes.size());
-  return {reinterpret_cast<const uint8_t*>(storage.data()), bytes.size()};
-}
-
-// The root table of the flatbuffer `payload` holds, which must already be
-// aligned (see alignPayload).
-inline const Table& payloadTableRoot(std::span<const uint8_t> payload) {
-  assert(payload.empty() or isPayloadAligned(payload));
-  return *GetAnyRoot(payload.data());
-}
-
-// The root of the flexbuffer `payload` holds, which must already be aligned
-// (see alignPayload).
-inline flexbuffers::Reference payloadFlexRoot(
-    std::span<const uint8_t> payload) {
-  assert(payload.empty() or isPayloadAligned(payload));
-  return flexbuffers::GetRoot(payload.data(), payload.size());
-}
-
 // The vector `fieldDef` names in `table`, or null where the buffer stores no
 // such vector, or no `table` at all.
 template <typename VectorType>
@@ -228,16 +180,6 @@ inline WireWrite wireWrite(Operation type, const void* op) {
   auto* put = static_cast<const Put*>(op);
   return {put->offsets(), put->payload()};
 }
-
-struct WritePayload {
-  std::span<const uint8_t> bytes;
-  bool inserting = false;
-  // An enclosing vector on the path keeps its own length.
-  bool insertsHere(reflection::BaseType kind,
-                   std::span<const uint32_t> rest) const {
-    return inserting && rest.size() == (kind == reflection::Union ? 2u : 1u);
-  }
-};
 
 uoffset_t applyRequestPut(FlatBufferBuilder& fbb,
                           const reflection::Schema* schema,
