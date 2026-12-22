@@ -551,19 +551,23 @@ TEST(EditLimits, CountsRepeatedOffsetsAndPublishesOnlySuccessfulBuilds) {
   Limits limits;
   limits.maxBuilderBytes = 1536;
   limits.maxVectorBytes = 0;
-  EXPECT_EQ(copyBuffer(*doc, {}).value(), copyBuffer(schema, bytes).value());
+  const auto unpooled = copyBuffer(schema, bytes);
+  ASSERT_TRUE(unpooled);
+  EXPECT_EQ(copyBuffer(*doc, {}).value(), *unpooled);
   limited(copyBuffer(schema, bytes, {.limits = limits}));
-  const auto copy =
-      copyBuffer(*doc, {.useStringPooling = true, .limits = limits});
+  limited(copyBuffer(*doc, {.limits = limits}));
+
+  CopyOptions pooled{.useStringPooling = true, .limits = limits};
+  const auto copy = copyBuffer(*doc, pooled);
   ASSERT_TRUE(copy);
-  limits.maxOutputBytes = copy->size();
-  EXPECT_EQ(
-      copyBuffer(schema, bytes, {.useStringPooling = true, .limits = limits})
-          .value(),
-      *copy);
-  --limits.maxOutputBytes;
-  limited(copyBuffer(*doc,
-                     CopyOptions{.useStringPooling = true, .limits = limits}));
+  EXPECT_LT(copy->size(), unpooled->size());
+  EXPECT_EQ(copyBuffer(schema, bytes, pooled).value(), *copy);
+  pooled.limits.maxOutputBytes = copy->size();
+  EXPECT_EQ(copyBuffer(*doc, pooled).value(), *copy);
+  EXPECT_EQ(copyBuffer(schema, bytes, pooled).value(), *copy);
+  --pooled.limits.maxOutputBytes;
+  limited(copyBuffer(*doc, pooled));
+  limited(copyBuffer(schema, bytes, pooled));
 
   struct CountingAllocator final : flatbuffers::Allocator {
     size_t allocations = 0;

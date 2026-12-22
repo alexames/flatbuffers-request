@@ -596,6 +596,10 @@ For a bounded copy, pass `copyBuffer(view, {.limits = limits})` or
 pass `CopyOptions{.useStringPooling = true, .limits = limits}` to either
 form. Only the output and builder caps apply to copies.
 Low-level `tryApplyRequest` and `tryCopyTable` bypass this policy.
+`tryCopyTable` appends an unfinished table to a caller-owned builder.
+Its allocator and final size are controlled by the caller. The pooling
+boolean is its only option. Accepting `CopyOptions` there would imply
+the library could enforce the same limits as a finished copy.
 Description checks request limits. Bound its text output and formatting
 memory separately.
 See [budget accounting](design.md#edit-budgets) and
