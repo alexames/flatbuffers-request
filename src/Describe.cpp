@@ -309,7 +309,7 @@ bool writeText(TableParser& parser, const reflection::Schema& schema,
     if (!payloadFits(&schema, target.field->type(), target.element, value,
                      type == Operation::Insert))
       return false;
-    flexText(value, out, path.schema(), *path.field().type(), path.isElement());
+    flexText(value, out, schema, *target.field->type(), target.element);
     return true;
   }
   if (value.GetType() != flexbuffers::FBT_VECTOR) return false;
