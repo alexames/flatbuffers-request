@@ -42,6 +42,8 @@ int main() {
   if (!saved) return 3;
   auto replay = fbrequest::readBound(*saved, "player/1");
   if (!replay) return 4;
+  if (!fbrequest::validate(schema, *replay, fbrequest::Limits::external()))
+    return 16;
   auto updated = fbrequest::edit(schema, input, *replay);
   if (!updated) {
     std::cerr << updated.error().message << '\n';

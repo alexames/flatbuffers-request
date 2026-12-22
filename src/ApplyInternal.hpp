@@ -229,7 +229,7 @@ struct DecodedOperation {
   bool missingPayload = false;
 };
 DecodedOperation decodeOperation(Operation type, const void* op);
-enum class ValidationPhase { Construction, Application };
+enum class ValidationPhase { Construction, Payload, Application };
 bool wellFormed(const reflection::Schema* schema,
                 const reflection::Object* objectDef, Operation type,
                 const void* operation, ValidationPhase phase,

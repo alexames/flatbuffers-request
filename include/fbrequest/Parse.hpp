@@ -25,4 +25,10 @@ void split(R&&) = delete;
 [[nodiscard]] std::expected<Request, Error> parse(
     const reflection::Schema& schema, std::string_view text,
     const Limits& limits = {});
+
+// Check paths and values without a source document. Only request byte,
+// operation, path depth and patch depth limits apply.
+[[nodiscard]] std::expected<void, Error> validate(
+    const reflection::Schema& schema, RequestView request,
+    const Limits& limits = {});
 }  // namespace fbrequest

@@ -118,8 +118,8 @@ bool visitTables(const reflection::Schema& schema,
 // description can use the checked values without verifying tables twice.
 template <class Flex, class TableVisitor>
 bool visitPayload(const reflection::Schema& schema, const Destination& target,
-                  WritePayload payload, Flex flex, TableVisitor table) {
-  std::vector<PayloadWord> storage;
+                  WritePayload payload, std::vector<PayloadWord>& storage,
+                  Flex flex, TableVisitor table) {
   const auto bytes = alignPayload(payload.bytes, storage);
   if (target.payloadKind() == PayloadKind::Table)
     return verifyTableBuffer(&schema, target.object, bytes, {})
