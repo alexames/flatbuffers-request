@@ -1,11 +1,14 @@
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "ApplyInternal.hpp"
 #include "RequestApply.hpp"
+#include "TableCopy.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flexbuffers.h"
 
 // Overwrite stored scalars and structs where they lie instead of rebuilding.
 //
@@ -93,8 +96,12 @@ class InPlacePlan {
                     + static_cast<size_t>(length)
                           * layout::elementSize(&schema_, field.type()));
     };
-    // Tables start 4-byte aligned, so one bit per word marks visits.
-    std::vector<bool> visited(doc_.size() / sizeof(uoffset_t) + 1);
+    // Tables start 4-byte aligned, so one slot per word records the
+    // definition a table was read through. A table read through two
+    // definitions could hide fields only the second declares.
+    std::vector<const reflection::Object*> visited(
+        doc_.size() / sizeof(uoffset_t) + 1);
+    bool consistent = true;
     std::vector<std::pair<const Table*, const reflection::Object*>> pending;
     const auto visit = [&](const Table* table, const reflection::Object* def) {
       count(table);
@@ -102,9 +109,16 @@ class InPlacePlan {
           static_cast<size_t>(reinterpret_cast<const uint8_t*>(table)
                               - doc_.data())
           / sizeof(uoffset_t);
-      if (visited[word]) return;
-      visited[word] = true;
+      if (visited[word]) {
+        consistent = consistent && visited[word] == def;
+        return;
+      }
+      visited[word] = def;
       pending.emplace_back(table, def);
+    };
+    const auto stringBody = [&](const void* string) {
+      footprint(string, sizeof(uoffset_t)
+                            + flatbuffers::ReadScalar<uoffset_t>(string) + 1);
     };
     const auto tableOf = [&](const reflection::Type* type) {
       const auto* def = type ? layout::objectOf(&schema_, type) : nullptr;
@@ -118,6 +132,10 @@ class InPlacePlan {
     while (!pending.empty()) {
       const auto [table, object] = pending.back();
       pending.pop_back();
+      // A rebuild refuses what it cannot copy, such as fields a newer schema
+      // declares, so a write in place leaves those documents to it.
+      if (!::copiesFaithfully(&schema_, object, table, nullptr, false))
+        return false;
       const auto* base = reinterpret_cast<const uint8_t*>(table);
       const auto* vtable = table->GetVTable();
       footprint(base, sizeof(flatbuffers::soffset_t));
@@ -142,8 +160,7 @@ class InPlacePlan {
               visit(table->GetPointer<const Table*>(field->offset()), def);
             break;
           case reflection::String: {
-            const auto* string = layout::storedString(table, field);
-            footprint(string, sizeof(uoffset_t) + string->size() + 1);
+            stringBody(layout::storedString(table, field));
             break;
           }
           case reflection::Union: {
@@ -161,12 +178,7 @@ class InPlacePlan {
                         : nullptr)
               visit(child, def);
             else if (member && member->base_type() == reflection::String)
-              footprint(
-                  child,
-                  sizeof(uoffset_t)
-                      + reinterpret_cast<const flatbuffers::String*>(child)
-                            ->size()
-                      + 1);
+              stringBody(child);
             else if (member && member->base_type() == reflection::Obj)
               footprint(child, layout::objectOf(&schema_, member)->bytesize());
             break;
@@ -200,9 +212,7 @@ class InPlacePlan {
                 continue;
               }
               if (element == reflection::String) {
-                footprint(target,
-                          sizeof(uoffset_t)
-                              + flatbuffers::ReadScalar<uoffset_t>(target) + 1);
+                stringBody(target);
                 continue;
               }
               const auto* member =
@@ -210,6 +220,8 @@ class InPlacePlan {
                       ? layout::unionMemberType(&schema_, type->index(),
                                                 tags->Get(i))
                       : nullptr;
+              if (member && member->base_type() == reflection::String)
+                stringBody(target);
               if (!member || member->base_type() != reflection::Obj) continue;
               if (const auto* def = tableOf(member))
                 visit(reinterpret_cast<const Table*>(target), def);
@@ -224,7 +236,7 @@ class InPlacePlan {
         }
       }
     }
-    return contained
+    return contained && consistent
            && std::ranges::all_of(hits, [](uint32_t n) { return n == 1; })
            && std::ranges::all_of(references,
                                   [](uint32_t n) { return n == 1; });
@@ -297,10 +309,17 @@ class InPlacePlan {
   }
 
   bool put(std::span<const uint32_t> path, std::span<const uint8_t> raw) {
+    // Read the payload only once the target is known to be a scalar or a
+    // struct, which take FlexBuffers. A table replacement holds a FlatBuffer,
+    // and the request envelope does not verify either.
     std::vector<detail::PayloadWord> storage;
-    const auto payload = detail::alignPayload(raw, storage);
-    if (payload.empty()) return false;
-    const auto value = detail::payloadFlexRoot(payload);
+    const auto value = [&]() -> std::optional<flexbuffers::Reference> {
+      const auto payload = detail::alignPayload(raw, storage);
+      if (payload.empty()
+          || !flexbuffers::VerifyBuffer(payload.data(), payload.size()))
+        return std::nullopt;
+      return detail::payloadFlexRoot(payload);
+    };
     const auto* table = flatbuffers::GetAnyRoot(doc_.data());
     const auto* object = schema_.root_table();
     tables_.push_back(reinterpret_cast<const uint8_t*>(table));
@@ -314,13 +333,16 @@ class InPlacePlan {
       if (flatbuffers::IsScalar(kind)) {
         const auto* at = table->GetAddressOf(field->offset());
         if (!path.empty() || !at || field->key()) return false;
-        return scalar(at, kind, value);
+        const auto stored = value();
+        return stored && scalar(at, kind, *stored);
       }
       if (kind == reflection::Obj) {
         const auto* def = layout::objectOf(&schema_, type);
         if (def->is_struct()) {
           const auto* at = table->GetStruct<const uint8_t*>(field->offset());
-          return at && structWrite(at, *def, path, value, false);
+          if (!at) return false;
+          const auto stored = value();
+          return stored && structWrite(at, *def, path, *stored, false);
         }
         table = table->GetPointer<const Table*>(field->offset());
         if (!table) return false;
@@ -356,13 +378,18 @@ class InPlacePlan {
       const auto element = type->element();
       if (flatbuffers::IsScalar(element)) {
         const auto size = flatbuffers::GetTypeSize(element);
-        return path.empty() && scalar(slots + index * size, element, value);
+        if (!path.empty()) return false;
+        const auto stored = value();
+        return stored && scalar(slots + index * size, element, *stored);
       }
       if (element != reflection::Obj) return false;
       const auto* def = layout::objectOf(&schema_, type);
-      if (def->is_struct())
-        return structWrite(slots + size_t{index} * def->bytesize(), *def, path,
-                           value, true);
+      if (def->is_struct()) {
+        const auto stored = value();
+        return stored
+               && structWrite(slots + size_t{index} * def->bytesize(), *def,
+                              path, *stored, true);
+      }
       const auto* slot = slots + size_t{index} * sizeof(uoffset_t);
       table = reinterpret_cast<const Table*>(
           slot + flatbuffers::ReadScalar<uoffset_t>(slot));
@@ -383,11 +410,19 @@ std::expected<bool, Error> editInPlace(const reflection::Schema& schema,
                                        std::span<uint8_t> document,
                                        RequestView request,
                                        const Limits& limits) {
-  if (auto check = checkRequestLimits(schema, request, limits); !check)
-    return std::unexpected(std::move(check.error()));
+  // Check in the order a checked edit does, with the same error context.
   const std::span<const uint8_t> bytes(document.data(), document.size());
   auto view = DocumentView::fromBytes(schema, bytes);
   if (!view) return std::unexpected(std::move(view.error()));
+  if (auto check = checkRequestLimits(schema, request, limits); !check)
+    return std::unexpected(std::move(check.error()));
+  if (std::optional<Error> invalid;
+      !detail::wellFormed(&schema, schema.root_table(), request.operation(),
+                          request.serialized().operation(),
+                          detail::ValidationPhase::Application, &invalid)) {
+    detail::locateError(schema, request, *invalid);
+    return std::unexpected(std::move(*invalid));
+  }
   if (document.size() > limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});

@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "TestSchema.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
+#include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
 #include "gtest/gtest.h"
 #include "test_schema_generated.h"
@@ -261,6 +263,199 @@ TEST_F(EditInPlace, RefusesWritesIntoOverlappingObjects) {
           offsetOf(flatbuffers::GetAnyRoot(original.data())) + 2);
   ASSERT_TRUE(verifyBuffer(*schema_, header));
   expectRebuild(header, "put i16 1");
+}
+
+// The bytes of the document a checked edit would produce, normalized.
+ByteBuffer rebuilt(const reflection::Schema& schema, const ByteBuffer& bytes,
+                   RequestView request) {
+  auto result = edit(schema, bytes, request);
+  EXPECT_TRUE(result) << result.error().message;
+  return result ? copyBuffer(schema, *result).value() : ByteBuffer{};
+}
+
+// Applying `request` in place leaves `original` unchanged for a rebuild.
+void expectFallback(const reflection::Schema& schema,
+                    const ByteBuffer& original, RequestView request) {
+  auto bytes = original;
+  auto applied = editInPlace(schema, bytes, request);
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_FALSE(*applied);
+  EXPECT_EQ(bytes, original);
+}
+
+TEST_F(EditInPlace, ValidatesRequestsAsCheckedEditsDo) {
+  const auto original = document(storedDocument());
+  const auto expectSameError = [&](RequestView request) {
+    auto expected = edit(*schema_, original, request);
+    ASSERT_FALSE(expected);
+    auto bytes = original;
+    auto applied = editInPlace(*schema_, bytes, request);
+    ASSERT_FALSE(applied);
+    EXPECT_EQ(applied.error().code, expected.error().code);
+    EXPECT_EQ(applied.error().path, expected.error().path);
+    EXPECT_EQ(applied.error().operations, expected.error().operations);
+    EXPECT_EQ(bytes, original);
+  };
+  const auto payload = [](flatbuffers::FlatBufferBuilder& b) {
+    flexbuffers::Builder flex;
+    flex.Int(1);
+    flex.Finish();
+    return b.CreateVector(flex.GetBuffer());
+  };
+  const auto request = [](const flatbuffers::FlatBufferBuilder& b) {
+    return RequestView::fromBytes({b.GetBufferPointer(), b.GetSize()});
+  };
+  // A well-formed patch scoped to a scalar, with no children and with one.
+  for (bool child : {false, true}) {
+    SCOPED_TRACE(child);
+    flatbuffers::FlatBufferBuilder b;
+    const auto path =
+        b.CreateVector(std::vector<uint32_t>{matcher_test::TestSchema::VT_I32});
+    const auto empty = b.CreateVector(std::vector<uint32_t>{});
+    std::vector<Operation> types;
+    std::vector<flatbuffers::Offset<void>> updates;
+    if (child) {
+      types.push_back(Operation::Put);
+      updates.push_back(wire::CreatePut(b, empty, payload(b)).Union());
+    }
+    const auto scope = wire::CreatePatch(b, path, b.CreateVector(types),
+                                         b.CreateVector(updates));
+    b.Finish(wire::CreateRequest(b, Operation::Patch, scope.Union()));
+    auto scoped = request(b);
+    ASSERT_TRUE(scoped);
+    expectSameError(*scoped);
+  }
+  // A put to a vtable slot the schema does not declare.
+  {
+    flatbuffers::FlatBufferBuilder b;
+    const auto path = b.CreateVector(std::vector<uint32_t>{250});
+    b.Finish(wire::CreateRequest(b, Operation::Put,
+                                 wire::CreatePut(b, path, payload(b)).Union()));
+    auto undeclared = request(b);
+    ASSERT_TRUE(undeclared);
+    expectSameError(*undeclared);
+  }
+  // Operations at the root, nested or not.
+  for (auto type : {Operation::Delete, Operation::Put, Operation::Patch}) {
+    SCOPED_TRACE(static_cast<int>(type));
+    flatbuffers::FlatBufferBuilder b;
+    const auto path = b.CreateVector(std::vector<uint32_t>{});
+    const auto data = type == Operation::Delete ? wire::CreateDelete(b).Union()
+                      : type == Operation::Put
+                          ? wire::CreatePut(b, path).Union()
+                          : wire::CreatePatch(b, path).Union();
+    b.Finish(wire::CreateRequest(b, type, data));
+    auto root = request(b);
+    ASSERT_TRUE(root);
+    expectSameError(*root);
+  }
+}
+
+TEST_F(EditInPlace, ReadsOnlyVerifiedScalarPayloads) {
+  const auto original = document(storedDocument());
+  // The second put's FlexBuffers payload no longer verifies.
+  auto request = parse(*schema_, "patch {put i32 1; put ui32 2}");
+  ASSERT_TRUE(request);
+  auto bytes = std::move(*request).release();
+  const auto* patch = wire::GetRequest(bytes.data())->operation_as_Patch();
+  const auto* payload =
+      static_cast<const wire::Put*>(patch->updates()->Get(1))->payload();
+  bytes[static_cast<size_t>(payload->data() - bytes.data()) + payload->size()
+        - 1] = 0;
+  auto replay = RequestView::fromBytes(bytes);
+  ASSERT_TRUE(replay);
+  ASSERT_FALSE(edit(*schema_, original, *replay));
+  expectFallback(*schema_, original, *replay);
+
+  // A replacement table holds a FlatBuffer, never read as FlexBuffers.
+  auto table = parse(*schema_, "put object {i32: 1, string: \"x\"}");
+  ASSERT_TRUE(table);
+  expectFallback(*schema_, original, table->view());
+}
+
+TEST_F(EditInPlace, LeavesWhatACopyCannotKeepForARebuild) {
+  // A field at a vtable slot the schema does not declare.
+  uint16_t past = 0;
+  for (const auto* field : *schema_->root_table()->fields())
+    past = std::max<uint16_t>(past, field->offset());
+  flatbuffers::FlatBufferBuilder newer;
+  const auto start = newer.StartTable();
+  newer.AddElement<int32_t>(matcher_test::TestSchema::VT_I32, 1, 0);
+  newer.AddElement<int32_t>(past + 2, 7, 0);
+  newer.Finish(flatbuffers::Offset<void>(newer.EndTable(start)));
+  const ByteBuffer unknown(newer.GetBufferPointer(),
+                           newer.GetBufferPointer() + newer.GetSize());
+  ASSERT_TRUE(verifyBuffer(*schema_, unknown));
+  for (const char* text : {"put i32 2", "patch {}"}) {
+    SCOPED_TRACE(text);
+    auto request = parse(*schema_, text);
+    ASSERT_TRUE(request);
+    EXPECT_FALSE(edit(*schema_, unknown, request->view()));
+    expectFallback(*schema_, unknown, request->view());
+  }
+
+  // One table read as both a TestSchema and an Integer.
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto integer = matcher_test::CreateInteger(fbb, 3);
+  matcher_test::TestSchemaBuilder root(fbb);
+  root.add_object(flatbuffers::Offset<matcher_test::TestSchema>(integer.o));
+  root.add_number_type(matcher_test::Number::Integer);
+  root.add_number(integer.Union());
+  root.add_ui32(1);
+  fbb.Finish(root.Finish());
+  const ByteBuffer twice(fbb.GetBufferPointer(),
+                         fbb.GetBufferPointer() + fbb.GetSize());
+  ASSERT_TRUE(verifyBuffer(*schema_, twice));
+  auto request = parse(*schema_, "put ui32 2");
+  ASSERT_TRUE(request);
+  expectFallback(*schema_, twice, request->view());
+}
+
+TEST(EditInPlaceUnions, CountsStringMembersOfUnionVectors) {
+  constexpr auto source = R"(
+  union Pick { Text: string }
+  table Root { data: [ubyte]; choices: [Pick]; x: int; }
+  root_type Root;)";
+  flatbuffers::IDLOptions opts;
+  opts.binary_schema_builtins = true;
+  // Strings as union members need a language that supports them.
+  opts.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(opts);
+  ASSERT_TRUE(parser.Parse(source)) << parser.error_;
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto field = [&](const char* name) {
+    return schema.root_table()->fields()->LookupByKey(name)->offset();
+  };
+
+  // One string supplies both the byte vector and the union member.
+  flatbuffers::FlatBufferBuilder b;
+  const auto text = b.CreateString("alpha");
+  const auto tags = b.CreateVector(std::vector<uint8_t>{1});
+  const auto members = b.CreateVector(std::vector{text.Union()});
+  const auto start = b.StartTable();
+  b.AddOffset(field("data"), flatbuffers::Offset<void>(text.o));
+  b.AddOffset(field("choices_type"), tags);
+  b.AddOffset(field("choices"), members);
+  b.AddElement<int32_t>(field("x"), 5, 0);
+  b.Finish(flatbuffers::Offset<void>(b.EndTable(start)));
+  const ByteBuffer shared(b.GetBufferPointer(),
+                          b.GetBufferPointer() + b.GetSize());
+  ASSERT_TRUE(verifyBuffer(schema, shared));
+
+  auto element = parse(schema, "put data[0] 90");
+  ASSERT_TRUE(element);
+  expectFallback(schema, shared, element->view());
+
+  auto scalar = parse(schema, "put x 6");
+  ASSERT_TRUE(scalar);
+  auto bytes = shared;
+  auto applied = editInPlace(schema, bytes, scalar->view());
+  ASSERT_TRUE(applied);
+  ASSERT_TRUE(*applied);
+  EXPECT_EQ(copyBuffer(schema, bytes).value(),
+            rebuilt(schema, shared, scalar->view()));
 }
 
 TEST(EditInPlaceEmbedded, LeavesNestedBuffersForARebuild) {
