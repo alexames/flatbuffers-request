@@ -223,7 +223,9 @@ A `put` is REFUSED, rather than served wrongly, for:
 - a whole vector of **unions**, whose element types live in a second vector
   that a JSON array cannot carry.
 - a payload of the wrong kind for its field — a string where a number belongs
-  (so an enum takes its ordinal, never its name, which would read as 0), a
+  (the wire always carries an enum's numeric value: apply would read a name
+  as 0, so the text parser replaces a declared name with its value and
+  refuses any other string), a
   list or a map where a scalar belongs, or a non-map for a struct -- or out of
   its range: an integer past its width, a finite float past a float32's. See
   [grammar.md](grammar.md#values).

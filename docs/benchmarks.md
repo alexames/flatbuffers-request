@@ -299,19 +299,26 @@ observation since the benchmark also measures allocator and machine load.
 
 ## In-place scalar writes
 
-One `put i32 7` on a root holding a vector of keyed tables, median of 15
-batches on a Windows x64 MSVC Release build:
+`InPlaceBenchmark` times one `put i32 7` on a root holding a vector of
+keyed tables as a checked `edit`, as `editInPlace`, and as verification
+alone. Each cell is the median of three runs, each the median of 15
+batches, on a Windows x64 MSVC Release build:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFBREQUEST_BUILD_BENCHMARKS=ON -DFBREQUEST_BUILD_TOOLS=OFF -DFBREQUEST_BUILD_TESTS=OFF -DFBREQUEST_INSTALL=OFF
+cmake --build build --config Release --target InPlaceBenchmark
+for run in 1 2 3; do build/InPlaceBenchmark > "in-place-$run.csv"; done
+```
 
 | Rows   | Bytes   | `edit` µs | `editInPlace` µs | Verify only µs |
 | ------ | ------- | --------- | ---------------- | -------------- |
-| 0      | 120     | 3.8       | 1.2              | 0.4            |
-| 1,000  | 16,132  | 257.7     | 60.2             | 33.5           |
-| 40,000 | 640,132 | 10,877.7  | 2,669.5          | 1,266.4        |
+| 0      | 28      | 0.82      | 0.74             | 0.09           |
+| 1,000  | 16,032  | 282.3     | 103.2            | 31.4           |
+| 40,000 | 640,032 | 10,441.0  | 3,871.4          | 1,271.2        |
 
-Verification and the scan for shared or overlapping objects account for
-the remaining cost. An
-earlier version that tracked references in hash maps ran only 1.5× to 2.4×
-faster than `edit`.
+Beyond verification, `editInPlace` walks the whole document once to
+refuse shared or overlapping targets and anything a copy could not keep.
+That walk costs about twice as much as verification.
 
 ## Verification reuse
 

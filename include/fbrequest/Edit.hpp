@@ -50,10 +50,11 @@ struct EditOptions {
 // needs a rebuild: call edit then. That covers deletes, inserts, absent
 // fields or parents, strings, tables, whole vectors, key fields, embedded
 // buffers, any table or vector the document references more than once
-// (a rebuild would change only the named reference), and writes that
-// would touch another object in a buffer whose objects overlap. Checks
-// request limits, verifies the document and refuses one larger than
-// maxOutputBytes. Errors leave `document` unchanged.
+// (a rebuild would change only the named reference), writes that would
+// touch another object in a buffer whose objects overlap, and documents
+// edit refuses to copy, such as ones with undeclared fields. Verifies the
+// document, checks and validates the request as edit does, and refuses a
+// document larger than maxOutputBytes. Errors leave `document` unchanged.
 [[nodiscard]] std::expected<bool, Error> editInPlace(
     const reflection::Schema& schema, std::span<uint8_t> document,
     RequestView request, const Limits& limits = {});

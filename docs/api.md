@@ -309,8 +309,9 @@ source compatibility are checked at application. An invalid child poisons
 the builder and `finish()` returns the first construction error with the
 child index. On application failure the original buffer stays unchanged.
 
-Pass an enum directly, for example `Status::Ready`. Strings remain
-literal strings, so a name never silently selects an enum ordinal.
+Pass an enum directly, for example `Status::Ready`. Typed strings remain
+literal strings, so a name never silently selects an enum ordinal. Request
+text, which has no C++ enum to pass, accepts declared names instead.
 
 ## Lifetime and validation
 
@@ -587,8 +588,10 @@ once. A rebuild copies each reference to a shared table separately and
 changes only the named one, so overwriting the shared bytes would change
 the result. A verified buffer can also overlap objects, so a write that
 touches any other stored field, offset, vtable, string or vector also
-returns `false`. After `true`, the document reads the same as the output
-of `edit` would and still verifies. Nothing is built, so the builder
+returns `false`. So does a document a rebuild could not copy faithfully,
+such as one storing fields the schema does not declare or an unknown union
+member, which `edit` refuses. After `true`, the document reads the same as
+the output of `edit` would and still verifies. Nothing is built, so the builder
 limits do not apply.
 
 The document must be one complete verified buffer. The call verifies
@@ -596,7 +599,8 @@ it, checks request limits and refuses a document larger than
 `maxOutputBytes`. It also scans every table, so a large document still
 costs time proportional to its size, but no builder or allocation per
 field. The [benchmarks](benchmarks.md#in-place-scalar-writes) show about
-4× less time than `edit` for one put on a 640 KB document.
+2.7× less time than `edit` for one put on a 640 KB document, and little
+difference on a tiny one.
 
 ## Diagnostics and budgets
 

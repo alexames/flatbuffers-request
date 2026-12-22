@@ -786,6 +786,61 @@ TEST_F(EnumFieldTest, PutsAWholeEnumVector) {
   EXPECT_EQ(ts->color_vector()->Get(1), matcher_test::Color::Green);
 }
 
+TEST_F(EnumFieldTest, PutsAnEnumByDeclaredName) {
+  auto initial = GetBuffer(R"({"i32": 10, "color_vector": ["Red", "Red"]})");
+  for (const char* request :
+       {"put color Green", R"(put color "Green")", "put color 'Green'"}) {
+    SCOPED_TRACE(request);
+    auto result = applyRequestTo(initial, request);
+    const auto* ts = matcher_test::GetTestSchema(result.data());
+    EXPECT_EQ(ts->color(), matcher_test::Color::Green);
+    EXPECT_EQ(ts->i32(), 10);
+  }
+  auto element = applyRequestTo(initial, "put color_vector[1] Blue");
+  const auto* ts = matcher_test::GetTestSchema(element.data());
+  EXPECT_EQ(ts->color_vector()->Get(0), matcher_test::Color::Red);
+  EXPECT_EQ(ts->color_vector()->Get(1), matcher_test::Color::Blue);
+}
+
+TEST_F(EnumFieldTest, MixesNamesAndOrdinalsInVectorsAndStructs) {
+  auto initial = GetBuffer(R"({"i32": 10})");
+  auto whole = applyRequestTo(initial, "put color_vector [Blue, 4, 'Red']");
+  const auto* ts = matcher_test::GetTestSchema(whole.data());
+  ASSERT_EQ(ts->color_vector()->size(), 3U);
+  EXPECT_EQ(ts->color_vector()->Get(0), matcher_test::Color::Blue);
+  EXPECT_EQ(ts->color_vector()->Get(1), matcher_test::Color::Green);
+  EXPECT_EQ(ts->color_vector()->Get(2), matcher_test::Color::Red);
+
+  const std::vector<uint8_t> wholeBytes(whole.data(),
+                                        whole.data() + whole.size());
+  auto inserted =
+      applyRequestTo(wholeBytes,
+                     "patch { insert color_vector[0] Green; "
+                     "put marker_vector [{on: true, color: Blue}] }");
+  ts = matcher_test::GetTestSchema(inserted.data());
+  ASSERT_EQ(ts->color_vector()->size(), 4U);
+  EXPECT_EQ(ts->color_vector()->Get(0), matcher_test::Color::Green);
+  ASSERT_EQ(ts->marker_vector()->size(), 1U);
+  EXPECT_EQ(ts->marker_vector()->Get(0)->color(), matcher_test::Color::Blue);
+}
+
+TEST_F(EnumFieldTest, DescribesANamedPutByValue) {
+  // The wire carries the value, so a bound or described request replays
+  // identically to the ordinal spelling.
+  auto named = parse(*schema_, "put color Blue");
+  auto ordinal = parse(*schema_, "put color 5");
+  ASSERT_TRUE(named);
+  ASSERT_TRUE(ordinal);
+  auto text = describe(*schema_, named->view());
+  auto expected = describe(*schema_, ordinal->view());
+  ASSERT_TRUE(text);
+  ASSERT_TRUE(expected);
+  EXPECT_EQ(text->format(), expected->format());
+  auto replayed = parse(*schema_, text->format());
+  ASSERT_TRUE(replayed);
+  EXPECT_EQ(describe(*schema_, replayed->view())->format(), text->format());
+}
+
 TEST_F(EnumFieldTest, DeletesAnEnumScalar) {
   auto initial = GetBuffer(R"({"color": "Blue", "i32": 10})");
   auto result = applyRequestTo(initial, "delete color");
@@ -887,11 +942,13 @@ TEST_F(StructPutTest, PutsPartOfAStructAndKeepsTheRest) {
 // off the end of one.
 class RefusedPutTest : public BufferRequestTest {};
 
-TEST_F(RefusedPutTest, RefusesAnEnumByName) {
-  // Apply reads a string as a number, which answers 0 for every name, so a
-  // name accepted here would silently write Red. An ordinal is the spelling.
-  EXPECT_FALSE(parse(*schema_, R"(put color "Blue")").has_value());
-  EXPECT_FALSE(parse(*schema_, "put color Blue").has_value());
+TEST_F(RefusedPutTest, RefusesAnUndeclaredEnumName) {
+  // A name is replaced by its declared value while parsing. Anything else
+  // would reach apply as a string, which reads as 0 and writes Red.
+  EXPECT_FALSE(parse(*schema_, "put color Purple").has_value());
+  EXPECT_FALSE(parse(*schema_, R"(put color "blue")").has_value());
+  EXPECT_FALSE(parse(*schema_, "put color Red Green").has_value());
+  EXPECT_FALSE(parse(*schema_, "put i32 Green").has_value());
   EXPECT_TRUE(parse(*schema_, "put color 5").has_value());
 }
 
@@ -2611,7 +2668,7 @@ TEST_F(StructVectorTest, RefusesAWholeVectorOfAnotherShape) {
            withTail("[]", "4"),
            withTail("1", "4"),
            R"(put marker_vector [{"on": 2, "color": 0}])",
-           R"(put marker_vector [{"on": true, "color": "Blue"}])",
+           R"(put marker_vector [{"on": true, "color": "Purple"}])",
            R"(put marker_vector [{"on": true, "color": 256}])",
            wide("[-1, 0]", "[0, 0]"),
            wide("[18446744073709551616, 0]", "[0, 0]"),
@@ -2655,7 +2712,7 @@ TEST_F(StructVectorTest, RefusesAnElementValueOfTheWrongKind) {
            "put struct_vector[0].ui64 -1",
            "put struct_vector[0].ui64 18446744073709551616",
            "put marker_vector[0].on 2",
-           R"(put marker_vector[0].color "Blue")",
+           R"(put marker_vector[0].color "Purple")",
            "put marker_vector[0].color 256",
        }) {
     EXPECT_FALSE(parses(request)) << request;
