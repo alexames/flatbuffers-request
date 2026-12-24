@@ -631,6 +631,8 @@ class Generator {
       const auto element = field->type()->element();
       if (kind == reflection::UType || element == reflection::UType) continue;
       const auto name = field->name()->str();
+      // Debug builds of the FlatBuffers parser cannot sort array keys.
+      if (name == "tags") continue;
       if (editable_
           && (kind == reflection::Union || element == reflection::Union
               || name == "wide" || name.starts_with("polygon")))
