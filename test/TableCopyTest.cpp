@@ -679,10 +679,7 @@ TEST_F(TableCopyTest, KeepsAFieldsAlignmentWhereverTheCopyPlacesIt) {
   }
 }
 
-// A put's value is copied into the buffer as the source is. The values are
-// built by hand: FlatBuffers' `Parser::Deserialize` refuses a schema holding a
-// vector64 of structs, so the request parser cannot parse a table value for
-// one.
+// A put's value is copied into the buffer as the source is.
 TEST_F(TableCopyTest, KeepsEveryFieldOfAPutsValue) {
   const auto initial = source();
   for (const auto member :

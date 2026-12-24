@@ -1,8 +1,10 @@
 #include "TableJson.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "PayloadList.hpp"
@@ -175,6 +177,96 @@ struct TableTokens {
   }
 };
 
+// Load a schema. Deserialize takes the index of a vector64's struct for the
+// index of an enum. It fails if there are too few enums, and otherwise leaves
+// the struct unset, which crashes when a value is parsed.
+bool loadSchema(flatbuffers::Parser& parser, const reflection::Schema& schema) {
+  const auto objects = schema.objects()->size();
+  const auto enums = schema.enums()->size();
+  flatbuffers::uoffset_t end = 0;
+  for (const auto* object : *schema.objects()) {
+    for (const auto* field : *object->fields()) {
+      const auto& type = *field->type();
+      if (type.base_type() != reflection::Vector64
+          || type.element() != reflection::Obj)
+        continue;
+      const auto index = static_cast<flatbuffers::uoffset_t>(type.index());
+      if (index >= objects) return false;
+      end = std::max(end, index + 1);
+    }
+  }
+  if (!end) return parser.Deserialize(&schema);
+
+  // Placeholders satisfy the bounds check. They come first and shift the real
+  // enums, so every index has to be resolved again afterwards. No name in a
+  // schema or a request can match theirs.
+  const auto added = end > enums ? end - enums : 0;
+  for (flatbuffers::uoffset_t i = 0; i < added; ++i)
+    parser.enums_.Add("#" + std::to_string(i), new flatbuffers::EnumDef);
+  if (!parser.Deserialize(&schema)) return false;
+  for (flatbuffers::uoffset_t i = 0; i < objects; ++i) {
+    const auto& fields = parser.structs_.vec[i]->fields;
+    for (const auto* field : *schema.objects()->Get(i)->fields()) {
+      const auto& type = *field->type();
+      if (type.index() < 0) continue;
+      const auto index = static_cast<size_t>(type.index());
+      auto& loaded = fields.Lookup(field->name()->str())->value.type;
+      if (type.base_type() == reflection::Obj
+          || type.element() == reflection::Obj) {
+        loaded.struct_def = parser.structs_.vec[index];
+        loaded.enum_def = nullptr;
+      } else {
+        loaded.enum_def = parser.enums_.vec[added + index];
+      }
+    }
+  }
+  for (flatbuffers::uoffset_t i = 0; i < enums; ++i) {
+    const auto index = schema.enums()->Get(i)->underlying_type()->index();
+    if (index >= 0)
+      parser.enums_.vec[added + i]->underlying_type.enum_def =
+          parser.enums_.vec[added + static_cast<size_t>(index)];
+  }
+  return true;
+}
+
+// The JSON parser pads a vector64 for a 32-bit length but writes a 64-bit
+// one, which can leave a gap before the elements. Aligning them to the length
+// closes it.
+void alignWideVector(flatbuffers::FieldDef& field) {
+  constexpr int kLengthSize = 8;
+  auto* align = field.attributes.Lookup("force_align");
+  if (!align) {
+    align = new flatbuffers::Value;
+    field.attributes.Add("force_align", align);
+  }
+  if (flatbuffers::StringToInt(align->constant.c_str()) < kLengthSize)
+    align->constant = std::to_string(kLengthSize);
+}
+
+bool prepareTableParser(flatbuffers::Parser& parser,
+                        const reflection::Schema& schema) {
+  if (!loadSchema(parser, schema)) return false;
+  // Reconstructed schema defaults can lose precision. Even exact equality
+  // would conflate the two signs of zero. Keep every supplied scalar.
+  parser.builder_.ForceDefaults(true);
+  for (auto* object : parser.structs_.vec) {
+    // FlatBuffers sorts vectors of keyed objects while parsing JSON. Request
+    // indices address the supplied order, including temporary inversions.
+    // Disable sorting only on the parser's private schema. The checked editor
+    // still uses the original reflection metadata to enforce key order on the
+    // final result.
+    object->has_key = false;
+    for (auto* field : object->fields.vec) {
+      // Preserve byte vectors verbatim. Otherwise the JSON parser may
+      // serialize the array itself as a new embedded document.
+      field->nested_flatbuffer = nullptr;
+      field->flexbuffer = false;
+      if (field->value.type.base_type == flatbuffers::BASE_TYPE_VECTOR64)
+        alignWideVector(*field);
+    }
+  }
+  return true;
+}
 }  // namespace
 
 bool TableParser::parse(const reflection::Object& root, std::string_view text) {

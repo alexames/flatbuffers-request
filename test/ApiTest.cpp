@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "../tools/ReadJson.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
 #include "flatbuffers/flexbuffers.h"
 #include "flatbuffers/idl.h"
@@ -3927,5 +3928,118 @@ TEST(TableSize, RefusesWideTablesInsideUnions) {
     auto value = get(*resolvePath(schema, member + ".a"), *swapped);
     ASSERT_TRUE(value);
     EXPECT_EQ(std::get<int64_t>(value->value), 42);
+  }
+}
+
+// FlatBuffers' JSON parser misreads a vector64 of structs and misplaces
+// elements after a 64-bit length. Table values are parsed around both.
+TEST(TableValues, WriteVectorsWithWideLengths) {
+  const std::string enums[] = {
+      // Too few enums to cover the index of Pair, and more than enough.
+      "enum Color:byte { Red, Green = 4 }",
+      "enum A:byte { A } enum B:byte { B } enum C:byte { C } enum D:byte { D }"
+      " enum E:byte { E } enum F:byte { F }"
+      " enum Color:byte { Red, Green = 4 }"};
+  for (const auto& declared : enums) {
+    SCOPED_TRACE(declared);
+    flatbuffers::IDLOptions options;
+    options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+    flatbuffers::Parser parser(options);
+    ASSERT_TRUE(parser.Parse((declared + R"(
+      struct Byte { a:ubyte; }
+      struct Pair { x:short; y:int; }
+      struct Three { color:Color; a:ubyte; b:ubyte; }
+      struct Block (force_align:16) { v:int; }
+      table Leaf { n:int = 3; color:Color = Green; }
+      union Choice { Leaf, Pair }
+      table Item {
+        bytes:[ubyte] (vector64); shorts:[ushort] (vector64);
+        longs:[ulong] (vector64); flags:[bool] (vector64);
+        floats:[float] (vector64); lined:[ubyte] (vector64, force_align:16);
+        single:[Byte] (vector64); pairs:[Pair] (vector64);
+        threes:[Three] (vector64); blocks:[Block] (vector64);
+        text:string; leaf:Leaf; color:Color = Green; u:Choice;
+      }
+      table Root { item:Item; items:[Item]; leaf:Leaf; color:Color; }
+      root_type Root;
+    )")
+                                 .c_str()))
+        << parser.error_;
+    parser.Serialize();
+    const auto& schema =
+        *reflection::GetSchema(parser.builder_.GetBufferPointer());
+    ByteBuffer empty;
+    {
+      flatbuffers::FlatBufferBuilder builder;
+      const auto start = builder.StartTable();
+      builder.Finish(
+          flatbuffers::Offset<flatbuffers::Table>(builder.EndTable(start)));
+      empty.assign(builder.GetBufferPointer(),
+                   builder.GetBufferPointer() + builder.GetSize());
+    }
+    // Write a value, read it back, and format it.
+    const auto expectKept = [&](const std::string& path,
+                                const std::string& value) {
+      const auto line = "put " + path + " " + value;
+      SCOPED_TRACE(line);
+      const auto request = parse(schema, line);
+      ASSERT_TRUE(request) << toString(request.error());
+      const auto edited = edit(schema, empty, request->view());
+      ASSERT_TRUE(edited) << toString(edited.error());
+      EXPECT_TRUE(verifyBuffer(schema, *edited));
+      const auto result = get(*resolvePath(schema, path), *edited);
+      ASSERT_TRUE(result);
+      cli::ReadJson json(1 << 20);
+      ASSERT_TRUE(json.append(*result, resolvePath(schema, path)->type()));
+      EXPECT_EQ(json.text(), value);
+      const auto text = describe(schema, request->view());
+      ASSERT_TRUE(text) << toString(text.error());
+      const auto again = parse(schema, text->format());
+      ASSERT_TRUE(again) << toString(again.error()) << text->format();
+      const auto replayed = edit(schema, empty, again->view());
+      ASSERT_TRUE(replayed) << toString(replayed.error());
+      const auto rest = diff(schema, *edited, *replayed);
+      ASSERT_TRUE(rest) << toString(rest.error());
+      EXPECT_EQ(describe(schema, rest->view())->format(), "patch {}");
+    };
+
+    expectKept("leaf", R"({"n":1,"color":4})");
+    expectKept("item", R"({"text":"a","leaf":{"n":2,"color":0},"color":0,)"
+                       R"("u_type":"Pair","u":{"x":1,"y":2}})");
+    for (const auto* field : {"bytes", "shorts", "longs", "lined"}) {
+      std::string elements;
+      for (int size = 0; size <= 17; ++size) {
+        if (size) elements += (size > 1 ? "," : "") + std::to_string(size);
+        expectKept("item", "{\"" + std::string(field) + "\":[" + elements
+                               + "],\"text\":\"b\"}");
+      }
+    }
+    expectKept("item", R"({"flags":[true,false,true]})");
+    expectKept("item", R"({"floats":[0.5,-1.5,2.5]})");
+    std::string bytes;
+    std::string pairs;
+    std::string threes;
+    std::string blocks;
+    for (int size = 0; size <= 9; ++size) {
+      const auto n = std::to_string(size);
+      if (size) {
+        const std::string comma = size > 1 ? "," : "";
+        bytes += comma + "{\"a\":" + n + "}";
+        pairs += comma + "{\"x\":" + n + ",\"y\":-" + n + "}";
+        threes += comma + "{\"color\":4,\"a\":" + n + ",\"b\":9}";
+        blocks += comma + "{\"v\":" + n + "}";
+      }
+      expectKept("item", "{\"single\":[" + bytes + "]}");
+      expectKept("item", "{\"pairs\":[" + pairs + "]}");
+      expectKept("item", "{\"blocks\":[" + blocks + "]}");
+      expectKept("items", "[{\"text\":\"c\"},{\"bytes\":[1],\"pairs\":[" + pairs
+                              + "],\"threes\":[" + threes + "]}]");
+    }
+    // Names still resolve to the right enum.
+    EXPECT_TRUE(
+        parse(schema, "put item {color:Red,threes:[{color:Green,a:1,b:2}]}"));
+    EXPECT_FALSE(parse(schema, "put item {color:Blue}"));
+    EXPECT_FALSE(parse(schema, "put item {pairs:[{z:1}]}"));
+    EXPECT_FALSE(parse(schema, "put item {pairs:[1]}"));
   }
 }

@@ -33,6 +33,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Object` and `Sequence` can no longer be constructed by callers. Their
   `definition` and `size` members are unchanged.
 
+### Fixed
+
+- Request text and `describe` accept table values in schemas that contain a
+  `vector64` of structs. They previously rejected every table value, or
+  crashed on a value for that field.
+
+- A `vector64` inside a table value keeps its elements. Request text stored
+  wrong values unless the elements took a multiple of 8 bytes.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
