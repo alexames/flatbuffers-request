@@ -466,30 +466,30 @@ includes one trial edit and the comparison with the result.
 
 | Vector | Elements | Delta | Replacement | Diff | Apply delta | Apply replacement |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| numbers | 1 changed | 112 | 50,112 | 0.71 | 0.01 | 0.50 |
-| numbers | 8 changed | 372 | 50,112 | 1.33 | 0.11 | 0.51 |
-| numbers | 32 changed | 1,280 | 50,112 | 1.43 | 0.04 | 0.42 |
-| numbers | 64 changed | 50,112 | 50,112 | 2.45 | 0.49 | 0.40 |
-| numbers | 1 inserted | 112 | 50,120 | 0.56 | 0.01 | 0.41 |
-| numbers | 8 inserted | 372 | 50,152 | 1.34 | 0.04 | 0.51 |
-| numbers | 32 inserted | 1,280 | 50,272 | 1.58 | 0.25 | 0.40 |
-| numbers | 64 inserted | 50,432 | 50,432 | 1.76 | 0.44 | 0.48 |
-| names | 1 changed | 124 | 167,336 | 1.67 | 0.60 | 1.21 |
-| names | 8 changed | 464 | 167,336 | 4.31 | 2.27 | 1.23 |
-| names | 32 changed | 1,640 | 167,336 | 9.41 | 7.23 | 1.23 |
-| names | 64 changed | 167,336 | 167,336 | 4.67 | 1.19 | 1.22 |
-| names | 1 inserted | 124 | 167,356 | 1.30 | 0.41 | 1.18 |
-| names | 8 inserted | 464 | 167,468 | 4.21 | 2.32 | 1.20 |
-| names | 32 inserted | 1,640 | 167,872 | 8.73 | 6.98 | 1.28 |
-| names | 64 inserted | 168,404 | 168,404 | 3.24 | 1.21 | 1.21 |
-| rows | 1 changed | 116 | 700,104 | 12.06 | 6.37 | 7.96 |
-| rows | 8 changed | 404 | 700,104 | 33.07 | 26.92 | 5.07 |
-| rows | 32 changed | 1,408 | 700,104 | 98.23 | 89.97 | 7.68 |
-| rows | 64 changed | 700,104 | 700,104 | 20.51 | 7.92 | 8.00 |
-| rows | 1 inserted | 172 | 700,180 | 11.32 | 6.64 | 7.74 |
-| rows | 8 inserted | 848 | 700,664 | 32.71 | 23.57 | 8.06 |
-| rows | 32 inserted | 3,176 | 702,344 | 99.04 | 90.42 | 7.97 |
-| rows | 64 inserted | 704,584 | 704,584 | 17.11 | 7.56 | 7.51 |
+| numbers | 1 changed | 112 | 50,112 | 0.76 | 0.05 | 0.49 |
+| numbers | 8 changed | 372 | 50,112 | 1.00 | 0.10 | 0.49 |
+| numbers | 32 changed | 1,280 | 50,112 | 1.11 | 0.08 | 0.43 |
+| numbers | 64 changed | 50,112 | 50,112 | 2.04 | 0.41 | 0.41 |
+| numbers | 1 inserted | 112 | 50,120 | 0.57 | 0.01 | 0.42 |
+| numbers | 8 inserted | 372 | 50,152 | 0.98 | 0.10 | 0.48 |
+| numbers | 32 inserted | 1,280 | 50,272 | 1.26 | 0.22 | 0.41 |
+| numbers | 64 inserted | 50,432 | 50,432 | 1.69 | 0.39 | 0.40 |
+| names | 1 changed | 124 | 167,336 | 1.67 | 0.49 | 1.23 |
+| names | 8 changed | 464 | 167,336 | 3.83 | 2.11 | 1.22 |
+| names | 32 changed | 1,640 | 167,336 | 10.25 | 7.53 | 1.23 |
+| names | 64 changed | 167,336 | 167,336 | 4.46 | 1.23 | 1.24 |
+| names | 1 inserted | 124 | 167,356 | 1.27 | 0.46 | 1.27 |
+| names | 8 inserted | 464 | 167,468 | 4.12 | 2.31 | 1.21 |
+| names | 32 inserted | 1,640 | 167,872 | 9.37 | 7.49 | 1.28 |
+| names | 64 inserted | 168,404 | 168,404 | 3.18 | 1.15 | 1.23 |
+| rows | 1 changed | 116 | 700,104 | 11.50 | 6.02 | 7.57 |
+| rows | 8 changed | 404 | 700,104 | 30.58 | 22.43 | 7.53 |
+| rows | 32 changed | 1,408 | 700,104 | 88.70 | 83.68 | 7.37 |
+| rows | 64 changed | 700,104 | 700,104 | 19.69 | 7.66 | 8.26 |
+| rows | 1 inserted | 172 | 700,180 | 10.62 | 5.91 | 7.84 |
+| rows | 8 inserted | 848 | 700,664 | 30.53 | 21.86 | 7.55 |
+| rows | 32 inserted | 3,176 | 702,344 | 89.01 | 86.21 | 7.60 |
+| rows | 64 inserted | 704,584 | 704,584 | 15.90 | 7.38 | 7.64 |
 
 Element edits make far smaller requests. Past the first few changes to
 strings or tables they are slower to apply, because each operation rebuilds

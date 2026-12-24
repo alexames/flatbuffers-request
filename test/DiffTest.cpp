@@ -403,6 +403,82 @@ TEST_F(DiffTest, LimitsEditsAcrossVectors) {
   EXPECT_TRUE(text.contains("numbers [5000,"));
 }
 
+TEST_F(DiffTest, CountsOnlyTheElementEditsItKeeps) {
+  const auto rows = [](int changed) {
+    std::string numbers = "ok:true,numbers:[";
+    for (int i = 0; i < 1000; ++i)
+      numbers += std::to_string(i < changed ? i : 100000 + i) + ",";
+    numbers += "]";
+    // The vector64 makes the delta replace the innermost table, so it drops
+    // the edits it recorded there.
+    auto child = "{" + numbers + ",wide:[" + std::to_string(changed) + "]}";
+    for (int i = 0; i < 3; ++i) child = "{" + numbers + ",child:" + child + "}";
+    std::string named;
+    for (int i = 0; i < 20; ++i)
+      named += "{name:\"" + std::string(1, static_cast<char>('a' + i))
+               + "\",n:" + std::to_string(i ? 1 : changed + 1) + "},";
+    return "{child:" + child + ",named:[" + named + "]}";
+  };
+  const auto text = roundTrip(rows(0), rows(32));
+  EXPECT_TRUE(text.contains("child.child.child {"));
+  EXPECT_TRUE(text.ends_with("; put named[0].n 33}"));
+}
+
+TEST_F(DiffTest, EditsDeeplyNestedVectors) {
+  const auto nested = [](int depth, const std::string& leaf) {
+    std::string out = leaf;
+    for (int i = 0; i < depth; ++i) out = "{ok:true,children:[" + out + "]}";
+    return out;
+  };
+  std::string path;
+  for (int i = 0; i < 20; ++i) path += "children[0].";
+  EXPECT_EQ(roundTrip(nested(20, "{n:1,ok:true}"), nested(20, "{n:2,ok:true}")),
+            "patch {put " + path + "n 2}");
+
+  // Each level compares the string, which has to fit in the limits.
+  const std::string name(3 << 20, 'x');
+  const auto delta =
+      diff(*schema_, document(nested(3, "{n:1,name:\"" + name + "\"}")),
+           document(nested(3, "{n:2,name:\"" + name + "\"}")),
+           {.limits = Limits::external()});
+  ASSERT_TRUE(delta) << toString(delta.error());
+  EXPECT_LT(delta->bytes().size(), 300U);
+}
+
+TEST_F(DiffTest, RefusesVectorsPastTheOutputLimit) {
+  const auto keyed = [](int first) {
+    std::string out = "{keyed:[";
+    for (int i = first; i < first + 500; ++i)
+      out += "{id:" + std::to_string(i) + "},";
+    return out + "]}";
+  };
+  Limits limits;
+  limits.maxOutputBytes = 1000;
+  const auto delta = diff(*schema_, document(keyed(1)), document(keyed(2)),
+                          {.limits = limits});
+  ASSERT_FALSE(delta);
+  EXPECT_EQ(delta.error().code, ErrorCode::ResourceLimit);
+  EXPECT_EQ(delta.error().path, "keyed");
+}
+
+TEST_F(DiffTest, KeepsOtherEditsWhenAShiftIsRefused) {
+  // Shifting the children is refused. The numbers are too long to replace.
+  const auto text = [](int first) {
+    std::string out = "{numbers:[" + std::to_string(first);
+    for (int i = 0; i < 40000; ++i) out += "," + std::to_string(100000 + i);
+    out += "],children:[";
+    for (int i = first; i < first + 3; ++i)
+      out += "{n:" + std::to_string(i) + ",name:\"" + std::string(90, 'y')
+             + "\",keyed:[{id:2},{id:1}]},";
+    return out + "]}";
+  };
+  const auto before = unsortedDocument(text(1));
+  const auto after = unsortedDocument(text(0));
+  EXPECT_TRUE(roundTrip(before, after)
+                  .starts_with("patch {put numbers[0] 0; put children ["));
+  EXPECT_TRUE(diff(*schema_, before, after, {.limits = Limits::external()}));
+}
+
 TEST_F(DiffTest, ChargesSharedValuesBeforeCopyingThem) {
   flatbuffers::FlatBufferBuilder builder;
   const auto shared = builder.CreateString(std::string(1 << 20, 'x'));

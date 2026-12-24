@@ -960,10 +960,11 @@ smaller request:
   whole delta. An element that moved becomes a delete and an insert.
 - A vector that needs more than 32 operations is replaced whole. So are
   further vectors once a delta holds 128 operations inside vectors.
-- A union vector cannot be put whole. It is always edited by element, with up
-  to 256 operations. This also applies to a vector that is too large to
-  replace within the limits. Past that, or for a new union vector with no
-  elements, the delta replaces the enclosing table.
+- A union vector cannot be put whole, so it is always edited by element. It
+  can use all of the 128 operations that remain, unless it is inside another
+  vector. So can a vector that is too large to replace within the limits. A
+  union vector that needs more, or that is new and has no elements, makes the
+  delta replace the enclosing table.
 
 Deltas can contain `insert`, which readers older than 0.7 refuse. Appending
 uses `put` instead.

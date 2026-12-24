@@ -1,15 +1,14 @@
 #include "Alignment.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace fbrequest::detail {
 namespace {
-// Equal runs from Myers' greedy algorithm, last pair first. Empty if the
+// Equal runs from Myers' greedy algorithm, last run first. Empty if the
 // sequences need more than `maxShifts` insertions and deletions.
-Alignment equalPairs(std::span<const uint64_t> a, std::span<const uint64_t> b,
-                     int64_t maxShifts) {
-  const auto n = static_cast<int64_t>(a.size());
-  const auto m = static_cast<int64_t>(b.size());
+Alignment equalRuns(int64_t n, int64_t m, int64_t maxShifts,
+                    const std::function<bool(uint32_t, uint32_t)>& equal) {
   // reach[d][(k + d) / 2] is the furthest old index on diagonal k = x - y
   // after d shifts.
   std::vector<std::vector<int64_t>> reach;
@@ -29,20 +28,21 @@ Alignment equalPairs(std::span<const uint64_t> a, std::span<const uint64_t> b,
     for (int64_t k = -d; k <= d; k += 2) {
       auto x = enter(d, k).first;
       while (x >= 0 && x < n && x - k >= 0 && x - k < m
-             && a[static_cast<size_t>(x)] == b[static_cast<size_t>(x - k)])
+             && equal(static_cast<uint32_t>(x), static_cast<uint32_t>(x - k)))
         ++x;
       row[static_cast<size_t>((k + d) / 2)] = x;
       if (x < n || x - k < m) continue;
       reach.push_back(std::move(row));
-      Alignment pairs;
+      Alignment runs;
       for (auto step = d; step >= 0; --step) {
         const auto [start, from] = enter(step, k);
-        for (x = at(step, k); x > start; --x)
-          pairs.emplace_back(static_cast<uint32_t>(x - 1),
-                             static_cast<uint32_t>(x - 1 - k));
+        if (const auto size = at(step, k) - start; size > 0)
+          runs.push_back({static_cast<uint32_t>(start),
+                          static_cast<uint32_t>(start - k),
+                          static_cast<uint32_t>(size)});
         k = from;
       }
-      return pairs;
+      return runs;
     }
     reach.push_back(std::move(row));
   }
@@ -50,20 +50,32 @@ Alignment equalPairs(std::span<const uint64_t> a, std::span<const uint64_t> b,
 }
 }  // namespace
 
-Alignment alignSequences(std::span<const uint64_t> before,
-                         std::span<const uint64_t> after, uint32_t maxShifts) {
-  auto equal = equalPairs(before, after, maxShifts);
-  std::ranges::reverse(equal);
-  equal.emplace_back(static_cast<uint32_t>(before.size()),
-                     static_cast<uint32_t>(after.size()));
+void addRun(Alignment& runs, Run run) {
+  if (!run.size) return;
+  if (!runs.empty()) {
+    auto& last = runs.back();
+    if (last.before + last.size == run.before
+        && last.after + last.size == run.after) {
+      last.size += run.size;
+      return;
+    }
+  }
+  runs.push_back(run);
+}
+
+Alignment alignSequences(uint32_t before, uint32_t after, uint32_t maxShifts,
+                         const std::function<bool(uint32_t, uint32_t)>& equal) {
+  auto same = equalRuns(before, after, maxShifts, equal);
+  std::ranges::reverse(same);
+  same.push_back({before, after, 0});
   Alignment result;
   uint32_t i = 0;
   uint32_t j = 0;
-  for (const auto& [oldEnd, newEnd] : equal) {
-    while (i < oldEnd && j < newEnd) result.emplace_back(i++, j++);
-    i = oldEnd;
-    j = newEnd;
-    if (i < before.size() && j < after.size()) result.emplace_back(i++, j++);
+  for (const auto& run : same) {
+    addRun(result, {i, j, std::min(run.before - i, run.after - j)});
+    addRun(result, run);
+    i = run.before + run.size;
+    j = run.after + run.size;
   }
   return result;
 }
