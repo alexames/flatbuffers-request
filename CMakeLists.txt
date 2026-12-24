@@ -124,6 +124,8 @@ cpp_library(
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
             FlexVerification.hpp
+            Alignment.hpp
+            Alignment.cpp
             PatchRequest.hpp
             PayloadLexer.cpp
             PayloadLexer.hpp
@@ -187,6 +189,16 @@ if(FBREQUEST_BUILD_BENCHMARKS)
           "SubtreeBenchmark.cpp"
           "BenchmarkMemory.cpp"
           "BenchmarkMemory.hpp"
+      DEPENDENCIES
+          PRIVATE
+              FlatbuffersRequest
+              flatbuffers::flatbuffers
+  )
+  cpp_binary(
+      TARGET DiffBenchmark
+      SOURCE_DIR "tools"
+      SOURCES
+          "DiffBenchmark.cpp"
       DEPENDENCIES
           PRIVATE
               FlatbuffersRequest
@@ -271,6 +283,8 @@ if(FBREQUEST_BUILD_TESTS)
           test/ReadJsonTest.cpp
           test/TestSchema.hpp
           test/ApiTest.cpp
+          src/Alignment.hpp
+          test/AlignmentTest.cpp
           test/DiffTest.cpp
           test/EditInPlaceTest.cpp
           test/InsertTest.cpp
