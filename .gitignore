@@ -21,3 +21,6 @@ CMakeUserPresets.json
 # OS
 Thumbs.db
 .DS_Store
+
+# Claude Code worktrees
+.claude/worktrees/
