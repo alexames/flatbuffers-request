@@ -184,6 +184,28 @@ int inspect(const reflection::Schema& schema, const Bytes& input,
   return EXIT_SUCCESS;
 }
 
+// Format a request as text that parses to the same edit. Some values, such as
+// NaN payloads, have no exact spelling, so apply the text to be certain.
+std::expected<Bytes, fbrequest::Error> formatDiff(
+    const reflection::Schema& schema, const Bytes& before, const Bytes& after,
+    fbrequest::RequestView request, const fbrequest::Limits& limits) {
+  const auto description = fbrequest::describe(schema, request, limits);
+  if (!description) return std::unexpected(description.error());
+  const auto text = description->format();
+  const auto edited = fbrequest::edit(schema, before, text, {.limits = limits});
+  if (!edited) return std::unexpected(edited.error());
+  const auto rest = fbrequest::diff(schema, *edited, after, {.limits = limits});
+  if (!rest) return std::unexpected(rest.error());
+  const auto* patch = rest->view().serialized().operation_as_Patch();
+  if (!patch || (patch->updates() && patch->updates()->size() != 0))
+    return std::unexpected(
+        fbrequest::Error{fbrequest::ErrorCode::InvalidValue,
+                         "a changed value has no exact text form"});
+  Bytes line(text.begin(), text.end());
+  line.push_back('\n');
+  return line;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -198,7 +220,7 @@ int main(int argc, char** argv) {
     ("max-file-bytes", "Limit each file read, including the schema", cxxopts::value<std::string>(), "N")
     ("max-document-bytes", "Limit document bytes from stdin or file", cxxopts::value<std::string>(), "N")
     ("max-request-bytes", "Limit text and serialized request bytes", cxxopts::value<std::string>(), "N")
-    ("max-description-bytes", "Limit --describe text or --get JSON bytes before the newline", cxxopts::value<std::string>(), "N")
+    ("max-description-bytes", "Limit --describe or --diff text or --get JSON bytes before the newline", cxxopts::value<std::string>(), "N")
     ("max-output-bytes", "Limit binary output, including passthrough", cxxopts::value<std::string>(), "N")
     ("max-builder-bytes", "Limit live builder and offset storage for edits and descriptions", cxxopts::value<std::string>(), "N")
     ("bind", "Save a text request as a binary envelope with this schema ID",
@@ -207,6 +229,8 @@ int main(int argc, char** argv) {
      cxxopts::value<std::string>(), "ID")
     ("replay", "Read REQUEST as a bound request file and require this schema ID",
      cxxopts::value<std::string>(), "ID")
+    ("diff", "Compare two documents and write the request that turns BEFORE "
+     "into AFTER, as text or with --bind as an envelope")
     ("get", "Read PATH and print its presence and value as JSON")
     ("exists", "Print true or false for storage at PATH")
     ("o,output", "Write the result to FILE (default: stdout)",
@@ -220,7 +244,7 @@ int main(int argc, char** argv) {
      cxxopts::value<std::string>());
   // clang-format on
   options.parse_positional({"request", "input"});
-  options.positional_help("REQUEST|PATH [INPUT]");
+  options.positional_help("REQUEST|PATH|BEFORE [INPUT|AFTER]");
   options.show_positional_help();
 
   cxxopts::ParseResult args;
@@ -231,8 +255,9 @@ int main(int argc, char** argv) {
     return kUsageError;
   }
 
-  for (const auto* flag : {"in-place", "get", "exists", "ignore-missing",
-                           "request-file", "external-limits", "help"}) {
+  for (const auto* flag :
+       {"in-place", "get", "exists", "diff", "ignore-missing", "request-file",
+        "external-limits", "help"}) {
     if (args.count(flag) > 1U) {
       std::cerr << "fbrequest: repeated option --" << flag << '\n';
       return kUsageError;
@@ -244,8 +269,8 @@ int main(int argc, char** argv) {
   }
   if (!args.unmatched().empty()) {
     std::cerr << "fbrequest: unexpected argument '" << args.unmatched().front()
-              << "' (expected one REQUEST or a PATH with --get/--exists, "
-                 "and at most one INPUT)\n";
+              << "' (expected one REQUEST, a PATH with --get/--exists or "
+                 "BEFORE with --diff, and at most one INPUT or AFTER)\n";
     return kUsageError;
   }
   if (args.count("schema") == 0U) {
@@ -254,7 +279,7 @@ int main(int argc, char** argv) {
     return kUsageError;
   }
   if (args.count("request") == 0U) {
-    std::cerr << "fbrequest: a REQUEST or PATH argument is required\n\n"
+    std::cerr << "fbrequest: a REQUEST, PATH or BEFORE argument is required\n\n"
               << options.help() << '\n';
     return kUsageError;
   }
@@ -271,7 +296,18 @@ int main(int argc, char** argv) {
   const bool bind = args.count("bind") != 0U;
   const bool describe = args.count("describe") != 0U;
   const bool ignoreMissing = args["ignore-missing"].as<bool>();
-  const bool requestOnly = bind || describe;
+  const bool diff = args["diff"].as<bool>();
+  if (diff
+      && (get || exists || textFile || inPlace || ignoreMissing || describe
+          || args.count("replay") || args.count("bind") > 1U
+          || (bind && args["bind"].as<std::string>().empty()) || request.empty()
+          || (request == "-" && !haveInputFile))) {
+    std::cerr << "fbrequest: --diff requires BEFORE and AFTER, at most one of "
+                 "them from stdin, and allows only --bind ID, --output and "
+                 "limits\n";
+    return kUsageError;
+  }
+  const bool requestOnly = !diff && (bind || describe);
   if (requestOnly
       && (args.count("bind") + args.count("describe") != 1U
           || args.count("replay") || args.count("input") || ignoreMissing
@@ -312,8 +348,9 @@ int main(int argc, char** argv) {
 
   const auto budget = budgets(args);
   if (!budget || ((get || exists || describe) && args.count("max-output-bytes"))
-      || ((get || exists || bind) && args.count("max-builder-bytes"))
-      || (!describe && !get && args.count("max-description-bytes"))
+      || ((get || exists || (bind && !diff)) && args.count("max-builder-bytes"))
+      || (!describe && !get && (!diff || bind)
+          && args.count("max-description-bytes"))
       || ((get || exists) && args.count("max-request-bytes"))
       || (requestOnly && args.count("max-document-bytes"))) {
     std::cerr << "fbrequest: invalid, repeated or inapplicable limit option\n";
@@ -334,17 +371,18 @@ int main(int argc, char** argv) {
     return kRuntimeError;
   }
 
+  const auto readDocument = [&](const std::string& path) {
+    if (path != "-")
+      return readFile(path, std::min(budget->file, budget->document));
+    setBinaryStdio();
+    return readStream(std::cin, budget->document);
+  };
+  const auto inputPath =
+      haveInputFile ? args["input"].as<std::string>() : std::string("-");
   // Request-only modes never read a document, even from stdin.
   std::optional<Bytes> input;
   if (!requestOnly) {
-    ReadResult read;
-    if (haveInputFile) {
-      read = readFile(args["input"].as<std::string>(),
-                      std::min(budget->file, budget->document));
-    } else {
-      setBinaryStdio();
-      read = readStream(std::cin, budget->document);
-    }
+    ReadResult read = readDocument(inputPath);
     if (!read) {
       report(read.error());
       return kRuntimeError;
@@ -355,8 +393,19 @@ int main(int argc, char** argv) {
                      budget->limits.maxDescriptionBytes);
   }
 
+  std::optional<Bytes> before;
+  if (diff) {
+    auto read = readDocument(request);
+    if (!read) {
+      report(read.error());
+      return kRuntimeError;
+    }
+    before = std::move(*read);
+  }
   const auto parsed =
-      loadRequest(owner->schema(), request, textFile, replayId, *budget);
+      diff ? fbrequest::diff(owner->schema(), *before, *input,
+                             {.limits = budget->limits})
+           : loadRequest(owner->schema(), request, textFile, replayId, *budget);
   if (!parsed) {
     std::cerr << "fbrequest: " << fbrequest::toString(parsed.error()) << '\n';
     return kRuntimeError;
@@ -377,16 +426,22 @@ int main(int argc, char** argv) {
     return EXIT_SUCCESS;
   }
   const auto edited =
-      bind ? fbrequest::bindSchema(parsed->view(),
-                                   args["bind"].as<std::string>())
-           : fbrequest::edit(owner->schema(), *input, parsed->view(),
-                             {.limits = budget->limits});
+      bind   ? fbrequest::bindSchema(parsed->view(),
+                                     args["bind"].as<std::string>())
+      : diff ? formatDiff(owner->schema(), *before, *input, parsed->view(),
+                          budget->limits)
+             : fbrequest::edit(owner->schema(), *input, parsed->view(),
+                               {.limits = budget->limits});
   const bool keepInput =
       !edited && ignoreMissing
       && parsed->operation() == fbrequest::Operation::Delete
       && edited.error().code == fbrequest::ErrorCode::NotStored;
   if (!edited && !keepInput) {
     std::cerr << "fbrequest: " << fbrequest::toString(edited.error()) << '\n';
+    if (diff && !bind
+        && edited.error().code != fbrequest::ErrorCode::ResourceLimit)
+      std::cerr << "fbrequest: this difference has no text form. Use --bind ID "
+                   "to write a binary request\n";
     return kRuntimeError;
   }
   const auto& result = keepInput ? *input : *edited;
@@ -410,9 +465,15 @@ int main(int argc, char** argv) {
                 << '\n';
       return kRuntimeError;
     }
-    if ((textFile || replayId) && existing
+    if ((textFile || replayId || (diff && request != "-")) && existing
         && std::filesystem::equivalent(request, path, error)) {
-      std::cerr << "fbrequest: output would overwrite the request file\n";
+      std::cerr << "fbrequest: output would overwrite the "
+                << (diff ? "first document\n" : "request file\n");
+      return kUsageError;
+    }
+    if (!error && diff && haveInputFile && existing
+        && std::filesystem::equivalent(inputPath, path, error)) {
+      std::cerr << "fbrequest: output would overwrite the second document\n";
       return kUsageError;
     }
     if (error) {

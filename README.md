@@ -180,6 +180,7 @@ file, or in place:
 ```bash
 fbrequest -s player.bfbs 'put stats.health 100' < player.bin > player2.bin
 fbrequest -s player.bfbs -i 'delete title' player.bin        # edit in place
+fbrequest -s player.bfbs --diff old.bin new.bin              # write a request
 ```
 
 It takes the binary reflection schema (`.bfbs`) as `--schema`. Add
