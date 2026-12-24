@@ -1,7 +1,8 @@
 # `fbrequest` command-line tool
 
 The CLI reads a FlatBuffers binary from a file or stdin. Edits produce a
-binary document. Read-only commands print one JSON line on stdout.
+binary document. Read-only commands print one JSON line on stdout. A
+[diff](#compare-two-documents) produces a request.
 
 ## Read-only commands
 
@@ -40,7 +41,8 @@ it gives exit status 1 and prints nothing.
 
 Invalid paths, malformed buffers and strings that cannot be encoded as
 JSON, at any depth, give exit status 1. For example, after
-`put name "\xFF"`, `--get name` fails without writing any JSON because the stored byte is invalid UTF-8.
+`put name "\xFF"`, `--get name` fails without writing any JSON because the
+stored byte is invalid UTF-8.
 `--exists name` still prints `true`. Enabling both read modes, requesting
 `--output` or enabling `--in-place` or `--ignore-missing` during a read gives
 exit status 2. Explicitly disabled flags are allowed.
@@ -64,6 +66,9 @@ fbrequest --schema SCHEMA.bfbs [--output FILE | --in-place] [--ignore-missing] R
 | `--request-file` | Read the REQUEST argument as a filename containing one text request. |
 | `--replay ID` | Read REQUEST as a bound binary request file with the expected schema ID. |
 | `--ignore-missing` | Preserve input bytes when a standalone delete finds no target. |
+| `--diff` | Write the request that turns the first document into the second. |
+| `--bind ID` | Write a binary request envelope with this schema ID. |
+| `--describe ID` | Print a bound request file as text. |
 | `--get` | Print the presence and value at PATH as JSON. |
 | `--exists` | Print whether PATH is stored. |
 | `--external-limits` | Apply the external preset and 4 MiB input caps. |
@@ -122,8 +127,9 @@ fbrequest -s game.bfbs --replay game/3 update.fbrq player.bin -o edited.bin
 binary `FBRQ` envelope to stdout or `--output`. An output file cannot
 alias the schema or request file. `--describe ID` checks the envelope
 and expected identity, then prints a canonical request line on stdout.
-Both modes require a nonempty application ID. Neither consumes a document
-or permits enabled edit flags. Disabled flags such as `--ignore-missing=false`
+Both modes require a nonempty application ID. Neither permits enabled edit
+flags or consumes a document, except that `--bind` can save a
+[diff](#compare-two-documents). Disabled flags such as `--ignore-missing=false`
 are allowed. Use a trusted mapping from IDs to schemas.
 
 Formatting checks the payload against the schema. A legacy put with
@@ -131,6 +137,44 @@ an empty relative path or a table that cannot round-trip through JSON
 may be replayable but fail to format. Keep the envelope for exact replay.
 Binding and formatting cannot check document-dependent constraints such
 as the current vector length.
+
+## Compare two documents
+
+```text
+fbrequest --schema SCHEMA.bfbs [--bind ID] --diff [--output FILE] BEFORE [AFTER]
+```
+
+`--diff` writes the request that turns `BEFORE` into `AFTER`. Without
+`--bind` it is one line of text, which `--request-file` accepts. With
+`--bind ID` it is a binary envelope for `--replay ID`.
+
+```sh
+fbrequest -s game.bfbs --diff old.bin new.bin
+# patch {put score 10; delete title}
+
+fbrequest -s game.bfbs --bind game/3 --diff old.bin new.bin -o change.fbrq
+fbrequest -s game.bfbs --replay game/3 change.fbrq old.bin -o patched.bin
+```
+
+The patched document has the same contents as `AFTER`, but its bytes can
+differ. See [what counts as equal](api.md#what-counts-as-equal). Apply the
+request only to `BEFORE`. Applying it to another document is not a merge.
+
+One document can come from stdin. Pass `-` for it, or omit `AFTER`. The
+output cannot replace the schema or a document named on the command line.
+
+Some changes have no exact text form, such as a NaN payload or a
+replacement of the whole document. A limit can also force that replacement,
+or be too small for the text. The command then fails with exit status 1,
+writes nothing and names the change where it can. Use `--bind` instead, which
+can carry every supported change.
+The [API guide](api.md#when-a-diff-fails) lists the documents that cannot be
+compared.
+
+The exit status is 0 whether or not the documents differ. Equal documents
+give `patch {}`. Errors give 1, and invalid options give 2. `--diff` cannot
+be combined with the read modes, `--describe`, `--replay`, `--request-file`,
+`--in-place` or `--ignore-missing`.
 
 ## Byte limits
 
@@ -143,12 +187,12 @@ byte count from 0 through 2147483646.
 
 | Flag | Scope |
 | --- | --- |
-| `--max-file-bytes N` | Each input file, including the schema and any complete replay envelope |
-| `--max-document-bytes N` | The document from a file or stdin |
+| `--max-file-bytes N` | Each input file, including the schema and any complete replay envelope, and a request written by `--diff` |
+| `--max-document-bytes N` | Each document from a file or stdin |
 | `--max-request-bytes N` | Request text and serialized operation, excluding envelope metadata |
-| `--max-output-bytes N` | Binary output, including envelopes and an unchanged document under `--ignore-missing` |
-| `--max-description-bytes N` | Text printed by `--describe` or `--get`, excluding the final newline |
-| `--max-builder-bytes N` | Live edit or description builder capacity and offset arrays, including patch intermediates |
+| `--max-output-bytes N` | Output other than `--describe`, `--get` and `--exists`, including envelopes and an unchanged document under `--ignore-missing` |
+| `--max-description-bytes N` | Text printed by `--describe`, `--get` or `--diff`, excluding the final newline |
+| `--max-builder-bytes N` | Live edit, diff or description builder capacity and offset arrays, including patch intermediates |
 
 All applicable caps must pass. Reads stop at the first excess byte.
 The preset also limits requests to 64 KiB, 64 operations, 32 path

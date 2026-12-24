@@ -17,6 +17,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the same schema. Vectors are edited by element where that is smaller.
   See [the API guide](docs/api.md#diffing-two-documents).
 
+- `fbrequest --diff BEFORE AFTER` writes the request that turns one document
+  into another, as text or as a bound envelope with `--bind`. See
+  [the CLI guide](docs/cli.md#compare-two-documents).
+
 - `copyBuffer(object)` copies any table into its own finished buffer.
 
 ### Changed

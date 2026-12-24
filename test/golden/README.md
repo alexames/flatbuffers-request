@@ -42,3 +42,7 @@ and use its offset 2,304 times in the child TestSchema's `string_vector`.
 Finish that table without an identifier, pass it to `Value::table`, and
 bind the resulting request. The request fits in 64 KiB and the formatted
 text exceeds the 4 MiB external description limit.
+
+`put-nan-payload.fbrq` is a `matcher/1` envelope for a put of `f64` with the
+bits `0x7ff8000000001234`. Text cannot spell this payload, so the diff tests
+use it to check that `--diff` reports the field.
