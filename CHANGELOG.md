@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fields, relative paths and elements. `DocumentView::root()` gives the root
   table. See [the API guide](docs/api.md#read-tables-structs-and-vectors).
 
+- `diff(before, after)` builds a request that turns one document into another
+  of the same schema. See
+  [the API guide](docs/api.md#diffing-two-documents).
+
 - `copyBuffer(object)` copies any table into its own finished buffer.
 
 ### Changed

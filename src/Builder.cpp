@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "ApplyInternal.hpp"
+#include "PatchRequest.hpp"
 #include "PayloadPolicy.hpp"
 #include "PayloadValue.hpp"
 #include "SchemaPath.hpp"
@@ -366,6 +367,15 @@ std::optional<Error> checkChildren(const wire::PatchT& patch) {
   return std::nullopt;
 }
 }  // namespace
+
+std::expected<Request, Error> detail::finishPatch(
+    const std::vector<uint32_t>& scope,
+    const std::vector<wire::OperationUnion>& updates, size_t maxBytes) {
+  flatbuffers::FlatBufferBuilder b;
+  const auto patch = packPatch(b, scope, updates);
+  return finishRequest(b, Operation::Patch, patch.Union(), maxBytes);
+}
+
 std::expected<Request, Error> insert(const reflection::Schema& schema,
                                      std::string_view path,
                                      const Value& value) {
@@ -593,8 +603,6 @@ PatchBuilder& PatchBuilder::append(const PatchBuilder& child) {
 
 std::expected<Request, Error> PatchBuilder::finish() const {
   if (error_) return std::unexpected(*error_);
-  flatbuffers::FlatBufferBuilder b;
-  const auto patch = packPatch(b, prefix_, updates_);
-  return finishRequest(b, Operation::Patch, patch.Union(), maxBytes_);
+  return detail::finishPatch(prefix_, updates_, maxBytes_);
 }
 }  // namespace fbrequest

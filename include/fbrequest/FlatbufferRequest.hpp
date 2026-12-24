@@ -5,6 +5,7 @@
 #include "fbrequest/Buffer.hpp"
 #include "fbrequest/Builder.hpp"
 #include "fbrequest/Describe.hpp"
+#include "fbrequest/Diff.hpp"
 #include "fbrequest/Edit.hpp"
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Inspect.hpp"

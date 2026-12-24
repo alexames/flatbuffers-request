@@ -19,6 +19,7 @@ Include individual headers under `fbrequest/` for new code. For example,
 | `Limits.hpp` | Shared request and edit budgets, including the external preset |
 | `Parse.hpp` | Parsing and splitting |
 | `Edit.hpp` | Checked edits and edit options |
+| `Diff.hpp` | Requests built from two documents |
 | `Buffer.hpp` | Buffer verification, faithful copying, copy options and finishing |
 | `Builder.hpp` | Typed values, puts, inserts, removes and patch construction |
 | `Path.hpp`, `Inspect.hpp` | Path resolution and checked reads |
@@ -68,6 +69,7 @@ on temporary storage and schema-instance identity when wrapping views.
 | Schema and request view | validate | Success or Error without a source document |
 | Source span and text or view | edit | Finished byte vector or Error |
 | Reusable independent builder and view | editInto | Verified DocumentView of the destination or Error |
+| Two documents of one schema | diff | Owned request that turns the first into the second, or Error |
 | Trusted raw pointers | tryApplyRequest | ApplyResult with unfinished root on success |
 | Schema, source span and text path | get, exists | ReadResult or presence flag, or Error |
 
@@ -907,6 +909,64 @@ to include the new member or use named fields.
 The caller controls its allocator and final size, so `tryCopyTable`
 takes only a pooling flag and cannot enforce the limits in `CopyOptions`.
 Both functions refuse layouts that would lose data.
+
+## Diffing two documents
+
+`diff(before, after)` builds a patch that turns `before` into `after`. The
+result is an ordinary `Request`, so you can serialize it, bind it to a schema
+version, describe it or apply it with `edit`.
+
+```cpp
+auto before = fbrequest::DocumentView::fromBytes(schema, oldBytes);
+auto after = fbrequest::DocumentView::fromBytes(schema, newBytes);
+if (!before || !after) return;
+auto delta = fbrequest::diff(*before, *after);
+if (!delta) return report(delta.error());
+auto result = fbrequest::edit(*before, delta->view());  // Equal to after.
+```
+
+Another overload takes a schema and two byte spans. Views of different schema
+instances give `SchemaMismatch`.
+
+**A delta only makes sense for the document it was built from.** Applying it
+to another document is not a merge. It can fail, or succeed with a result that
+matches neither input.
+
+### What counts as equal
+
+Two documents are equal when they store the same fields with the same values,
+union members, and vector lengths and order. Equal documents give a patch
+with no operations.
+
+- A stored default differs from an omitted field.
+- `0.0` differs from `-0.0`. NaNs compare by sign and payload, except that a
+  signaling `float` NaN equals its quiet form.
+- Layout, sharing, struct padding and the file identifier are ignored.
+
+### What a delta contains
+
+Tables are compared field by field, and a changed struct writes only its
+changed members. A changed vector is replaced whole.
+
+Requests cannot write some values on their own: string and struct members of
+a union, a `vector64`, and arrays of structs. When one of these changes, the
+delta replaces the nearest table that contains it, so it also repeats that
+table's unchanged fields. If that table is the root, the delta replaces the
+whole document. Such a request is valid, but it has no text form, so
+`describe` gives `InvalidPath`.
+
+### When a diff fails
+
+`diff` applies the patch to `before` and compares the result with `after`
+before returning it. It returns an error instead of a delta that gives
+anything else.
+
+- `Refused`: a document stores fields or other content that the schema does
+  not describe, or `after` has a changed keyed vector whose keys are out of
+  order. `path` names the table or vector.
+- `ResourceLimit`: the request, the edited document or the comparison exceeds
+  `DiffOptions::limits`. Applying the delta under stricter limits can also
+  fail.
 
 ## Migrating from 0.6
 

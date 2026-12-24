@@ -94,6 +94,7 @@ cpp_library(
             fbrequest/Apply.hpp
             fbrequest/Buffer.hpp
             fbrequest/Describe.hpp
+            fbrequest/Diff.hpp
             fbrequest/Edit.hpp
             fbrequest/Limits.hpp
             fbrequest/Parse.hpp
@@ -108,6 +109,7 @@ cpp_library(
         PRIVATE
             Builder.cpp
             Describe.cpp
+            Diff.cpp
             Edit.cpp
             EditInPlace.cpp
             ElementIndex.hpp
@@ -122,6 +124,7 @@ cpp_library(
             FlatbufferRequestApply.cpp
             FlatbufferRequestParse.cpp
             FlexVerification.hpp
+            PatchRequest.hpp
             PayloadLexer.cpp
             PayloadLexer.hpp
             PayloadNumber.cpp
@@ -245,9 +248,7 @@ if(FBREQUEST_BUILD_TESTS)
   )
 
   if(FBREQUEST_BUILD_TOOLS)
-    set(FBREQUEST_CLI_TEST_SOURCES
-        tools/ReadJson.hpp tools/ReplaceFile.hpp
-        test/ReadJsonTest.cpp test/ReplaceFileTest.cpp)
+    set(FBREQUEST_CLI_TEST_SOURCES tools/ReplaceFile.hpp test/ReplaceFileTest.cpp)
   endif()
 
   cpp_test(
@@ -265,8 +266,12 @@ if(FBREQUEST_BUILD_TESTS)
           src/PayloadLexer.hpp
           src/ReflectionLayout.hpp
           ${FBREQUEST_CLI_TEST_SOURCES}
+          # The tests compare documents through the CLI's JSON output.
+          tools/ReadJson.hpp
+          test/ReadJsonTest.cpp
           test/TestSchema.hpp
           test/ApiTest.cpp
+          test/DiffTest.cpp
           test/EditInPlaceTest.cpp
           test/InsertTest.cpp
           test/InsertCompatibility.cpp

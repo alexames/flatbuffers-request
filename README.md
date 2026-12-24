@@ -153,6 +153,7 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 | parse, split, tokenize | Parse an owning request, inspect tokens or preserve partial text. |
 | edit, editInto | Verify and finish an edit into owned bytes or reusable scratch storage. |
 | put, insert, remove, PatchBuilder | Build typed requests and ordered patches. |
+| diff | Build a request that turns one document into another. |
 | resolvePath, get, exists | Read the contents and storage presence of any field, table, vector or element. |
 | verifyBuffer, tryCopyTable, copyBuffer | Verify or faithfully copy reflected data. |
 | bindSchema, readBound | Carry an application version with saved requests. |
