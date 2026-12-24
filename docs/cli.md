@@ -127,8 +127,9 @@ fbrequest -s game.bfbs --replay game/3 update.fbrq player.bin -o edited.bin
 binary `FBRQ` envelope to stdout or `--output`. An output file cannot
 alias the schema or request file. `--describe ID` checks the envelope
 and expected identity, then prints a canonical request line on stdout.
-Both modes require a nonempty application ID. Neither consumes a document
-or permits enabled edit flags. Disabled flags such as `--ignore-missing=false`
+Both modes require a nonempty application ID. Neither permits enabled edit
+flags or consumes a document, except that `--bind` can save a
+[diff](#compare-two-documents). Disabled flags such as `--ignore-missing=false`
 are allowed. Use a trusted mapping from IDs to schemas.
 
 Formatting checks the payload against the schema. A legacy put with
@@ -160,11 +161,13 @@ differ. See [what counts as equal](api.md#what-counts-as-equal). Apply the
 request only to `BEFORE`. Applying it to another document is not a merge.
 
 One document can come from stdin. Pass `-` for it, or omit `AFTER`. The
-output cannot replace either document or the schema.
+output cannot replace the schema or a document named on the command line.
 
 Some changes have no exact text form, such as a NaN payload or a
-replacement of the whole document. The text form then fails with exit status
-1 and writes nothing. Use `--bind`, which can carry every supported change.
+replacement of the whole document. A limit can also force that replacement,
+or be too small for the text. The command then fails with exit status 1,
+writes nothing and names the change where it can. Use `--bind` instead, which
+can carry every supported change.
 The [API guide](api.md#when-a-diff-fails) lists the documents that cannot be
 compared.
 
@@ -184,7 +187,7 @@ byte count from 0 through 2147483646.
 
 | Flag | Scope |
 | --- | --- |
-| `--max-file-bytes N` | Each input file, including the schema and any complete replay envelope |
+| `--max-file-bytes N` | Each input file, including the schema and any complete replay envelope, and a request written by `--diff` |
 | `--max-document-bytes N` | Each document from a file or stdin |
 | `--max-request-bytes N` | Request text and serialized operation, excluding envelope metadata |
 | `--max-output-bytes N` | Output other than `--describe`, `--get` and `--exists`, including envelopes and an unchanged document under `--ignore-missing` |

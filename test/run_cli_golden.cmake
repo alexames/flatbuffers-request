@@ -464,7 +464,7 @@ if(MODE STREQUAL "file")
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" "put nested.tail 5" "${first}" -o "${untextual}"
                   COMMAND_ERROR_IS_FATAL ANY)
   expect_file_failure(1 --diff "${first}" "${untextual}" -o "${output}")
-  if(NOT message MATCHES "no text form. Use --bind ID")
+  if(NOT message MATCHES "whole document has to be replaced.*Use --bind ID")
     message(FATAL_ERROR "Expected a hint to use --bind: ${message}")
   endif()
   execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 --diff "${first}" "${untextual}"
@@ -477,13 +477,56 @@ if(MODE STREQUAL "file")
     message(FATAL_ERROR "Replay left a difference: ${rest}")
   endif()
 
+  # Text cannot spell a NaN payload. The error names the field.
+  set(nan "${WORKDIR}/nan.bin")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --replay matcher/1
+                  "${CMAKE_CURRENT_LIST_DIR}/golden/put-nan-payload.fbrq" "${first}" -o "${nan}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  expect_file_failure(1 --diff "${first}" "${nan}" -o "${output}")
+  if(NOT message MATCHES "no exact text form \\(f64\\).*Use --bind ID")
+    message(FATAL_ERROR "Expected the field with a NaN payload: ${message}")
+  endif()
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --bind matcher/1 --diff "${first}" "${nan}"
+                  -o "${bound}" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --replay matcher/1 "${bound}" "${first}"
+                  -o "${patched}" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${patched}" "${nan}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+
+  # Escapes make this text longer than the binary request. Limits that accept
+  # the diff also accept the file it writes.
+  string(REPEAT "\\xFF" 300 escapes)
+  set(escaped "${WORKDIR}/escaped.bin")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" "put string \"${escapes}\"" "${first}" -o "${escaped}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --diff "${first}" "${escaped}" -o "${delta}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  file(SIZE "${delta}" delta_bytes)
+  math(EXPR shorter "${delta_bytes}-1")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --max-request-bytes "${delta_bytes}"
+                  --diff "${first}" "${escaped}" -o "${delta}" COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --max-request-bytes "${delta_bytes}"
+                  --request-file "${delta}" "${first}" -o "${patched}" COMMAND_ERROR_IS_FATAL ANY)
+  expect_file_failure(1 --max-request-bytes "${shorter}" --diff "${first}" "${escaped}" -o "${output}")
+  if(NOT message MATCHES "ResourceLimit.*Use --bind ID")
+    message(FATAL_ERROR "Expected a limit and a hint: ${message}")
+  endif()
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --max-request-bytes "${shorter}" --bind a
+                  --diff "${first}" "${escaped}" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+
   foreach(flag IN ITEMS --get --exists -i --ignore-missing --request-file --replay=a --describe=a --bind=)
     expect_file_failure(2 --diff "${flag}" "${first}" "${second}")
   endforeach()
   expect_file_failure(2 --diff "${first}" "${second}" "${document}")
   expect_file_failure(2 --diff=false --diff "${first}" "${second}")
   expect_file_failure(1 --diff "${request_file}" "${second}")
+  if(NOT message MATCHES "edit.txt")
+    message(FATAL_ERROR "Expected the name of the first document: ${message}")
+  endif()
   expect_file_failure(1 --diff "${first}" "${request_file}")
+  if(NOT message MATCHES "edit.txt")
+    message(FATAL_ERROR "Expected the name of the second document: ${message}")
+  endif()
   expect_file_failure(1 --diff "${WORKDIR}/missing.bin" "${second}")
   # The output cannot replace either document or the schema.
   expect_file_failure(2 --diff "${document}" "${second}" -o "${document}")

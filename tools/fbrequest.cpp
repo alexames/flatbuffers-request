@@ -184,26 +184,51 @@ int inspect(const reflection::Schema& schema, const Bytes& input,
   return EXIT_SUCCESS;
 }
 
-// Format a request as text that parses to the same edit. Some values, such as
-// NaN payloads, have no exact spelling, so apply the text to be certain.
+// Compare two documents. Errors in one of them name its file.
+std::expected<fbrequest::Request, fbrequest::Error> diffFiles(
+    const reflection::Schema& schema, const Bytes& before,
+    const std::string& beforePath, const Bytes& after,
+    const std::string& afterPath, const fbrequest::Limits& limits) {
+  const auto view = [&](const Bytes& bytes, const std::string& path) {
+    auto result = fbrequest::DocumentView::fromBytes(schema, bytes);
+    if (!result) result.error().path = path == "-" ? "stdin" : path;
+    return result;
+  };
+  const auto from = view(before, beforePath);
+  if (!from) return std::unexpected(from.error());
+  const auto to = view(after, afterPath);
+  if (!to) return std::unexpected(to.error());
+  return fbrequest::diff(*from, *to, {.limits = limits});
+}
+
+// Format a diff as a line of text that gives the same result. Some values,
+// such as NaN payloads, have no exact spelling, so apply the text to be sure.
 std::expected<Bytes, fbrequest::Error> formatDiff(
     const reflection::Schema& schema, const Bytes& before, const Bytes& after,
     fbrequest::RequestView request, const fbrequest::Limits& limits) {
   const auto description = fbrequest::describe(schema, request, limits);
-  if (!description) return std::unexpected(description.error());
-  const auto text = description->format();
-  const auto edited = fbrequest::edit(schema, before, text, {.limits = limits});
+  if (!description) {
+    // Text cannot name the root, which a diff puts as a last resort.
+    if (description.error().code == fbrequest::ErrorCode::InvalidPath)
+      return std::unexpected(
+          fbrequest::Error{fbrequest::ErrorCode::InvalidPath,
+                           "the whole document has to be replaced"});
+    return std::unexpected(description.error());
+  }
+  // A request file includes the newline, so count it towards the limits.
+  const auto line = description->format() + '\n';
+  const auto edited = fbrequest::edit(schema, before, line, {.limits = limits});
   if (!edited) return std::unexpected(edited.error());
   const auto rest = fbrequest::diff(schema, *edited, after, {.limits = limits});
   if (!rest) return std::unexpected(rest.error());
-  const auto* patch = rest->view().serialized().operation_as_Patch();
-  if (!patch || (patch->updates() && patch->updates()->size() != 0))
-    return std::unexpected(
-        fbrequest::Error{fbrequest::ErrorCode::InvalidValue,
-                         "a changed value has no exact text form"});
-  Bytes line(text.begin(), text.end());
-  line.push_back('\n');
-  return line;
+  const auto left = fbrequest::describe(schema, rest->view(), limits);
+  if (!left || !left->children.empty()) {
+    fbrequest::Error error{fbrequest::ErrorCode::InvalidValue,
+                           "a changed value has no exact text form"};
+    if (left) error.path = left->children.front().path;
+    return std::unexpected(std::move(error));
+  }
+  return Bytes(line.begin(), line.end());
 }
 
 }  // namespace
@@ -221,9 +246,9 @@ int main(int argc, char** argv) {
     ("max-document-bytes", "Limit document bytes from stdin or file", cxxopts::value<std::string>(), "N")
     ("max-request-bytes", "Limit text and serialized request bytes", cxxopts::value<std::string>(), "N")
     ("max-description-bytes", "Limit --describe or --diff text or --get JSON bytes before the newline", cxxopts::value<std::string>(), "N")
-    ("max-output-bytes", "Limit binary output, including passthrough", cxxopts::value<std::string>(), "N")
-    ("max-builder-bytes", "Limit live builder and offset storage for edits and descriptions", cxxopts::value<std::string>(), "N")
-    ("bind", "Save a text request as a binary envelope with this schema ID",
+    ("max-output-bytes", "Limit output, including passthrough and --diff text", cxxopts::value<std::string>(), "N")
+    ("max-builder-bytes", "Limit live builder and offset storage for edits, diffs and descriptions", cxxopts::value<std::string>(), "N")
+    ("bind", "Save a text request or a --diff as a binary envelope with this schema ID",
      cxxopts::value<std::string>(), "ID")
     ("describe", "Format a bound request file with this expected schema ID",
      cxxopts::value<std::string>(), "ID")
@@ -403,8 +428,8 @@ int main(int argc, char** argv) {
     before = std::move(*read);
   }
   const auto parsed =
-      diff ? fbrequest::diff(owner->schema(), *before, *input,
-                             {.limits = budget->limits})
+      diff ? diffFiles(owner->schema(), *before, request, *input, inputPath,
+                       budget->limits)
            : loadRequest(owner->schema(), request, textFile, replayId, *budget);
   if (!parsed) {
     std::cerr << "fbrequest: " << fbrequest::toString(parsed.error()) << '\n';
@@ -438,15 +463,20 @@ int main(int argc, char** argv) {
       && edited.error().code == fbrequest::ErrorCode::NotStored;
   if (!edited && !keepInput) {
     std::cerr << "fbrequest: " << fbrequest::toString(edited.error()) << '\n';
-    if (diff && !bind
-        && edited.error().code != fbrequest::ErrorCode::ResourceLimit)
-      std::cerr << "fbrequest: this difference has no text form. Use --bind ID "
-                   "to write a binary request\n";
+    // The binary request is already built and checked at this point.
+    if (diff && !bind)
+      std::cerr << "fbrequest: cannot write this difference as text. Use "
+                   "--bind ID to write a binary request\n";
     return kRuntimeError;
   }
   const auto& result = keepInput ? *input : *edited;
   if (result.size() > budget->limits.maxOutputBytes) {
     std::cerr << "fbrequest: ResourceLimit: output exceeds byte limit\n";
+    return kRuntimeError;
+  }
+  // The same limits have to accept the request when it is read back.
+  if (diff && result.size() > budget->file) {
+    std::cerr << "fbrequest: ResourceLimit: request exceeds file byte limit\n";
     return kRuntimeError;
   }
   if (keepInput && inPlace) return EXIT_SUCCESS;
@@ -477,8 +507,8 @@ int main(int argc, char** argv) {
       return kUsageError;
     }
     if (error) {
-      std::cerr << "fbrequest: cannot check request file: " << error.message()
-                << '\n';
+      std::cerr << "fbrequest: cannot check " << (diff ? "document" : "request")
+                << " file: " << error.message() << '\n';
       return kRuntimeError;
     }
     // equivalent requires two existing paths on some standard libraries.
