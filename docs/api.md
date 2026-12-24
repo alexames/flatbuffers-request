@@ -518,8 +518,8 @@ Use `Request::fromBytes` for unchecked bytes. See also the
 
 ### Keep the owners alive
 
-`get` can return a view of a string, table, struct or vector in the source. `split` and `tokenize`
-return views into their input text. Keep the owners in scope and avoid
+`get` can return a view of a string, table, struct or vector in the source.
+`split` and `tokenize` return views into their input text. Keep the owners in scope and avoid
 mutating them while using their views. In this example the caller keeps
 the verified schema storage alive through the last use of `path`.
 
@@ -832,10 +832,11 @@ for (uint64_t i = 0; i < items.size; ++i) {
 
 - `Object::get(path)` gives the same result as reading the full path,
   including `stored`, scalar defaults and `activeMember`.
-- `Object::get(field)` takes a field from `definition->fields()`. Use it to
-  visit every field without looking up names.
+- `Object::getField(index)` reads `definition->fields()->Get(index)`. Use it
+  to visit every field without looking up names.
 - `Sequence::get(index)` reads one element. An index past `size` has no
-  stored value. `elementType()` gives the declared element type.
+  stored value. `type()` gives the declared type, including the element
+  kind and the index of its object or enum.
 - `DocumentView::root()` gives the root table as an `Object`.
 
 An empty table or vector is stored. A missing one reads as monostate.

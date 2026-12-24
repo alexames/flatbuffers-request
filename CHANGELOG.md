@@ -19,7 +19,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Breaking:** `fbrequest --get` prints the contents of tables, structs,
   vectors and arrays as JSON. It previously printed `{"object":"Type"}` or
-  `{"size":N}`. `--max-description-bytes` now also limits `--get` output.
+  `{"size":N}`. Reading a vector of unions also prints `activeMembers`.
+  `--max-description-bytes` now also limits `--get` output.
 
 - `Object` and `Sequence` can no longer be constructed by callers. Their
   `definition` and `size` members are unchanged.

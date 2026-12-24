@@ -21,12 +21,13 @@ Scalar values use JSON booleans, numbers and escaped strings. Enum values
 use ordinals. Finite floats use round-trip precision for their declared
 width. Use a reader that preserves 64-bit integers. Non-finite
 floats use the strings `"inf"`, `"-inf"` and `"nan"`. Union endpoints
-include `activeMember` when the discriminator is available.
+include `activeMember` when the discriminator is available. A vector of
+unions includes `activeMembers`, with one name for each element.
 
 Tables and structs print their contents as JSON objects, and vectors and
 arrays as JSON lists. For example, `--get stats` might print
 `{"stored":true,"value":{"health":100,"tags":["a","b"]}}`. Tables list only
-the fields they store, in declaration order, so an omitted default does not
+the fields they store, in field ID order, so an omitted default does not
 appear. Read the field's own path to see its default. A union inside a table
 is preceded by its member name, as in `"item_type":"Sword","item":{...}`. A
 vector of unions is preceded by a list of names. Fields the schema does not
@@ -38,8 +39,8 @@ the printed line, and `--external-limits` sets that limit to 4 MiB. Reaching
 it gives exit status 1 and prints nothing.
 
 Invalid paths, malformed buffers and strings that cannot be encoded as
-JSON, at any depth, give exit status 1. For example, after `put name "\xFF"`, `--get name`
-fails without writing any JSON because the stored byte is invalid UTF-8.
+JSON, at any depth, give exit status 1. For example, after
+`put name "\xFF"`, `--get name` fails without writing any JSON because the stored byte is invalid UTF-8.
 `--exists name` still prints `true`. Enabling both read modes, requesting
 `--output` or enabling `--in-place` or `--ignore-missing` during a read gives
 exit status 2. Explicitly disabled flags are allowed.

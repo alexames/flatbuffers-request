@@ -6,7 +6,7 @@
 #include <expected>
 #include <string>
 #include <string_view>
-#include <type_traits>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -15,8 +15,8 @@
 #include "flatbuffers/util.h"
 
 namespace fbrequest::cli {
-// Writes read results as compact JSON. Tables list stored fields in
-// declaration order. The caller discards the text after a failure.
+// Writes read results as compact JSON. Tables list stored fields in ID
+// order. The caller discards the text after a failure.
 class ReadJson {
  public:
   // `limit` caps the bytes of text(), which shared subtrees can multiply.
@@ -30,6 +30,28 @@ class ReadJson {
           Error{ErrorCode::ResourceLimit, "JSON exceeds byte limit"});
     out_ += text;
     return {};
+  }
+
+  // Write a complete result, naming the active member of a union or of each
+  // element in a vector of unions.
+  std::expected<void, Error> appendResult(const ReadResult& result,
+                                          reflection::BaseType type) {
+    if (auto status = append(result.stored ? "{\"stored\":true,\"value\":"
+                                           : "{\"stored\":false,\"value\":");
+        !status)
+      return status;
+    if (auto status = append(result, type); !status) return status;
+    const auto* sequence = std::get_if<Sequence>(&result.value);
+    const auto members =
+        sequence && sequence->type().element() == reflection::Union;
+    if (result.activeMember || members) {
+      if (auto status =
+              append(members ? ",\"activeMembers\":" : ",\"activeMember\":");
+          !status)
+        return status;
+      if (auto status = writeMembers(result); !status) return status;
+    }
+    return append("}");
   }
 
   // `type` is the declared type of the value. It selects float precision.
@@ -82,7 +104,7 @@ class ReadJson {
     for (uint64_t i = 0; i < sequence.size; ++i) {
       if (i)
         if (auto status = append(","); !status) return status;
-      if (auto status = append(sequence.get(i), sequence.elementType());
+      if (auto status = append(sequence.get(i), sequence.type().element());
           !status)
         return status;
     }
@@ -91,59 +113,71 @@ class ReadJson {
 
   Status write(const Object& object, reflection::BaseType) {
     const auto& fields = *object.definition->fields();
-    std::vector<const reflection::Field*> ordered(fields.begin(), fields.end());
-    std::ranges::sort(ordered, {}, &reflection::Field::offset);
     if (auto status = append("{"); !status) return status;
     bool first = true;
-    for (const auto* field : ordered) {
+    for (const auto index : fieldOrder(*object.definition)) {
+      const auto result = object.getField(index);
+      if (!result.stored) continue;
+      const auto* field = fields.Get(index);
       const auto kind = field->type()->base_type();
-      const auto element = field->type()->element();
-      // The union that follows writes its own discriminators.
-      if (kind == reflection::UType || element == reflection::UType) continue;
-      const auto result = object.get(*field);
-      if (!result) return std::unexpected(result.error());
-      if (!result->stored) continue;
+      const auto name = field->name()->string_view();
       if (!first)
         if (auto status = append(","); !status) return status;
       first = false;
-      if (kind == reflection::Union || element == reflection::Union)
-        if (auto status = writeMembers(*field, *result); !status) return status;
-      if (auto status = append(quoted(field->name()->string_view(), ":"));
-          !status)
-        return status;
-      if (auto status = append(*result, kind); !status) return status;
+      if (kind == reflection::Union
+          || field->type()->element() == reflection::Union) {
+        const auto key =
+            std::string(name) + flatbuffers::UnionTypeFieldSuffix();
+        if (auto status = append(quoted(key) + ":"); !status) return status;
+        if (auto status = writeMembers(result); !status) return status;
+        if (auto status = append(","); !status) return status;
+      }
+      if (auto status = append(quoted(name) + ":"); !status) return status;
+      if (auto status = append(result, kind); !status) return status;
     }
     return append("}");
   }
 
-  Status writeMembers(const reflection::Field& field,
-                      const ReadResult& result) {
-    auto key = field.name()->str() + flatbuffers::UnionTypeFieldSuffix();
-    if (auto status = append(quoted(key, ":")); !status) return status;
+  // Sorting for every object would dominate the work on a wide type. Leaves
+  // out discriminators, which are written by name with their union.
+  const std::vector<uint32_t>& fieldOrder(const reflection::Object& type) {
+    const auto [entry, added] = orders_.try_emplace(&type);
+    auto& order = entry->second;
+    if (added) {
+      const auto& fields = *type.fields();
+      for (uint32_t i = 0; i < fields.size(); ++i)
+        if (fields.Get(i)->type()->base_type() != reflection::UType
+            && fields.Get(i)->type()->element() != reflection::UType)
+          order.push_back(i);
+      std::ranges::sort(order, {},
+                        [&](uint32_t i) { return fields.Get(i)->offset(); });
+    }
+    return order;
+  }
+
+  Status writeMembers(const ReadResult& result) {
+    const auto name = [](const ReadResult& item) {
+      return quoted(item.activeMember ? item.activeMember->name()->string_view()
+                                      : std::string_view("NONE"));
+    };
     const auto* sequence = std::get_if<Sequence>(&result.value);
-    if (!sequence)
-      return append(quoted(result.activeMember->name()->string_view(), ","));
+    if (!sequence) return append(name(result));
     if (auto status = append("["); !status) return status;
     for (uint64_t i = 0; i < sequence->size; ++i) {
-      const auto item = sequence->get(i);
-      if (auto status = append(quoted(item.activeMember->name()->string_view(),
-                                      i + 1 < sequence->size ? "," : ""));
-          !status)
-        return status;
+      if (i)
+        if (auto status = append(","); !status) return status;
+      if (auto status = append(name(sequence->get(i))); !status) return status;
     }
-    return append("],");
+    return append("]");
   }
 
   // Schema names are identifiers and need no escaping.
-  static std::string quoted(std::string_view name, std::string_view suffix) {
-    std::string result = "\"";
-    result += name;
-    result += '"';
-    result += suffix;
-    return result;
+  static std::string quoted(std::string_view name) {
+    return '"' + std::string(name) + '"';
   }
 
   size_t limit_;
   std::string out_;
+  std::unordered_map<const reflection::Object*, std::vector<uint32_t>> orders_;
 };
 }  // namespace fbrequest::cli

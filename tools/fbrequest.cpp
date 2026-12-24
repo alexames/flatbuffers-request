@@ -172,14 +172,7 @@ int inspect(const reflection::Schema& schema, const Bytes& input,
   if (!presenceOnly) {
     // Stage a complete line so a failure never leaves partial JSON.
     fbrequest::cli::ReadJson json(limit);
-    auto tail = std::string("}");
-    if (result->activeMember)
-      tail =
-          ",\"activeMember\":\"" + result->activeMember->name()->str() + "\"}";
-    auto status =
-        json.append("{\"stored\":" + line + ",\"value\":")
-            .and_then([&] { return json.append(*result, resolved->type()); })
-            .and_then([&] { return json.append(tail); });
+    const auto status = json.appendResult(*result, resolved->type());
     if (!status) return fail(status.error());
     line = json.text();
   }

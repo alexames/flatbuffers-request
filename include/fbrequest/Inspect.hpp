@@ -1,10 +1,15 @@
 #pragma once
+#include <cstdint>
 #include <expected>
 #include <ranges>
+#include <span>
+#include <string_view>
 #include <variant>
 
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Path.hpp"
+#include "flatbuffers/flatbuffers.h"
+#include "flatbuffers/reflection.h"
 
 namespace fbrequest {
 namespace detail {
@@ -16,7 +21,7 @@ struct ReadResult;
 // both stay alive and unchanged. Only a successful read creates one.
 class Object {
  public:
-  // The table or struct type.
+  // The table or struct type. Treat this as read-only.
   const reflection::Object* definition;
 
   [[nodiscard]] const reflection::Schema& schema() const { return *schema_; }
@@ -26,11 +31,10 @@ class Object {
   // an InvalidPath.
   [[nodiscard]] std::expected<ReadResult, Error> get(
       std::string_view path) const;
-  // Read a field taken from definition->fields(), without a name lookup.
-  // Union discriminators read as integers. A field of another type is an
-  // InvalidArgument.
-  [[nodiscard]] std::expected<ReadResult, Error> get(
-      const reflection::Field& field) const;
+  // Read definition->fields()->Get(index), without a name lookup. This is
+  // the fast way to visit every field. Union discriminators read as unsigned
+  // integers. An index past the end has no stored value.
+  [[nodiscard]] ReadResult getField(uint32_t index) const;
 
  private:
   friend struct detail::Reader;
@@ -44,12 +48,12 @@ class Object {
 // A stored vector or fixed array, with the same borrowing rules as Object.
 class Sequence {
  public:
+  // The number of elements. Treat this as read-only.
   uint64_t size;
 
-  // The element type. Its index() names an object or enum in the schema.
-  [[nodiscard]] reflection::BaseType elementType() const {
-    return field_->type()->element();
-  }
+  // The declared vector or array type. element() is the kind of element, and
+  // index() names its object or enum in the schema.
+  [[nodiscard]] const reflection::Type& type() const { return *field_->type(); }
   // Read one element. An index past the end has no stored value.
   [[nodiscard]] ReadResult get(uint64_t index) const;
 

@@ -3254,13 +3254,16 @@ void expectSameReads(const DocumentView& doc, const Object& object,
         },
         actual.value);
   };
-  for (const auto* field : *object.definition->fields()) {
+  const auto& fields = *object.definition->fields();
+  EXPECT_FALSE(object.getField(fields.size()).stored);
+  for (uint32_t i = 0; i < fields.size(); ++i) {
+    const auto* field = fields.Get(i);
     if (field->type()->base_type() == reflection::UType
         || field->type()->element() == reflection::UType)
       continue;
     const auto path = prefix + field->name()->str();
-    const auto value = object.get(*field);
-    ASSERT_TRUE(value);
+    const auto read = object.getField(i);
+    const auto* value = &read;
     same(*value, path);
     const auto named = object.get(field->name()->string_view());
     ASSERT_TRUE(named);
@@ -3347,12 +3350,28 @@ TEST(Contents, ReadsThroughResultsMatchFullPaths) {
   EXPECT_TRUE(
       std::holds_alternative<std::monostate>(root.get("absent")->value));
 
-  const auto* foreign =
-      std::get<Object>(shape->value).definition->fields()->Get(0);
-  EXPECT_EQ(root.get(*foreign).error().code, ErrorCode::InvalidArgument);
+  // Paths cannot name a discriminator, but visiting every field reaches it.
+  const auto& fields = *schema.root_table()->fields();
+  for (uint32_t i = 0; i < fields.size(); ++i) {
+    const auto name = fields.Get(i)->name()->string_view();
+    const auto value = root.getField(i);
+    if (name == "u_type") {
+      EXPECT_TRUE(value.stored);
+      EXPECT_EQ(std::get<uint64_t>(value.value), 2U);
+    } else if (name == "us_type") {
+      const auto& tags = std::get<Sequence>(value.value);
+      ASSERT_EQ(tags.size, 3U);
+      for (uint64_t tag = 0; tag < tags.size; ++tag)
+        EXPECT_EQ(std::get<uint64_t>(tags.get(tag).value), tag + 1);
+    }
+  }
+  const auto& leaves = std::get<Sequence>(root.get("empty")->value);
+  EXPECT_EQ(leaves.type().element(), reflection::Obj);
+  EXPECT_EQ(schema.objects()->Get(leaves.type().index())->name()->str(),
+            "Leaf");
 }
 
-TEST(Contents, ReadsAnEmptyUnionVectorStoredWithoutDiscriminators) {
+TEST(Contents, RefusesAUnionVectorStoredWithoutDiscriminators) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(
       parser.Parse("table A {} union U { A } table Root { us:[U]; } "
@@ -3370,11 +3389,8 @@ TEST(Contents, ReadsAnEmptyUnionVectorStoredWithoutDiscriminators) {
       flatbuffers::Offset<flatbuffers::Table>(builder.EndTable(start)));
   const auto doc = DocumentView::fromBytes(
       schema, {builder.GetBufferPointer(), builder.GetSize()});
-  if (!doc) return;  // A verifier that refuses the document is also safe.
-  const auto read = doc->get("us");
-  ASSERT_TRUE(read && read->stored);
-  EXPECT_EQ(std::get<Sequence>(read->value).size, 0U);
-  EXPECT_FALSE(std::get<Sequence>(read->value).get(0).stored);
+  ASSERT_FALSE(doc);
+  EXPECT_EQ(doc.error().code, ErrorCode::InvalidSource);
 }
 
 TEST(Contents, CopiesATableIntoItsOwnBuffer) {

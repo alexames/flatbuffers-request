@@ -47,10 +47,15 @@ class ReadJsonTest : public ::testing::Test {
     ReadJson out(limit);
     if (auto status = out.append(*result, resolved->type()); !status)
       return std::unexpected(status.error());
+    ReadJson line(1 << 20);
+    EXPECT_TRUE(line.appendResult(*result, resolved->type()));
+    line_ = line.text();
     return out.text();
   }
 
   std::unique_ptr<flatbuffers::Parser> parser_;
+  // The complete result of the last successful call to json.
+  std::string line_;
 };
 
 // Raw strings with escaped quotes stay outside macros, where MSVC misreads
@@ -81,6 +86,21 @@ TEST_F(ReadJsonTest, NamesNestedUnionMembers) {
                  "root"),
             R"({"u_type":"Leaf","u":{"zed":1},)"
             R"("us_type":["Text","Point"],"us":["a",{"y":1,"x":[2,3]}]})");
+}
+
+TEST_F(ReadJsonTest, NamesTheMembersOfADirectlyReadUnionVector) {
+  const auto write = [&](const char* document, const char* path) {
+    ASSERT_TRUE(json(document, path));
+  };
+  write(R"({us_type:["Text","Leaf"],us:["a",{zed:1}]})", "us");
+  EXPECT_EQ(line_, R"({"stored":true,"value":["a",{"zed":1}],)"
+                   R"("activeMembers":["Text","Leaf"]})");
+  write(R"({u_type:"Text",u:"a"})", "u");
+  EXPECT_EQ(line_, R"({"stored":true,"value":"a","activeMember":"Text"})");
+  write("{}", "zed");
+  EXPECT_EQ(line_, R"({"stored":false,"value":7})");
+  write("{}", "us");
+  EXPECT_EQ(line_, R"({"stored":false,"value":null})");
 }
 
 TEST_F(ReadJsonTest, WritesFloatsAtTheirDeclaredPrecision) {

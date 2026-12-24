@@ -28,6 +28,7 @@ ReadResult scalar(reflection::BaseType type, const reflection::Field& field,
     case reflection::Long:
       return {stored, data ? ReadScalar<int64_t>(data) : integer};
     case reflection::UByte:
+    case reflection::UType:
       return {stored, data ? uint64_t{*data} : static_cast<uint64_t>(integer)};
     case reflection::UShort:
       return {stored, data ? uint64_t{ReadScalar<uint16_t>(data)}
@@ -93,6 +94,7 @@ ReadResult Reader::field(const Object& object, const reflection::Field& field) {
   if (IsScalar(kind)) return scalar(kind, field, data);
   if (kind == reflection::Union) {
     const auto* tag = discriminantField(object.definition, &field);
+    if (!tag) return {};
     return unionValue(schema, type, table->GetField<uint8_t>(tag->offset(), 0),
                       data);
   }
@@ -106,13 +108,12 @@ ReadResult Reader::field(const Object& object, const reflection::Field& field) {
       const auto wide = hasWideLength(&field);
       const auto* vector = storedVector(table, &field);
       const uint8_t* tags = nullptr;
-      if (type->element() == reflection::Union) {
-        // An empty vector can be stored without its discriminators.
-        const auto* stored =
-            table->GetPointer<const flatbuffers::Vector<uint8_t>*>(
-                discriminantField(object.definition, &field)->offset());
-        if (stored) tags = stored->Data();
-      }
+      if (type->element() == reflection::Union)
+        // Verification pairs every element with a discriminator.
+        tags = table
+                   ->GetPointer<const flatbuffers::Vector<uint8_t>*>(
+                       discriminantField(object.definition, &field)->offset())
+                   ->Data();
       return {true, Sequence(schema, field, vector + (wide ? 8 : 4), tags,
                              vectorLength(vector, wide))};
     }
@@ -186,12 +187,10 @@ std::expected<ReadResult, Error> Object::get(std::string_view path) const {
   return detail::Reader::walk(*this, steps->offsets);
 }
 
-std::expected<ReadResult, Error> Object::get(
-    const reflection::Field& field) const {
-  if (definition->fields()->LookupByKey(field.name()->c_str()) != &field)
-    return std::unexpected(Error{ErrorCode::InvalidArgument,
-                                 "field belongs to another object type"});
-  return detail::Reader::field(*this, field);
+ReadResult Object::getField(uint32_t index) const {
+  const auto& fields = *definition->fields();
+  if (index >= fields.size()) return {};
+  return detail::Reader::field(*this, *fields.Get(index));
 }
 
 ReadResult Sequence::get(uint64_t index) const {
