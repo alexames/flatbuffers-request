@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -115,21 +117,58 @@ class Differ {
   std::expected<Request, Error> run(DocumentView before, DocumentView after) {
     if (auto error = detail::chargeOperation(remaining_, 0, 1, 0))
       return std::unexpected(std::move(*error));
+    const auto old = before.root();
     const auto root = after.root();
-    auto status = table(before.root(), root);
-    if (status && !*status) status = replace(root);
-    if (!status) return std::unexpected(std::move(status.error()));
-    auto request = detail::finishPatch({}, updates_, limits_.maxRequestBytes);
-    if (!request || updates_.empty()) return request;
-    if (auto error = check(before, after, request->view()))
-      return std::unexpected(std::move(*error));
-    return request;
+    for (const auto* object : {&old, &root}) {
+      // Comparisons and edits see only what the schema describes.
+      if (detail::copiesFaithfully(&schema_, object->definition,
+                                   Reader::table(*object)))
+        continue;
+      Error error{ErrorCode::Refused,
+                  "document stores content that cannot be copied faithfully"};
+      if (auto path = unfaithful(*object)) error.path = std::move(*path);
+      return std::unexpected(std::move(error));
+    }
+    const auto changed = table(old, root);
+    if (!changed && compare_.exceeded())
+      return std::unexpected(changed.error());
+    std::optional<Error> failure;
+    if (!changed) {
+      failure = changed.error();
+    } else if (*changed != Change::Unsupported) {
+      auto request =
+          updates_.empty()
+              ? detail::finishPatch({}, updates_, limits_.maxRequestBytes)
+              : finish(before, after);
+      if (request || request.error().code != ErrorCode::ResourceLimit)
+        return request;
+      failure = std::move(request.error());
+    }
+    // Replacing the root takes a single operation, so it can fit in limits
+    // that the edits exceed.
+    updates_.clear();
+    remaining_ = limits_;
+    --remaining_.maxOperations;
+    auto status = replace(root);
+    if (status) {
+      auto request = finish(before, after);
+      if (request) return request;
+      if (!failure) failure = std::move(request.error());
+    } else if (!failure) {
+      failure = std::move(status.error());
+    }
+    return std::unexpected(std::move(*failure));
   }
 
  private:
-  // True once the updates reproduce the value. False if no operation can,
-  // which leaves it to the caller to replace an enclosing table.
-  using Status = std::expected<bool, Error>;
+  // How a value changed. The updates record a change unless it is Unsupported.
+  enum class Change : uint8_t {
+    None,
+    Part,         // Some of what the new value stores did not change.
+    Whole,        // All of what the new value stores did.
+    Unsupported,  // No operation can write it. Replace an enclosing table.
+  };
+  using Status = std::expected<Change, Error>;
 
   std::unexpected<Error> fail(Error error) const {
     if (error.path.empty()) error.path = spelling();
@@ -138,7 +177,7 @@ class Differ {
 
   // Runs `visit` with `step` added to the current path.
   template <class Visit>
-  Status at(uint32_t step, Visit visit) {
+  auto at(uint32_t step, Visit visit) {
     path_.push_back(step);
     auto result = visit();
     path_.pop_back();
@@ -150,7 +189,7 @@ class Differ {
             detail::chargeOperation(remaining_, path_.size(), 1, payloadBytes))
       return fail(std::move(*error));
     updates_.push_back(std::move(update));
-    return true;
+    return Change::Whole;
   }
 
   [[nodiscard]] std::optional<detail::Destination> target(
@@ -163,7 +202,7 @@ class Differ {
   }
 
   Status remove() {
-    if (!target(Operation::Delete)) return false;
+    if (!target(Operation::Delete)) return Change::Unsupported;
     wire::DeleteT operation;
     operation.offsets = path_;
     wire::OperationUnion update;
@@ -195,11 +234,12 @@ class Differ {
   }
 
   // Encode a value for a put. With `old`, encode only the struct members that
-  // differ from it.
-  Status encode(flexbuffers::Builder& flex, const ReadResult& value,
-                const ReadResult* old) {
+  // differ from it. False if the request format cannot carry the value.
+  std::expected<bool, Error> encode(flexbuffers::Builder& flex,
+                                    const ReadResult& value,
+                                    const ReadResult* old) {
     return std::visit(
-        [&](const auto& item) -> Status {
+        [&](const auto& item) -> std::expected<bool, Error> {
           using T = std::decay_t<decltype(item)>;
           if constexpr (std::is_same_v<T, std::monostate>) {
             return false;
@@ -237,8 +277,9 @@ class Differ {
         value.value);
   }
 
-  Status encodeStruct(flexbuffers::Builder& flex, const Object& value,
-                      const Object* old) {
+  std::expected<bool, Error> encodeStruct(flexbuffers::Builder& flex,
+                                          const Object& value,
+                                          const Object* old) {
     // The whole struct was charged when its change was found.
     Comparison members(limits_.maxOutputBytes);
     const auto start = flex.StartMap();
@@ -260,83 +301,131 @@ class Differ {
   // Put a value other than a table or union.
   Status putValue(const ReadResult& value, const ReadResult* old) {
     const auto destination = target(Operation::Put);
-    if (!destination) return false;
+    if (!destination) return Change::Unsupported;
     flexbuffers::Builder flex;
-    auto status = encode(flex, value, old);
-    if (!status || !*status) return status;
+    const auto encoded = encode(flex, value, old);
+    if (!encoded) return std::unexpected(encoded.error());
+    if (!*encoded) return Change::Unsupported;
     flex.Finish();
     const auto root = detail::verifiedFlex(flex.GetBuffer());
-    if (!root) return false;
-    if (destination->payloadKind() == detail::PayloadKind::Flex
-        && !detail::valueFits(schema_, *destination, *root, false))
-      return false;
+    if (!root
+        || (destination->payloadKind() == detail::PayloadKind::Flex
+            && !detail::valueFits(schema_, *destination, *root, false)))
+      return Change::Unsupported;
     return put(flex.GetBuffer());
   }
 
+  // Record the changed fields of a table. Leaves no updates unless it returns
+  // Part or Whole.
   Status table(const Object& before, const Object& after) {
     if (!compare_.chargeTable(*after.definition))
       return fail({ErrorCode::ResourceLimit, kCompareLimit});
-    for (const auto* object : {&before, &after})
-      if (!detail::copiesFaithfully(&schema_, object->definition,
-                                    Reader::table(*object), nullptr, false))
-        return fail({ErrorCode::Refused,
-                     "document stores content the schema does not describe"});
-    std::vector<const reflection::Field*> fields(
-        after.definition->fields()->begin(), after.definition->fields()->end());
-    std::ranges::sort(fields, {}, &reflection::Field::offset);
     const auto first = updates_.size();
     const auto budget = remaining_;
-    for (const auto* field : fields) {
-      if (isDiscriminant(field)) continue;
+    auto whole = true;
+    for (const auto* field : fieldOrder(*after.definition)) {
+      const auto value = Reader::field(after, *field);
       auto status = at(field->offset(), [&] {
-        return change(Reader::field(before, *field),
-                      Reader::field(after, *field));
+        return change(Reader::field(before, *field), value);
       });
-      if (!status) return status;
-      if (!*status) {
-        // The replacement of this table makes the other updates redundant.
+      if (!status || *status == Change::Unsupported) {
         updates_.resize(first);
         remaining_ = budget;
-        return false;
+        return status;
       }
+      whole &= !value.stored || *status == Change::Whole;
     }
-    return true;
+    if (updates_.size() == first) return Change::None;
+    return whole ? Change::Whole : Change::Part;
+  }
+
+  // Sorted by offset, without discriminators, which change with their union.
+  const std::vector<const reflection::Field*>& fieldOrder(
+      const reflection::Object& type) {
+    const auto [entry, added] = orders_.try_emplace(&type);
+    auto& order = entry->second;
+    if (added) {
+      std::ranges::copy_if(
+          *type.fields(), std::back_inserter(order),
+          [](const auto* field) { return !isDiscriminant(field); });
+      std::ranges::sort(order, {}, &reflection::Field::offset);
+    }
+    return order;
   }
 
   // Record how one field changes. Its path is the current one.
   Status change(const ReadResult& before, const ReadResult& after) {
-    if (!after.stored) return before.stored ? remove() : Status(true);
+    if (!after.stored) return before.stored ? remove() : Change::None;
     const auto* object = std::get_if<Object>(&after.value);
     if (object && !object->definition->is_struct()) {
-      const auto sameTable =
-          before.stored && before.activeMember == after.activeMember;
-      const auto visit = [&]() -> Status {
-        if (sameTable) {
-          auto status = table(std::get<Object>(before.value), *object);
-          if (!status || *status) return status;
-        }
-        return target(Operation::Put) ? replace(*object) : Status(false);
-      };
+      const auto* old =
+          before.stored && before.activeMember == after.activeMember
+              ? std::get_if<Object>(&before.value)
+              : nullptr;
+      const auto visit = [&] { return changeTable(old, *object); };
       if (!after.activeMember) return visit();
       return at(static_cast<uint32_t>(after.activeMember->value()), visit);
     }
     const auto same = compare_.equal(before, after);
     if (compare_.exceeded())
       return fail({ErrorCode::ResourceLimit, kCompareLimit});
-    if (same) return true;
+    if (same) return Change::None;
     // Requests can name only the table members of a union.
-    if (after.activeMember) return false;
-    return putValue(after, before.stored ? &before : nullptr);
+    if (after.activeMember) return Change::Unsupported;
+    auto status = putValue(after, before.stored ? &before : nullptr);
+    // A changed struct can keep some members.
+    if (status && *status == Change::Whole && object && before.stored)
+      return Change::Part;
+    return status;
   }
 
-  // Apply the patch to be certain that it gives the intended document.
+  // Edit a table below the root, or replace it where that is not possible or
+  // where nothing in it stays the same. The replacement is then one operation
+  // that repeats no unchanged field.
+  Status changeTable(const Object* before, const Object& after) {
+    const auto first = updates_.size();
+    const auto budget = remaining_;
+    Status edited = Change::Unsupported;
+    if (before) {
+      edited = table(*before, after);
+      if (compare_.exceeded()) return edited;
+      if (edited
+          && (*edited == Change::None || *edited == Change::Part
+              || (*edited == Change::Whole && updates_.size() == first + 1)))
+        return edited;
+    }
+    if (!target(Operation::Put)) return edited;
+    const auto left = std::exchange(remaining_, budget);
+    const auto tail = updates_.begin() + static_cast<std::ptrdiff_t>(first);
+    std::vector<wire::OperationUnion> edits(
+        std::make_move_iterator(tail), std::make_move_iterator(updates_.end()));
+    updates_.resize(first);
+    auto replaced = replace(after);
+    if (replaced || (before && !edited)) return replaced ? replaced : edited;
+    if (edits.empty()) return replaced;
+    std::ranges::move(edits, std::back_inserter(updates_));
+    remaining_ = left;
+    return edited;
+  }
+
+  // Serialize the updates, and apply them to be certain that they give the
+  // intended document.
+  std::expected<Request, Error> finish(DocumentView before,
+                                       DocumentView after) {
+    auto request = detail::finishPatch({}, updates_, limits_.maxRequestBytes);
+    if (request)
+      if (auto error = check(before, after, request->view()))
+        return std::unexpected(std::move(*error));
+    return request;
+  }
+
   std::optional<Error> check(DocumentView before, DocumentView after,
                              RequestView request) {
     const auto edited = edit(before, request, {.limits = limits_});
     if (!edited) {
       auto error = edited.error();
       if (error.code == ErrorCode::Refused)
-        if (auto path = unorderedKeys(before, after.root()))
+        if (auto path = unorderedKeys(before.root(), after.root()))
           error.path = std::move(*path);
       // These index the discarded patch.
       error.operations.clear();
@@ -351,57 +440,109 @@ class Differ {
     return Error{ErrorCode::Refused, "no patch reproduces the document"};
   }
 
-  // Finds a changed vector below `object` whose keys are out of order.
-  std::optional<std::string> unorderedKeys(DocumentView before,
-                                           const Object& object) {
-    for (const auto* field : *object.definition->fields()) {
-      if (isDiscriminant(field)) continue;
-      const auto value = Reader::field(object, *field);
+  // Finds a table below `object` that a copy cannot reproduce.
+  std::optional<std::string> unfaithful(const Object& object) {
+    return find(object, [&](const ReadResult& value) {
+      const auto* table = std::get_if<Object>(&value.value);
+      return table && !table->definition->is_struct()
+             && !detail::copiesFaithfully(&schema_, table->definition,
+                                          Reader::table(*table), nullptr,
+                                          false);
+    });
+  }
+
+  // Finds a vector below `after` whose keys an edit refuses. They must be in
+  // order, or a subsequence of the keys at the same path in `before`.
+  std::optional<std::string> unorderedKeys(const Object& before,
+                                           const Object& after) {
+    return find(after, [&](const ReadResult& value) {
+      const auto keys = readKeys(value);
+      if (std::ranges::adjacent_find(
+              keys, [](const auto& a, const auto& b) { return !ordered(a, b); })
+              == keys.end()
+          && (keys.empty() || ordered(keys[0], keys[0])))
+        return false;
+      const auto old = readKeys(Reader::walk(before, path_));
+      auto next = old.begin();
+      for (const auto& key : keys) {
+        next = std::find_if(next, old.end(), [&](const auto& other) {
+          return sameKey(key, other);
+        });
+        if (next == old.end()) return true;
+        ++next;
+      }
+      return false;
+    });
+  }
+
+  // The path of the first value below `object` that satisfies `matches`.
+  template <class Matches>
+  std::optional<std::string> find(const Object& object,
+                                  const Matches& matches) {
+    for (const auto* field : fieldOrder(*object.definition)) {
       path_.push_back(field->offset());
-      auto found = unorderedKeys(before, value);
+      auto found = find(Reader::field(object, *field), matches);
       path_.pop_back();
       if (found) return found;
     }
     return std::nullopt;
   }
 
-  std::optional<std::string> unorderedKeys(DocumentView before,
-                                           const ReadResult& value) {
-    if (const auto* object = std::get_if<Object>(&value.value)) {
-      if (object->definition->is_struct()) return std::nullopt;
-      if (value.activeMember)
-        path_.push_back(static_cast<uint32_t>(value.activeMember->value()));
-      auto found = unorderedKeys(before, *object);
-      if (value.activeMember) path_.pop_back();
-      return found;
-    }
-    const auto* items = std::get_if<Sequence>(&value.value);
-    if (!items) return std::nullopt;
-    const auto kind = items->type().element();
-    if (kind != reflection::Obj && kind != reflection::Union)
-      return std::nullopt;
-    std::optional<ReadResult> previous;
-    for (uint64_t i = 0; i < items->size; ++i) {
-      const auto item = items->get(i);
-      const auto* object = std::get_if<Object>(&item.value);
-      if (!object) continue;
-      if (kind == reflection::Obj) {
-        for (const auto* field : *object->definition->fields()) {
-          if (!field->key()) continue;
-          const auto key = Reader::field(*object, *field);
-          if (!ordered(previous ? *previous : key, key)
-              && !Comparison(limits_.maxOutputBytes)
-                      .equal(Reader::walk(before.root(), path_), value))
-            return spelling();
-          previous = key;
+  template <class Matches>
+  std::optional<std::string> find(const ReadResult& value,
+                                  const Matches& matches) {
+    if (value.activeMember)
+      path_.push_back(static_cast<uint32_t>(value.activeMember->value()));
+    std::optional<std::string> found;
+    if (matches(value)) {
+      found = spelling();
+    } else if (const auto* object = std::get_if<Object>(&value.value)) {
+      if (!object->definition->is_struct()) found = find(*object, matches);
+    } else if (const auto* items = std::get_if<Sequence>(&value.value)) {
+      const auto kind = items->type().element();
+      if (kind == reflection::Union
+          || (kind == reflection::Obj
+              && !objectOf(&schema_, &items->type())->is_struct()))
+        for (uint64_t i = 0; i < items->size && !found; ++i) {
+          path_.push_back(static_cast<uint32_t>(i));
+          found = find(items->get(i), matches);
+          path_.pop_back();
         }
-      }
-      path_.push_back(static_cast<uint32_t>(i));
-      auto found = unorderedKeys(before, item);
-      path_.pop_back();
-      if (found) return found;
     }
-    return std::nullopt;
+    if (value.activeMember) path_.pop_back();
+    return found;
+  }
+
+  // The keys of a vector of tables or structs, or nothing for other values.
+  std::vector<ReadResult> readKeys(const ReadResult& value) const {
+    const auto* items = std::get_if<Sequence>(&value.value);
+    if (!items || items->type().element() != reflection::Obj) return {};
+    const auto& fields = *objectOf(&schema_, &items->type())->fields();
+    const auto field = std::ranges::find_if(
+        fields, [](const auto* member) { return member->key(); });
+    if (field == fields.end()) return {};
+    std::vector<ReadResult> keys;
+    keys.reserve(items->size);
+    for (uint64_t i = 0; i < items->size; ++i)
+      keys.push_back(
+          Reader::field(std::get<Object>(items->get(i).value), **field));
+    return keys;
+  }
+
+  static bool sameKey(const ReadResult& a, const ReadResult& b) {
+    return std::visit(
+        [&](const auto& left) {
+          using T = std::decay_t<decltype(left)>;
+          const auto& right = std::get<T>(b.value);
+          if constexpr (std::is_same_v<T, double>)
+            return left == right || (std::isnan(left) && std::isnan(right));
+          else if constexpr (std::is_arithmetic_v<T>
+                             || std::is_same_v<T, std::string_view>)
+            return left == right;
+          else
+            return true;
+        },
+        a.value);
   }
 
   static bool ordered(const ReadResult& a, const ReadResult& b) {
@@ -434,6 +575,9 @@ class Differ {
   Comparison compare_;
   std::vector<uint32_t> path_;
   std::vector<wire::OperationUnion> updates_;
+  std::unordered_map<const reflection::Object*,
+                     std::vector<const reflection::Field*>>
+      orders_;
 };
 }  // namespace
 

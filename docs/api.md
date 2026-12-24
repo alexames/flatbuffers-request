@@ -938,7 +938,8 @@ Two documents are equal when they store the same fields with the same values,
 union members, and vector lengths and order. Equal documents give a patch
 with no operations.
 
-- A stored default differs from an omitted field.
+- A stored default differs from an omitted field. The exception is a union
+  stored as `NONE`, which equals an omitted union.
 - `0.0` differs from `-0.0`. NaNs compare by sign and payload, except that a
   signaling `float` NaN equals its quiet form.
 - Layout, sharing, struct padding and the file identifier are ignored.
@@ -946,27 +947,40 @@ with no operations.
 ### What a delta contains
 
 Tables are compared field by field, and a changed struct writes only its
-changed members. A changed vector is replaced whole.
+changed members. A changed vector is replaced whole. A table below the root
+is also replaced whole if everything it stores changed.
 
-Requests cannot write some values on their own: string and struct members of
-a union, a `vector64`, and arrays of structs. When one of these changes, the
-delta replaces the nearest table that contains it, so it also repeats that
-table's unchanged fields. If that table is the root, the delta replaces the
-whole document. Such a request is valid, but it has no text form, so
-`describe` gives `InvalidPath`.
+Some changes have to repeat values that did not change:
+
+- Requests cannot write a string or struct member of a union, a `vector64`
+  or an array of structs on its own. When one of these changes, the delta
+  replaces the nearest table that contains it.
+- When edits exceed a limit, such as the operation count, the delta replaces
+  a larger part of the document instead.
+
+If the table to replace is the root, the delta is a single put with an empty
+path. It is valid, but it has no text form, so `describe` gives `InvalidPath`.
 
 ### When a diff fails
 
-`diff` applies the patch to `before` and compares the result with `after`
+`diff` applies the request to `before` and compares the result with `after`
 before returning it. It returns an error instead of a delta that gives
 anything else.
 
-- `Refused`: a document stores fields or other content that the schema does
-  not describe, or `after` has a changed keyed vector whose keys are out of
-  order. `path` names the table or vector.
-- `ResourceLimit`: the request, the edited document or the comparison exceeds
+- `Refused`: either document stores content that a faithful copy refuses, such
+  as fields the schema does not declare. This also applies where that content
+  is unchanged or removed.
+- `Refused`: `after` has a keyed vector whose keys an edit would refuse. Keys
+  must be in order, or a subsequence of the keys at the same path in `before`.
+- `ResourceLimit`: even replacing the whole document exceeds
   `DiffOptions::limits`. Applying the delta under stricter limits can also
   fail.
+
+`path` names the table, vector or field at fault. It is empty for the root.
+
+An edit can rebuild the document for each operation. A delta with hundreds of
+scattered changes to a large document is therefore slow to build and apply.
+Set `maxOperations` to get a replacement instead.
 
 ## Migrating from 0.6
 

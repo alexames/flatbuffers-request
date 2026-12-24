@@ -16,24 +16,27 @@ struct DiffOptions {
   Limits limits{};
 };
 
-// Build a patch that turns `before` into `after`. Equal documents give a
-// patch with no operations. Both views must use the same schema instance, or
-// the result is a SchemaMismatch.
+// Build a request that turns `before` into `after`. The result is a patch at
+// the root, with no operations for equal documents. Both views must use the
+// same schema instance, or the result is a SchemaMismatch.
 //
 // Documents are equal when they store the same fields with the same values,
 // union members, and vector lengths and order. Layout, sharing, struct
 // padding and the file identifier do not count. A stored default differs from
-// an omitted field, and 0.0 differs from -0.0. NaNs compare by sign and
-// payload, but a signaling float32 NaN equals its quiet form.
+// an omitted field, except that a union stored as NONE equals an omitted one.
+// 0.0 differs from -0.0. NaNs compare by sign and payload, but a signaling
+// float32 NaN equals its quiet form.
 //
-// The patch is applied to `before` and compared with `after` before it is
-// returned, so this costs at least one edit. Failures:
-//  - Refused: a document stores content the schema does not describe, or
-//    `after` has a keyed vector whose changed keys are out of order.
-//  - ResourceLimit: the request or the edited document exceeds a limit.
-// Error::path names the field where one applies.
+// The request is applied to `before` and compared with `after` before it is
+// returned. An edit can rebuild the document once per operation, so many small
+// changes to a large document are slow. Failures:
+//  - Refused: either document stores content that a copy cannot reproduce,
+//    such as fields the schema does not declare. Or `after` has a keyed vector
+//    whose keys an edit would refuse, usually because they are out of order.
+//  - ResourceLimit: even a replacement of the whole document exceeds a limit.
+// Error::path names the table, vector or field where one applies.
 //
-// The patch assumes the exact contents of `before`. Applying it to another
+// The request assumes the exact contents of `before`. Applying it to another
 // document can succeed with a meaningless result.
 [[nodiscard]] std::expected<Request, Error> diff(DocumentView before,
                                                  DocumentView after,

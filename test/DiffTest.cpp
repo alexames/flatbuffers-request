@@ -82,8 +82,10 @@ class DiffTest : public ::testing::Test {
   // Diff, replay from serialized bytes, and return the formatted request.
   std::string roundTrip(const std::string& a, const std::string& b) {
     SCOPED_TRACE(a + " -> " + b);
-    const auto before = document(a);
-    const auto after = document(b);
+    return roundTrip(document(a), document(b));
+  }
+
+  std::string roundTrip(const ByteBuffer& before, const ByteBuffer& after) {
     const auto delta = diff(*schema_, before, after);
     EXPECT_TRUE(delta) << toString(delta.error());
     if (!delta) return {};
@@ -201,7 +203,10 @@ TEST_F(DiffTest, KeepsRequiredFieldsAtEveryStep) {
             "patch {put strict {\"name\":\"a\"}}");
   EXPECT_EQ(
       roundTrip("{strict:{name:\"a\",note:\"x\"}}", "{strict:{name:\"b\"}}"),
-      "patch {put strict.name \"b\"; delete strict.note}");
+      "patch {put strict {\"name\":\"b\"}}");
+  EXPECT_EQ(roundTrip("{child:{ok:true,strict:{name:\"a\"}}}",
+                      "{child:{ok:true,strict:{name:\"b\"}}}"),
+            "patch {put child.strict.name \"b\"}");
 }
 
 TEST_F(DiffTest, NamesKeysThatNoEditCanWrite) {
@@ -219,25 +224,81 @@ TEST_F(DiffTest, NamesKeysThatNoEditCanWrite) {
   EXPECT_TRUE(diff(*schema_, unsorted, unrelated));
 }
 
-TEST_F(DiffTest, NamesTablesWithUndeclaredFields) {
-  flatbuffers::FlatBufferBuilder builder;
-  const auto child = builder.StartTable();
-  builder.AddElement<int32_t>(400, 5);
-  const auto unknown = builder.EndTable(child);
-  const auto root = builder.StartTable();
-  builder.AddOffset(
-      schema_->root_table()->fields()->LookupByKey("child")->offset(),
-      flatbuffers::Offset<flatbuffers::Table>(unknown));
-  builder.Finish(
-      flatbuffers::Offset<flatbuffers::Table>(builder.EndTable(root)));
-  const ByteBuffer newer(builder.GetBufferPointer(),
-                         builder.GetBufferPointer() + builder.GetSize());
-  for (const auto& other : {document("{child:{n:1}}"), document("{}")}) {
-    const auto delta = diff(*schema_, other, newer);
-    ASSERT_FALSE(delta);
-    EXPECT_EQ(delta.error().code, ErrorCode::Refused);
-    EXPECT_EQ(delta.error().path, "child");
+TEST_F(DiffTest, RefusesUndeclaredFieldsAtAnyDepth) {
+  auto newer = std::string(kSchema);
+  constexpr std::string_view kEnd = "text:string; }";
+  newer.replace(newer.find(kEnd), kEnd.size(), "text:string; extra:int; }");
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser writer(options);
+  ASSERT_TRUE(writer.Parse(newer.c_str())) << writer.error_;
+  const auto write = [&](const std::string& json) {
+    EXPECT_TRUE(writer.Parse(json.c_str())) << writer.error_;
+    const auto& builder = writer.builder_;
+    return ByteBuffer(builder.GetBufferPointer(),
+                      builder.GetBufferPointer() + builder.GetSize());
+  };
+  const std::pair<const char*, const char*> cases[] = {
+      {"{ok:true,leaf:{n:1,extra:5}}", "leaf"},
+      {"{ok:true,leaves:[{n:1},{n:1,extra:5}]}", "leaves[1]"},
+      {"{ok:true,child:{u_type:\"Other\",u:{extra:5}}}", "child.u.Other"},
+      {"{ok:true,us_type:[\"Leaf\"],us:[{n:1,extra:5}]}", "us[0].Leaf"}};
+  for (const auto& [json, path] : cases) {
+    const auto extended = write(json);
+    auto plain = std::string(json);
+    plain.erase(plain.find("extra:5"), 7);
+    for (const auto& other : {write(plain), extended, document("{}")})
+      for (const auto& [a, b] :
+           {std::pair(other, extended), std::pair(extended, other)}) {
+        const auto delta = diff(*schema_, a, b);
+        ASSERT_FALSE(delta) << json;
+        EXPECT_EQ(delta.error().code, ErrorCode::Refused);
+        EXPECT_EQ(delta.error().path, path);
+      }
   }
+}
+
+TEST_F(DiffTest, TreatsAStoredEmptyUnionAsOmitted) {
+  flatbuffers::FlatBufferBuilder builder;
+  builder.ForceDefaults(true);
+  const auto start = builder.StartTable();
+  builder.AddElement<uint8_t>(
+      schema_->root_table()->fields()->LookupByKey("u_type")->offset(), 0, 0);
+  builder.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(builder.EndTable(start)));
+  const ByteBuffer none(builder.GetBufferPointer(),
+                        builder.GetBufferPointer() + builder.GetSize());
+  EXPECT_EQ(roundTrip(document("{}"), none), "patch {}");
+  EXPECT_EQ(roundTrip(none, document("{n:1}")), "patch {put n 1}");
+}
+
+TEST_F(DiffTest, NamesTheVectorAnEditRefuses) {
+  const auto rows = [](std::string_view ids) {
+    std::string out = "keyed:[";
+    for (const char id : ids) out += std::string("{id:") + id + "},";
+    return out + "]";
+  };
+  // Removing elements from an unsorted vector is allowed, so only the child
+  // is at fault.
+  const auto a =
+      unsortedDocument("{" + rows("321") + ",child:{" + rows("1") + "}}");
+  const auto b =
+      unsortedDocument("{" + rows("31") + ",child:{" + rows("21") + "}}");
+  const auto delta = diff(*schema_, a, b);
+  ASSERT_FALSE(delta);
+  EXPECT_EQ(delta.error().code, ErrorCode::Refused);
+  EXPECT_EQ(delta.error().path, "child.keyed");
+}
+
+TEST_F(DiffTest, ReplacesTablesThatChangeCompletely) {
+  EXPECT_EQ(roundTrip("{child:{ok:true,leaf:{n:1,text:\"a\"}}}",
+                      "{child:{ok:true,leaf:{n:2,text:\"b\"}}}"),
+            "patch {put child.leaf {\"n\":2,\"text\":\"b\"}}");
+  // One operation is already as short as it gets.
+  EXPECT_EQ(roundTrip("{leaf:{n:1}}", "{leaf:{n:2}}"), "patch {put leaf.n 2}");
+  // The root stays editable field by field, so the patch has a text form.
+  EXPECT_EQ(roundTrip("{n:1,ok:true}", "{n:2,ok:false}"),
+            "patch {put n 2; put ok false}");
 }
 
 TEST_F(DiffTest, ChecksSchemasSourcesAndLimits) {
@@ -261,13 +322,21 @@ TEST_F(DiffTest, ChecksSchemasSourcesAndLimits) {
     EXPECT_FALSE(result);
     return result ? ErrorCode::InvalidRequest : result.error().code;
   };
-  // The root patch and its three children.
-  DiffOptions exact;
-  exact.limits.maxOperations = 4;
-  EXPECT_TRUE(diff(*schema_, a, b, exact));
-  EXPECT_EQ(limited([](Limits& l) { l.maxOperations = 3; }),
-            ErrorCode::ResourceLimit);
-  EXPECT_EQ(limited([](Limits& l) { l.maxPathDepth = 0; }),
+  // The root patch and its three children need four operations, and a path
+  // needs one step. A replacement of the root needs less.
+  for (const auto set : {+[](Limits& l) { l.maxOperations = 4; },
+                         +[](Limits& l) { l.maxOperations = 2; },
+                         +[](Limits& l) { l.maxPathDepth = 0; }}) {
+    DiffOptions options;
+    set(options.limits);
+    const auto delta = diff(*schema_, a, b, options);
+    ASSERT_TRUE(delta) << toString(delta.error());
+    const auto edited =
+        edit(*schema_, a, delta->view(), {.limits = options.limits});
+    ASSERT_TRUE(edited);
+    EXPECT_EQ(contents(*edited), contents(b));
+  }
+  EXPECT_EQ(limited([](Limits& l) { l.maxOperations = 1; }),
             ErrorCode::ResourceLimit);
   EXPECT_EQ(limited([](Limits& l) { l.maxPatchDepth = 0; }),
             ErrorCode::ResourceLimit);
