@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `get` returns the contents of tables, structs, vectors and fixed arrays.
+  `Object` and `Sequence` are now views with `get` members for reading
+  fields, relative paths and elements. `DocumentView::root()` gives the root
+  table. See [the API guide](docs/api.md#read-tables-structs-and-vectors).
+
+- `copyBuffer(object)` copies any table into its own finished buffer.
+
+### Changed
+
+- **Breaking:** `fbrequest --get` prints the contents of tables, structs,
+  vectors and arrays as JSON. It previously printed `{"object":"Type"}` or
+  `{"size":N}`. Reading a vector of unions also prints `activeMembers`.
+  `--max-description-bytes` now also limits `--get` output.
+
+- `Object` and `Sequence` can no longer be constructed by callers. Their
+  `definition` and `size` members are unchanged.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

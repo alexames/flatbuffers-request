@@ -58,6 +58,22 @@ if(MODE STREQUAL "file" OR MODE STREQUAL "stdin")
   check_read(--get i32 "${INPUT}" [[{"stored":true,"value":10}]])
   check_read(--get i8 "${INPUT}" [[{"stored":false,"value":0}]])
   check_read(--get object.i32 "${INPUT}" [[{"stored":false,"value":null}]])
+  set(contents "${WORKDIR}/read-contents-${MODE}.bin")
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" [[put object {i8:1,string:"a",i32_vector:[1,2],
+                  number_type:"Integer",number:{value:3},object_vector:[{},{f32:0.1}]}]]
+                  "${INPUT}" -o "${contents}" COMMAND_ERROR_IS_FATAL ANY)
+  check_read(--get object "${contents}"
+             [[{"stored":true,"value":{"i8":1,"string":"a","number_type":"Integer","number":{"value":3},"i32_vector":[1,2],"object_vector":[{},{"f32":0.1}]}}]])
+  check_read(--get object.i32_vector "${contents}" [[{"stored":true,"value":[1,2]}]])
+  check_read(--get object.i32_vector "${contents}" [[{"stored":true,"value":[1,2]}]]
+             --max-description-bytes 29)
+  check_read(--get object.number "${contents}" [[{"stored":true,"value":{"value":3},"activeMember":"Integer"}]])
+  check_read(--get object_vector "${contents}" [[{"stored":false,"value":null}]])
+  execute_process(COMMAND "${TOOL}" -s "${SCHEMA}" --get object.i32_vector --max-description-bytes 28 "${contents}"
+                  RESULT_VARIABLE rc ERROR_VARIABLE message OUTPUT_VARIABLE result)
+  if(NOT rc EQUAL 1 OR NOT result STREQUAL "" OR NOT message MATCHES "ResourceLimit")
+    message(FATAL_ERROR "Unexpected limited read (${rc}) ${result} ${message}")
+  endif()
   check_read(--exists string "${INPUT}" true)
   check_read(--exists i32_vector[3] "${INPUT}" false)
   set(escaped "${WORKDIR}/read-escaped-${MODE}.bin")

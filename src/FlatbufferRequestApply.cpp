@@ -2,6 +2,7 @@
 #include <utility>
 
 #include "ApplyInternal.hpp"
+#include "Reader.hpp"
 #include "fbrequest/Buffer.hpp"
 
 // Paths borrow wire offsets as native integers. Scalar edits also copy
@@ -163,19 +164,31 @@ std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
 }
 
 std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
-    DocumentView source, CopyOptions options) try {
+    DocumentView source, CopyOptions options) {
+  return copyBuffer(source.root(), options);
+}
+
+std::expected<fbrequest::ByteBuffer, fbrequest::Error> fbrequest::copyBuffer(
+    const Object& source, CopyOptions options) try {
   const auto& [useStringPooling, limits] = options;
   const auto& schema = source.schema();
-  const auto* table = flatbuffers::GetAnyRoot(source.bytes().data());
-  if (!copiesFaithfully(&schema, schema.root_table(), table))
+  const auto* type = source.definition;
+  if (type->is_struct())
+    return std::unexpected(Error{ErrorCode::InvalidArgument,
+                                 "a struct cannot be the root of a buffer"});
+  const auto* table = Reader::table(source);
+  if (!copiesFaithfully(&schema, type, table))
     return std::unexpected(
         Error{ErrorCode::Refused, "cannot copy all stored fields faithfully"});
   BuilderBudget storage(limits);
   FlatBufferBuilder builder(1024, storage.active());
   const auto root =
-      copyTableDeep(builder, &schema, schema.root_table(), table,
+      copyTableDeep(builder, &schema, type, table,
                     {.pool = useStringPooling, .budget = storage.active()});
-  finishBuffer(builder, schema, root);
+  if (type == schema.root_table())
+    finishBuffer(builder, schema, root);
+  else
+    builder.Finish(flatbuffers::Offset<const Table*>(root));
   if (builder.GetSize() > limits.maxOutputBytes)
     return std::unexpected(
         Error{ErrorCode::ResourceLimit, "finished output exceeds byte limit"});

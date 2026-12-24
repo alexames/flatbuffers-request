@@ -60,7 +60,14 @@ save(*result);
 ~~~
 
 Here schema is a verified reflection schema reference and inputBytes is an
-aligned byte span. To reuse a request, call fbrequest::parse once and pass
+aligned byte span. Read any field, or a whole table or vector, with get.
+
+~~~cpp
+auto health = fbrequest::get(schema, inputBytes, "player.health");
+if (health && health->stored) show(std::get<int64_t>(health->value));
+~~~
+
+To reuse a request, call fbrequest::parse once and pass
 its view to edit. For double buffering, editInto accepts an independent
 scratch builder. Swap buffers only on success.
 
@@ -146,7 +153,7 @@ The public API is in namespace `fbrequest` ([include/fbrequest/FlatbufferRequest
 | parse, split, tokenize | Parse an owning request, inspect tokens or preserve partial text. |
 | edit, editInto | Verify and finish an edit into owned bytes or reusable scratch storage. |
 | put, insert, remove, PatchBuilder | Build typed requests and ordered patches. |
-| resolvePath, get, exists | Inspect a reflected path, value and storage presence. |
+| resolvePath, get, exists | Read the contents and storage presence of any field, table, vector or element. |
 | verifyBuffer, tryCopyTable, copyBuffer | Verify or faithfully copy reflected data. |
 | bindSchema, readBound | Carry an application version with saved requests. |
 | `tryApplyRequest(fbb, schema, source, request)` | Apply a parsed request to `source`, building the result into `fbb` only where every operation makes the edit it names. Answers `Applied`, `NotStored` (missing delete target or insertion parent) or `Refused`. |

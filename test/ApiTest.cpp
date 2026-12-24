@@ -3227,6 +3227,231 @@ TEST(Inspection, DistinguishesSelectedAndActiveUnionAliases) {
   EXPECT_EQ(none->activeMember->value(), 0);
 }
 
+namespace {
+// Read every field and element below `object` through results, and check
+// each against a read of its full path from the root.
+void expectSameReads(const DocumentView& doc, const Object& object,
+                     const std::string& prefix, int& reads) {
+  const auto same = [&](const ReadResult& actual, const std::string& path) {
+    SCOPED_TRACE(path);
+    ++reads;
+    const auto expected = doc.get(path);
+    ASSERT_TRUE(expected) << toString(expected.error());
+    EXPECT_EQ(actual.stored, expected->stored);
+    EXPECT_EQ(actual.activeMember, expected->activeMember);
+    ASSERT_EQ(actual.value.index(), expected->value.index());
+    std::visit(
+        [&]<class T>(const T& value) {
+          const auto& other = std::get<T>(expected->value);
+          if constexpr (std::same_as<T, Object>)
+            EXPECT_EQ(value.definition, other.definition);
+          else if constexpr (std::same_as<T, Sequence>)
+            EXPECT_EQ(value.size, other.size);
+          else if constexpr (std::same_as<T, std::string_view>)
+            EXPECT_EQ(value.data(), other.data());
+          else
+            EXPECT_EQ(value, other);
+        },
+        actual.value);
+  };
+  const auto& fields = *object.definition->fields();
+  EXPECT_FALSE(object.getField(fields.size()).stored);
+  for (uint32_t i = 0; i < fields.size(); ++i) {
+    const auto* field = fields.Get(i);
+    if (field->type()->base_type() == reflection::UType
+        || field->type()->element() == reflection::UType)
+      continue;
+    const auto path = prefix + field->name()->str();
+    const auto read = object.getField(i);
+    const auto* value = &read;
+    same(*value, path);
+    const auto named = object.get(field->name()->string_view());
+    ASSERT_TRUE(named);
+    same(*named, path);
+    const auto selector = [](const ReadResult& result) {
+      return result.activeMember ? "." + result.activeMember->name()->str()
+                                 : std::string();
+    };
+    if (const auto* child = std::get_if<Object>(&value->value))
+      expectSameReads(doc, *child, path + selector(*value) + ".", reads);
+    if (const auto* items = std::get_if<Sequence>(&value->value)) {
+      for (uint64_t i = 0; i < items->size; ++i) {
+        const auto item = items->get(i);
+        const auto itemPath = path + "[" + std::to_string(i) + "]";
+        same(item, itemPath);
+        if (const auto* child = std::get_if<Object>(&item.value))
+          expectSameReads(doc, *child, itemPath + selector(item) + ".", reads);
+      }
+      EXPECT_FALSE(items->get(items->size).stored);
+      EXPECT_FALSE(items->get(UINT64_MAX).stored);
+    }
+  }
+}
+}  // namespace
+
+TEST(Contents, ReadsThroughResultsMatchFullPaths) {
+  flatbuffers::IDLOptions options;
+  options.lang_to_generate = flatbuffers::IDLOptions::kCpp;
+  flatbuffers::Parser parser(options);
+  ASSERT_TRUE(parser.Parse(R"(
+    struct Point { x:short; y:int; }
+    struct Shape { points:[Point:2]; id:ubyte; }
+    table Leaf { n:int = 3; text:string; }
+    union Choice { Leaf, Shape, Text:string }
+    table Root {
+      shape:Shape; shapes:[Shape]; leaf:Leaf; leaves:[Leaf]; empty:[Leaf];
+      absent:[Leaf]; u:Choice; v:Choice; us:[Choice]; none:Choice;
+      maybe:int = null; ratio:float = 0.5; flags:[bool]; names:[string];
+      wide:[ulong] (vector64); far:string (offset64); child:Root;
+    }
+    root_type Root;
+  )")) << parser.error_;
+  ASSERT_TRUE(parser.Parse(R"({
+    shape:{points:[{x:1,y:2},{x:3,y:4}],id:5},
+    shapes:[{points:[{x:6,y:7},{x:8,y:9}],id:10}],
+    leaf:{}, leaves:[{n:1},{text:"a"}], empty:[],
+    u_type:"Shape", u:{points:[{x:1,y:1},{x:2,y:2}],id:3},
+    v_type:"Text", v:"hi",
+    us_type:["Leaf","Shape","Text"],
+    us:[{n:9},{points:[{x:1,y:1},{x:2,y:2}],id:4},"last"],
+    flags:[true,false], names:["x",""], wide:[1,18446744073709551615],
+    far:"away", child:{leaf:{text:"deep"}, leaves:[]}
+  })"))
+      << parser.error_;
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto doc = DocumentView::fromBytes(schema, input);
+  ASSERT_TRUE(doc);
+  EXPECT_EQ(doc->root().definition, schema.root_table());
+  EXPECT_EQ(&doc->root().schema(), &schema);
+  int reads = 0;
+  expectSameReads(*doc, doc->root(), "", reads);
+  EXPECT_GT(reads, 100);
+
+  // Paths can start at any object, including one inside a union.
+  const auto shape = doc->get("u");
+  ASSERT_TRUE(shape);
+  const auto y = std::get<Object>(shape->value).get("points[1].y");
+  ASSERT_TRUE(y);
+  EXPECT_EQ(std::get<int64_t>(y->value), 2);
+  const auto root = doc->root();
+  EXPECT_EQ(root.get("us[0].Shape")->activeMember->name()->str(), "Leaf");
+  EXPECT_EQ(root.get("child.leaf.missing").error().path, "child.leaf.missing");
+  EXPECT_EQ(root.get("leaf text").error().code, ErrorCode::InvalidPath);
+  EXPECT_EQ(root.get("").error().code, ErrorCode::InvalidPath);
+
+  // An empty object or vector is stored. A missing one is not.
+  EXPECT_TRUE(std::holds_alternative<Object>(root.get("leaf")->value));
+  EXPECT_EQ(std::get<Sequence>(root.get("empty")->value).size, 0U);
+  EXPECT_TRUE(
+      std::holds_alternative<std::monostate>(root.get("absent")->value));
+
+  // Paths cannot name a discriminator, but visiting every field reaches it.
+  const auto& fields = *schema.root_table()->fields();
+  for (uint32_t i = 0; i < fields.size(); ++i) {
+    const auto name = fields.Get(i)->name()->string_view();
+    const auto value = root.getField(i);
+    if (name == "u_type") {
+      EXPECT_TRUE(value.stored);
+      EXPECT_EQ(std::get<uint64_t>(value.value), 2U);
+    } else if (name == "us_type") {
+      const auto& tags = std::get<Sequence>(value.value);
+      ASSERT_EQ(tags.size, 3U);
+      for (uint64_t tag = 0; tag < tags.size; ++tag)
+        EXPECT_EQ(std::get<uint64_t>(tags.get(tag).value), tag + 1);
+    }
+  }
+  const auto leaves = std::get<Sequence>(root.get("empty")->value);
+  EXPECT_EQ(leaves.type().element(), reflection::Obj);
+  EXPECT_EQ(schema.objects()->Get(leaves.type().index())->name()->str(),
+            "Leaf");
+}
+
+TEST(Contents, RefusesAUnionVectorStoredWithoutDiscriminators) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(
+      parser.Parse("table A {} union U { A } table Root { us:[U]; } "
+                   "root_type Root;"));
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  flatbuffers::FlatBufferBuilder builder;
+  const auto items =
+      builder.CreateVector(std::vector<flatbuffers::Offset<void>>{});
+  const auto start = builder.StartTable();
+  builder.AddOffset(schema.root_table()->fields()->LookupByKey("us")->offset(),
+                    items);
+  builder.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(builder.EndTable(start)));
+  const auto doc = DocumentView::fromBytes(
+      schema, {builder.GetBufferPointer(), builder.GetSize()});
+  ASSERT_FALSE(doc);
+  EXPECT_EQ(doc.error().code, ErrorCode::InvalidSource);
+}
+
+TEST(Contents, CopiesATableIntoItsOwnBuffer) {
+  constexpr auto kTypes =
+      "struct P { x:int; } table Leaf { n:int = 3; text:string; "
+      "wide:[ulong]; } table Root { leaf:Leaf; p:P; leaves:[Leaf]; "
+      "child:Root; } ";
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(
+      (std::string(kTypes) + "root_type Root; file_identifier \"ROOT\";")
+          .c_str()));
+  ASSERT_TRUE(
+      parser.Parse(R"({leaf:{text:"hi",wide:[1,2]},p:{x:1},child:{p:{x:2}}})"));
+  const ByteBuffer input(
+      parser.builder_.GetBufferPointer(),
+      parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  parser.Serialize();
+  const auto& schema =
+      *reflection::GetSchema(parser.builder_.GetBufferPointer());
+  // The same types with Leaf as the root, to verify and read the copy.
+  flatbuffers::Parser leafParser;
+  ASSERT_TRUE(
+      leafParser.Parse((std::string(kTypes) + "root_type Leaf;").c_str()));
+  leafParser.Serialize();
+  const auto& leafSchema =
+      *reflection::GetSchema(leafParser.builder_.GetBufferPointer());
+
+  const auto doc = DocumentView::fromBytes(schema, input);
+  ASSERT_TRUE(doc);
+  const auto leaf = std::get<Object>(doc->get("leaf")->value);
+  const auto copy = copyBuffer(leaf);
+  ASSERT_TRUE(copy) << toString(copy.error());
+  const auto view = DocumentView::fromBytes(leafSchema, *copy);
+  ASSERT_TRUE(view);
+  EXPECT_FALSE(view->get("n")->stored);
+  EXPECT_EQ(std::get<std::string_view>(view->get("text")->value), "hi");
+  EXPECT_EQ(std::get<uint64_t>(view->get("wide[1]")->value), 2U);
+  EXPECT_FALSE(flatbuffers::BufferHasIdentifier(copy->data(), "ROOT"));
+
+  // The copy is a payload for the same type elsewhere.
+  const auto request = insert(schema, "leaves[0]", Value::table(*copy));
+  ASSERT_TRUE(request) << toString(request.error());
+  const auto edited = edit(*doc, request->view());
+  ASSERT_TRUE(edited) << toString(edited.error());
+  EXPECT_EQ(
+      std::get<std::string_view>(get(schema, *edited, "leaves[0].text")->value),
+      "hi");
+
+  const auto child = copyBuffer(std::get<Object>(doc->get("child")->value));
+  ASSERT_TRUE(child);
+  EXPECT_TRUE(flatbuffers::BufferHasIdentifier(child->data(), "ROOT"));
+  EXPECT_EQ(std::get<int64_t>(get(schema, *child, "p.x")->value), 2);
+  EXPECT_EQ(copyBuffer(doc->root()).value(), copyBuffer(*doc).value());
+
+  const auto point = std::get<Object>(doc->get("p")->value);
+  EXPECT_EQ(copyBuffer(point).error().code, ErrorCode::InvalidArgument);
+  CopyOptions limited;
+  limited.limits.maxOutputBytes = 16;
+  EXPECT_EQ(copyBuffer(leaf, limited).error().code, ErrorCode::ResourceLimit);
+}
+
 TEST(ApplicationDiagnostics, PreservesFailurePrecedenceAndNestedLocations) {
   flatbuffers::Parser parser;
   ASSERT_TRUE(parser.Parse(R"(

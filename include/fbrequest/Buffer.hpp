@@ -44,6 +44,12 @@ struct CopyOptions {
     CopyOptions options = {});
 [[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
     DocumentView source, CopyOptions options = {});
+// Copy one table, such as a result of get, into a finished buffer of its own
+// with that table at the root. Value::table accepts the result. Only the
+// schema's root type gets the file identifier. A struct is an
+// InvalidArgument, since it cannot be the root of a buffer.
+[[nodiscard]] std::expected<ByteBuffer, Error> copyBuffer(
+    const Object& table, CopyOptions options = {});
 
 // Whether `buffer` is a finished flatbuffer whose root is a table of
 // `schema`'s root type, every field within the buffer and read as its type

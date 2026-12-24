@@ -1,20 +1,79 @@
 #pragma once
+#include <cstdint>
 #include <expected>
 #include <ranges>
+#include <span>
+#include <string_view>
 #include <variant>
 
 #include "fbrequest/Error.hpp"
 #include "fbrequest/Path.hpp"
+#include "flatbuffers/flatbuffers.h"
+#include "flatbuffers/reflection.h"
 
 namespace fbrequest {
-// String views borrow source bytes. Descend into objects and sequences
-// using Path::append. A missing scalar can carry its declared default.
-struct Sequence {
-  uint64_t size;
-};
-struct Object {
+namespace detail {
+struct Reader;
+}
+struct ReadResult;
+
+// A stored table or struct. Borrows the source bytes and schema, which must
+// both stay alive and unchanged. Only a successful read creates one.
+class Object {
+ public:
+  // The table or struct type. Treat this as read-only.
   const reflection::Object* definition;
+
+  [[nodiscard]] const reflection::Schema& schema() const { return *schema_; }
+
+  // Read a path relative to this object, such as "stats.health". Gives the
+  // same result as reading the full path from the root. An unknown name is
+  // an InvalidPath.
+  [[nodiscard]] std::expected<ReadResult, Error> get(
+      std::string_view path) const;
+  // Read definition->fields()->Get(index), without a name lookup. This is
+  // the fast way to visit every field. Union discriminators read as unsigned
+  // integers. An index past the end has no stored value.
+  [[nodiscard]] ReadResult getField(uint32_t index) const;
+
+ private:
+  friend struct detail::Reader;
+  Object(const reflection::Schema& schema, const reflection::Object* type,
+         const uint8_t* data)
+      : definition(type), schema_(&schema), data_(data) {}
+  const reflection::Schema* schema_;
+  const uint8_t* data_;
 };
+
+// A stored vector or fixed array, with the same borrowing rules as Object.
+class Sequence {
+ public:
+  // The number of elements. Treat this as read-only.
+  uint64_t size;
+
+  // The declared vector or array type. element() is the kind of element, and
+  // index() names its object or enum in the schema.
+  [[nodiscard]] const reflection::Type& type() const { return *field_->type(); }
+  // Read one element. An index past the end has no stored value.
+  [[nodiscard]] ReadResult get(uint64_t index) const;
+
+ private:
+  friend struct detail::Reader;
+  Sequence(const reflection::Schema& schema, const reflection::Field& field,
+           const uint8_t* data, const uint8_t* tags, uint64_t length)
+      : size(length),
+        schema_(&schema),
+        field_(&field),
+        data_(data),
+        tags_(tags) {}
+  const reflection::Schema* schema_;
+  const reflection::Field* field_;
+  const uint8_t* data_;  // The first element.
+  const uint8_t* tags_;  // One discriminator per element of a union vector.
+};
+
+// Strings, objects and sequences borrow the source bytes. A missing scalar
+// can carry its declared default.
 struct ReadResult {
   bool stored = false;
   std::variant<std::monostate, bool, int64_t, uint64_t, double,
@@ -40,6 +99,8 @@ class DocumentView {
 
   [[nodiscard]] const reflection::Schema& schema() const { return *schema_; }
   [[nodiscard]] std::span<const uint8_t> bytes() const { return bytes_; }
+  // The root table.
+  [[nodiscard]] Object root() const;
   [[nodiscard]] std::expected<ReadResult, Error> get(const Path& path) const;
   [[nodiscard]] std::expected<ReadResult, Error> get(
       std::string_view name) const;
@@ -61,7 +122,7 @@ class DocumentView {
 [[nodiscard]] std::expected<ReadResult, Error> get(
     const reflection::Schema& schema, std::span<const uint8_t> source,
     std::string_view name);
-// Reads can borrow strings from the source. Presence checks own their result.
+// Reads can borrow contents from the source. Presence checks own their result.
 template <std::ranges::range R>
   requires(!std::ranges::borrowed_range<R>)
 void get(const Path&, R&&) = delete;

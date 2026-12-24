@@ -518,8 +518,8 @@ Use `Request::fromBytes` for unchecked bytes. See also the
 
 ### Keep the owners alive
 
-`get` can return a string view into the source. `split` and `tokenize`
-return views into their input text. Keep the owners in scope and avoid
+`get` can return a view of a string, table, struct or vector in the source.
+`split` and `tokenize` return views into their input text. Keep the owners in scope and avoid
 mutating them while using their views. In this example the caller keeps
 the verified schema storage alive through the last use of `path`.
 
@@ -737,7 +737,7 @@ auto result = fbrequest::edit(schema, input, text, options);
 | Allowance | Preset | When checked |
 | --- | ---: | --- |
 | `maxRequestBytes` | 64 KiB for text and a separate 64 KiB for the serialized request | Text before copying, lower bound during typed patch construction, exact wire size at serialization, when appending a limited builder and before checked replay |
-| `maxDescriptionBytes` | 4 MiB | While generating a description, before formatting it |
+| `maxDescriptionBytes` | 4 MiB | While generating a description, before formatting it. The CLI also applies it to `--get` output |
 | `maxOperations` | 64 | Includes patch containers, during parsing, typed patch construction and before checked execution |
 | `maxPatchDepth` | 8 | Nested patches, during parsing, typed patch construction and before checked execution |
 | `maxPathDepth` | 32 | Composed offsets during typed patch construction, after parsing and before checked execution |
@@ -804,10 +804,54 @@ verification failures give `Refused`. Discard scratch contents on any error.
 ## Inspecting and copying
 
 A resolved Path borrows the schema and owns its text. get returns stored
-and a variant containing a scalar, string view, object descriptor, sequence
-length or monostate. Strings borrow the source. An omitted scalar can carry
-its declared default while stored is false. A missing ancestor or element
-has no effective scalar value. exists reports physical storage.
+and a variant containing the value: a scalar, a string view, an `Object`, a
+`Sequence` or monostate. An omitted scalar can carry its declared default
+while stored is false. A missing ancestor or element has no effective scalar
+value. exists reports physical storage.
+
+### Read tables, structs and vectors
+
+A table or struct reads as an `Object`, and a vector or fixed array as a
+`Sequence`. Both are views of the stored contents, so you can keep reading
+from them without resolving a path from the root again.
+
+```cpp
+auto view = fbrequest::DocumentView::fromBytes(schema, bytes);
+if (!view) return;
+auto inventory = view->get("player.inventory");
+if (!inventory || !inventory->stored) return;
+const auto& items = std::get<fbrequest::Sequence>(inventory->value);
+for (uint64_t i = 0; i < items.size; ++i) {
+  auto item = items.get(i);
+  if (auto* object = std::get_if<fbrequest::Object>(&item.value)) {
+    auto name = object->get("name");       // A path relative to the item.
+    auto owner = object->get("owner.id");  // Checked like any other path.
+  }
+}
+```
+
+- `Object::get(path)` gives the same result as reading the full path,
+  including `stored`, scalar defaults and `activeMember`.
+- `Object::getField(index)` reads `definition->fields()->Get(index)`. Use it
+  to visit every field without looking up names.
+- `Sequence::get(index)` reads one element. An index past `size` has no
+  stored value. `type()` gives the declared type, including the element
+  kind and the index of its object or enum.
+- `DocumentView::root()` gives the root table as an `Object`.
+
+An empty table or vector is stored. A missing one reads as monostate.
+
+Like strings, these views borrow the source and the schema. Keep both alive
+and unchanged. Free `get` verifies the source on every call, so use a
+`DocumentView` for repeated reads. `Object` and `Sequence` cannot be
+constructed directly.
+
+To keep a table, copy it into its own buffer. `copyBuffer(object)` returns a
+finished buffer with that table at the root, which `Value::table` accepts.
+The usual copy rules and `CopyOptions` limits apply. Shared subtrees are
+expanded, so set limits for untrusted documents. A struct cannot be the root
+of a FlatBuffer and gives `InvalidArgument`. Copy struct and vector contents
+by reading their members or elements.
 
 ### Scalar defaults
 

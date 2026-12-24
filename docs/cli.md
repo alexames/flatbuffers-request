@@ -20,14 +20,27 @@ prints only `true` or `false`. Both answers have exit status 0.
 Scalar values use JSON booleans, numbers and escaped strings. Enum values
 use ordinals. Finite floats use round-trip precision for their declared
 width. Use a reader that preserves 64-bit integers. Non-finite
-floats use the strings `"inf"`, `"-inf"` and `"nan"`. Sequences report
-`{"size":3}` and objects report their type, for example
-`{"object":"app.Player"}`. Use a deeper path to read a member. Union
-endpoints include `activeMember` when the discriminator is available.
+floats use the strings `"inf"`, `"-inf"` and `"nan"`. Union endpoints
+include `activeMember` when the discriminator is available. A vector of
+unions includes `activeMembers`, with one name for each element.
+
+Tables and structs print their contents as JSON objects, and vectors and
+arrays as JSON lists. For example, `--get stats` might print
+`{"stored":true,"value":{"health":100,"tags":["a","b"]}}`. Tables list only
+the fields they store, in field ID order, so an omitted default does not
+appear. Read the field's own path to see its default. A union inside a table
+is preceded by its member name, as in `"item_type":"Sword","item":{...}`. A
+vector of unions is preceded by a list of names. Fields the schema does not
+declare are left out.
+
+Subtrees that the document shares are printed at every reference, so the
+output can be much larger than the file. `--max-description-bytes` limits
+the printed line, and `--external-limits` sets that limit to 4 MiB. Reaching
+it gives exit status 1 and prints nothing.
 
 Invalid paths, malformed buffers and strings that cannot be encoded as
-JSON give exit status 1. For example, after `put name "\xFF"`, `--get name`
-fails without writing any JSON because the stored byte is invalid UTF-8.
+JSON, at any depth, give exit status 1. For example, after
+`put name "\xFF"`, `--get name` fails without writing any JSON because the stored byte is invalid UTF-8.
 `--exists name` still prints `true`. Enabling both read modes, requesting
 `--output` or enabling `--in-place` or `--ignore-missing` during a read gives
 exit status 2. Explicitly disabled flags are allowed.
@@ -134,7 +147,7 @@ byte count from 0 through 2147483646.
 | `--max-document-bytes N` | The document from a file or stdin |
 | `--max-request-bytes N` | Request text and serialized operation, excluding envelope metadata |
 | `--max-output-bytes N` | Binary output, including envelopes and an unchanged document under `--ignore-missing` |
-| `--max-description-bytes N` | Formatted text for `--describe`, excluding the final newline |
+| `--max-description-bytes N` | Text printed by `--describe` or `--get`, excluding the final newline |
 | `--max-builder-bytes N` | Live edit or description builder capacity and offset arrays, including patch intermediates |
 
 All applicable caps must pass. Reads stop at the first excess byte.

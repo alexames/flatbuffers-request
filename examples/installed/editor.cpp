@@ -38,15 +38,14 @@ std::optional<std::vector<std::string_view>> storedFields(DocumentView document,
   const auto* object = std::get_if<Object>(&result->value);
   if (!object) return {};
   std::vector<std::string_view> names;
-  for (const auto* field : *object->definition->fields()) {
+  const auto& fields = *object->definition->fields();
+  for (uint32_t i = 0; i < fields.size(); ++i) {
+    const auto* field = fields.Get(i);
     if (field->type()->base_type() == reflection::UType
         || field->type()->element() == reflection::UType)
       continue;
-    auto path = parent.append(field->name()->string_view());
-    if (!path) return {};
-    auto present = document.exists(*path);
-    if (!present) return {};
-    if (*present) names.push_back(field->name()->string_view());
+    if (object->getField(i).stored)
+      names.push_back(field->name()->string_view());
   }
   return names;
 }
@@ -63,17 +62,17 @@ std::optional<std::vector<uint32_t>> matchingRows(DocumentView document,
       || type->element() != reflection::Obj)
     return {};
   const auto* row = document.schema().objects()->Get(type->index());
-  for (const auto* field : *row->fields()) {
-    if (!field->key()) continue;
+  for (uint32_t index = 0; index < row->fields()->size(); ++index) {
+    if (!row->fields()->Get(index)->key()) continue;
     std::vector<uint32_t> matches;
     for (uint32_t i = 0; i < sequence->size; ++i) {
-      auto path =
-          list.append("[" + std::to_string(i) + "]." + field->name()->str());
-      if (!path) return {};
-      auto item = document.get(*path);
-      if (!item) return {};
+      // Read through the row instead of resolving a path for each one.
+      auto element = sequence->get(i);
+      auto* object = std::get_if<Object>(&element.value);
+      if (!object) return {};
+      auto item = object->getField(index);
       // An omitted integer key still has its declared default.
-      auto* value = std::get_if<int64_t>(&item->value);
+      auto* value = std::get_if<int64_t>(&item.value);
       if (!value) return {};
       if (*value == key) matches.push_back(i);
     }
