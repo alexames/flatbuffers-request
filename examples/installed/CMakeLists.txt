@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 project(InstalledExample LANGUAGES CXX)
-find_package(FlatbuffersRequest 0.7 CONFIG REQUIRED)
+find_package(FlatbuffersRequest 0.8 CONFIG REQUIRED)
 add_executable(InstalledExample main.cpp)
 target_link_libraries(InstalledExample PRIVATE FlatbuffersRequest::FlatbuffersRequest)
 enable_testing()
