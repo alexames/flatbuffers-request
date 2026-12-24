@@ -3365,7 +3365,7 @@ TEST(Contents, ReadsThroughResultsMatchFullPaths) {
         EXPECT_EQ(std::get<uint64_t>(tags.get(tag).value), tag + 1);
     }
   }
-  const auto& leaves = std::get<Sequence>(root.get("empty")->value);
+  const auto leaves = std::get<Sequence>(root.get("empty")->value);
   EXPECT_EQ(leaves.type().element(), reflection::Obj);
   EXPECT_EQ(schema.objects()->Get(leaves.type().index())->name()->str(),
             "Leaf");
