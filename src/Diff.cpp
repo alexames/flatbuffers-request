@@ -152,9 +152,15 @@ class Comparison {
   bool exceeded_ = false;
 };
 
-// The most operations to spend on one vector. Applying an operation can
-// rebuild the document, so more would cost far more than a replacement.
+// The most operations to spend inside one vector, and inside all of them.
+// Applying an operation can rebuild the document, so more would cost far more
+// than replacements.
 constexpr uint32_t kMaxElementEdits = 32;
+constexpr uint32_t kMaxTotalElementEdits = 128;
+
+// The most to spend on a vector that cannot be replaced, or whose replacement
+// exceeds a limit.
+constexpr uint32_t kMaxForcedEdits = 256;
 
 // Editing by element compares nested vectors again at every level, and
 // aligning them reads them once more.
@@ -166,9 +172,7 @@ class Differ {
       : schema_(schema),
         limits_(limits),
         remaining_(limits),
-        compare_(limits.maxOutputBytes <= SIZE_MAX / kElementWork
-                     ? limits.maxOutputBytes * kElementWork
-                     : SIZE_MAX) {}
+        compare_(limits.maxOutputBytes) {}
 
   std::expected<Request, Error> run(DocumentView before, DocumentView after) {
     if (auto error = detail::chargeOperation(remaining_, 0, 1, 0))
@@ -185,11 +189,20 @@ class Differ {
       if (auto path = unfaithful(*object)) error.path = std::move(*path);
       return std::unexpected(std::move(error));
     }
-    const auto changed = table(old, root);
     std::optional<Error> failure;
-    if (!changed) {
-      failure = changed.error();
-    } else if (*changed != Change::Unsupported) {
+    // Edits inside vectors can exceed limits that replacements do not. They
+    // also shift elements, and an edit accepts unsorted keys below a vector
+    // only where they keep their path.
+    for (const auto byElement : {true, false}) {
+      if (!byElement && !triedElements_) break;
+      reset();
+      byElement_ = byElement;
+      const auto changed = table(old, root);
+      if (!changed) {
+        failure = changed.error();
+        continue;
+      }
+      if (*changed == Change::Unsupported) continue;
       auto request =
           updates_.empty()
               ? detail::finishPatch({}, updates_, limits_.maxRequestBytes)
@@ -198,11 +211,8 @@ class Differ {
       failure = std::move(request.error());
     }
     // Replacing the root takes a single operation, so it can fit in limits
-    // that the edits exceed. It also keeps every element at its own path,
-    // which lets an edit accept unsorted keys that did not change.
-    updates_.clear();
-    remaining_ = limits_;
-    --remaining_.maxOperations;
+    // that the edits exceed.
+    reset();
     auto status = replace(root);
     if (status) {
       auto request = finish(before, after);
@@ -223,6 +233,17 @@ class Differ {
     Unsupported,  // No operation can write it. Replace an enclosing table.
   };
   using Status = std::expected<Change, Error>;
+
+  // Start a new request that holds only the root patch.
+  void reset() {
+    updates_.clear();
+    remaining_ = limits_;
+    --remaining_.maxOperations;
+    elementEdits_ = kMaxTotalElementEdits;
+    compare_ = Comparison(limits_.maxOutputBytes <= SIZE_MAX / kElementWork
+                              ? limits_.maxOutputBytes * kElementWork
+                              : SIZE_MAX);
+  }
 
   std::unexpected<Error> fail(Error error) const {
     if (error.path.empty()) error.path = spelling();
@@ -289,6 +310,14 @@ class Differ {
     return put<Write>(std::move(*bytes));
   }
 
+  // A document can share one value between many elements. Count each copy
+  // before adding it to a payload.
+  bool chargePayload(size_t bytes) {
+    if (bytes > payloadLeft_) return false;
+    payloadLeft_ -= bytes;
+    return true;
+  }
+
   // Encode a value for a put. With `old`, encode only the struct members that
   // differ from it. False if the request format cannot carry the value.
   std::expected<bool, Error> encode(flexbuffers::Builder& flex,
@@ -305,6 +334,8 @@ class Differ {
                   flex, item, old ? std::get_if<Object>(&old->value) : nullptr);
             auto bytes = copy(item);
             if (!bytes) return std::unexpected(std::move(bytes.error()));
+            if (!chargePayload(bytes->size()))
+              return fail({ErrorCode::ResourceLimit, detail::kRequestBytes});
             flex.Blob(bytes->data(), bytes->size());
           } else if constexpr (std::is_same_v<T, Sequence>) {
             // A list costs at least a byte per element. Refuse a long one
@@ -318,6 +349,8 @@ class Differ {
             }
             flex.EndVector(start, false, false);
           } else if constexpr (std::is_same_v<T, std::string_view>) {
+            if (!chargePayload(item.size()))
+              return fail({ErrorCode::ResourceLimit, detail::kRequestBytes});
             flex.String(item.data(), item.size());
           } else if constexpr (std::is_same_v<T, bool>) {
             flex.Bool(item);
@@ -362,6 +395,7 @@ class Differ {
         target(inserting ? Operation::Insert : Operation::Put);
     if (!destination) return Change::Unsupported;
     flexbuffers::Builder flex;
+    payloadLeft_ = remaining_.maxRequestBytes;
     const auto encoded = encode(flex, value, old);
     if (!encoded) return std::unexpected(encoded.error());
     if (!*encoded) return Change::Unsupported;
@@ -477,32 +511,76 @@ class Differ {
     const auto unions = items.type().element() == reflection::Union;
     if (unions ? !old && !items.size : !old || !old->size || !items.size)
       return putValue(after, nullptr);
+    if (!byElement_ && !unions) return putValue(after, nullptr);
 
+    triedElements_ = true;
     const auto first = updates_.size();
     const auto budget = remaining_;
+    // Vectors inside this one also spend this allowance, so count the
+    // operations of the outermost vector only once it is settled.
+    const auto allowance = elementEdits_;
     // Leave operations for the fields that follow.
-    remaining_.maxOperations =
-        std::min<size_t>(kMaxElementEdits, budget.maxOperations / 2);
-    const auto edited = elements(old, items);
-    if (compare_.exceeded())
-      return fail({ErrorCode::ResourceLimit, kCompareLimit});
-    auto left = std::exchange(remaining_, budget);
-    auto edits = takeUpdates(first);
-    left.maxOperations = budget.maxOperations - edits.size();
-    const auto size = wireSize(edits);
-    if (!edited || *edited == Change::Unsupported)
-      return putValue(after, nullptr);
+    auto edited =
+        tryElements(old, items,
+                    std::min({size_t{kMaxElementEdits}, size_t{elementEdits_},
+                              budget.maxOperations / 2}));
+    if (compare_.exceeded()) return edited;
+    if (!edited || *edited == Change::Unsupported) {
+      elementEdits_ = allowance;
+      auto whole = putValue(after, nullptr);
+      if (whole && *whole != Change::Unsupported) return whole;
+      if (forced_) return edited;
+      // Nothing smaller than the enclosing table is left, so try harder.
+      forced_ = true;
+      edited = tryElements(
+          old, items, std::min(size_t{kMaxForcedEdits}, budget.maxOperations));
+      forced_ = false;
+      spend(allowance, first);
+      return edited || whole ? edited : whole;
+    }
     // A list needs at least a byte per element, so a shorter edit always wins.
+    const auto size = wireSize(std::span(updates_).subspan(first));
     if (size > items.size) {
+      const auto left = std::exchange(remaining_, budget);
+      auto edits = takeUpdates(first);
       auto whole = putValue(after, nullptr);
       if (whole && *whole == Change::Whole
-          && wireSize(std::span(updates_).subspan(first)) <= size)
+          && wireSize(std::span(updates_).subspan(first)) <= size) {
+        elementEdits_ = allowance;
         return whole;
+      }
       updates_.resize(first);
+      std::ranges::move(edits, std::back_inserter(updates_));
+      remaining_ = left;
     }
-    std::ranges::move(edits, std::back_inserter(updates_));
-    remaining_ = left;
-    return Change::Part;
+    spend(allowance, first);
+    return edited;
+  }
+
+  // Charge the updates added since `first` to an allowance.
+  void spend(uint32_t allowance, size_t first) {
+    const auto used = std::min<size_t>(updates_.size() - first, allowance);
+    elementEdits_ = allowance - static_cast<uint32_t>(used);
+  }
+
+  // Edit a vector with at most `maxEdits` operations. Leaves no updates on
+  // failure.
+  Status tryElements(const Sequence* before, const Sequence& after,
+                     size_t maxEdits) {
+    const auto first = updates_.size();
+    const auto budget = remaining_;
+    remaining_.maxOperations = maxEdits;
+    auto edited = elements(before, after, maxEdits);
+    if (compare_.exceeded())
+      edited = fail({ErrorCode::ResourceLimit, kCompareLimit});
+    if (!edited || *edited == Change::Unsupported) {
+      updates_.resize(first);
+      remaining_ = budget;
+    } else {
+      remaining_.maxOperations =
+          budget.maxOperations - (updates_.size() - first);
+    }
+    return edited;
   }
 
   // Removes and returns the updates added since there were `first`.
@@ -535,32 +613,45 @@ class Differ {
   // Edit a vector from front to back. Everything before the current index is
   // already final, so indices into the new vector are also the ones each
   // operation sees.
-  Status elements(const Sequence* before, const Sequence& after) {
+  Status elements(const Sequence* before, const Sequence& after,
+                  size_t maxEdits) {
     const auto oldSize = before ? before->size : 0;
-    if (oldSize > UINT32_MAX || after.size > UINT32_MAX)
+    const auto shared = std::min(oldSize, after.size);
+    if (std::max(oldSize, after.size) > UINT32_MAX
+        || std::max(oldSize, after.size) - shared > maxEdits)
       return Change::Unsupported;
-    const auto count = static_cast<uint32_t>(oldSize);
-    const auto newCount = static_cast<uint32_t>(after.size);
+    // Most changes leave both ends alone. Skipping those saves aligning them.
+    uint64_t head = 0;
+    while (head < shared && compare_.equal(before->get(head), after.get(head)))
+      ++head;
+    uint64_t tail = 0;
+    while (tail < shared - head
+           && compare_.equal(before->get(oldSize - 1 - tail),
+                             after.get(after.size - 1 - tail)))
+      ++tail;
+    const Range old{before, static_cast<uint32_t>(head),
+                    static_cast<uint32_t>(oldSize - tail)};
+    const Range now{&after, static_cast<uint32_t>(head),
+                    static_cast<uint32_t>(after.size - tail)};
     detail::Alignment pairs;
-    if (before) pairs = align(*before, after);
+    if (!old.empty() && !now.empty()) pairs = align(old, now, maxEdits);
     if (compare_.exceeded()
-        || uint64_t{count} + newCount - 2 * pairs.size() > kMaxElementEdits)
+        || uint64_t{old.size()} + now.size() - 2 * pairs.size() > maxEdits)
       return Change::Unsupported;
-    pairs.emplace_back(count, newCount);
-    uint32_t i = 0;
-    uint32_t j = 0;
+    pairs.emplace_back(old.size(), now.size());
+    auto i = old.begin;
+    auto j = now.begin;
     for (const auto& [oldIndex, newIndex] : pairs) {
-      for (; i < oldIndex; ++i) {
+      for (; i < old.begin + oldIndex; ++i) {
         auto status = at(j, [&] { return remove(); });
         if (!status || *status == Change::Unsupported) return status;
       }
-      for (; j < newIndex; ++j) {
-        auto status = at(j, [&] { return add(after.get(j), i < count); });
+      for (; j < now.begin + newIndex; ++j) {
+        auto status = at(j, [&] { return add(after.get(j), i < oldSize); });
         if (!status || *status == Change::Unsupported) return status;
       }
-      if (i == count || j == newCount) break;
-      auto status =
-          at(j, [&] { return element(before->get(i), after.get(j)); });
+      if (i == old.end || j == now.end) break;
+      auto status = at(j, [&] { return change(before->get(i), after.get(j)); });
       if (!status || *status == Change::Unsupported) return status;
       ++i;
       ++j;
@@ -568,19 +659,21 @@ class Differ {
     return Change::Part;
   }
 
-  Status element(const ReadResult& before, const ReadResult& after) {
-    // Requests cannot clear an element of a union vector.
-    if (!after.stored)
-      return !before.stored && before.activeMember == after.activeMember
-                 ? Change::None
-                 : Change::Unsupported;
-    return change(before, after);
-  }
+  // Part of a vector.
+  struct Range {
+    const Sequence* items;
+    uint32_t begin;
+    uint32_t end;
+    [[nodiscard]] uint32_t size() const { return end - begin; }
+    [[nodiscard]] bool empty() const { return begin == end; }
+    [[nodiscard]] ReadResult operator[](uint32_t index) const {
+      return items->get(begin + index);
+    }
+  };
 
   // Add an element. At the end, a put does the same as an insert and works
   // with older readers.
   Status add(const ReadResult& value, bool shifts) {
-    if (!value.stored) return Change::Unsupported;
     const auto* object = std::get_if<Object>(&value.value);
     const auto table = object && !object->definition->is_struct();
     if (value.activeMember) {
@@ -599,60 +692,59 @@ class Differ {
     return status;
   }
 
-  detail::Alignment align(const Sequence& before, const Sequence& after) {
+  // Pair elements of two nonempty ranges by index within each.
+  detail::Alignment align(const Range& before, const Range& after,
+                          size_t maxEdits) {
     if (auto keyed = alignKeys(before, after)) return std::move(*keyed);
-    const auto digests = [&](const Sequence& items) {
+    const auto digests = [&](const Range& items) {
       std::vector<uint64_t> result;
-      result.reserve(items.size);
-      for (uint64_t i = 0; i < items.size && !compare_.exceeded(); ++i)
-        result.push_back(compare_.digest(items.get(i)));
+      for (uint32_t i = 0; i < items.size() && !compare_.exceeded(); ++i)
+        result.push_back(compare_.digest(items[i]));
       return result;
     };
     const auto a = digests(before);
     const auto b = digests(after);
     if (compare_.exceeded()) return {};
-    return detail::alignSequences(a, b, kMaxElementEdits);
+    // Alignment counts a changed element as a deletion and an insertion.
+    return detail::alignSequences(a, b, static_cast<uint32_t>(2 * maxEdits));
   }
 
-  static const reflection::Field* keyField(const Sequence& items) {
-    const auto first = items.get(0);
-    const auto* object = std::get_if<Object>(&first.value);
-    if (!object || first.activeMember) return nullptr;
-    for (const auto* field : *object->definition->fields())
-      if (field->key()) return field;
+  // The field that orders the elements, if they have one that can be compared.
+  const reflection::Field* keyField(const Sequence& items) const {
+    if (items.type().element() != reflection::Obj) return nullptr;
+    for (const auto* field : *objectOf(&schema_, &items.type())->fields())
+      if (field->key())
+        return field->type()->base_type() == reflection::Array ? nullptr
+                                                               : field;
     return nullptr;
   }
 
-  // The keys of a vector, or nothing if they are out of order.
-  static std::optional<std::vector<ReadResult>> sortedKeys(
-      const Sequence& items, const reflection::Field& field) {
-    std::vector<ReadResult> keys;
-    keys.reserve(items.size);
-    for (uint64_t i = 0; i < items.size; ++i) {
-      const auto item = items.get(i);
-      auto key = Reader::field(std::get<Object>(item.value), field);
-      if (!ordered(keys.empty() ? key : keys.back(), key)) return std::nullopt;
-      keys.push_back(key);
+  // Pair elements with equal keys. Duplicates pair in order. Nothing if
+  // either range has no key or is out of order.
+  std::optional<detail::Alignment> alignKeys(const Range& before,
+                                             const Range& after) const {
+    const auto* field = keyField(*before.items);
+    if (!field) return std::nullopt;
+    const auto key = [&](const Range& items, uint32_t i) {
+      return Reader::field(std::get<Object>(items[i].value), *field);
+    };
+    for (const auto* items : {&before, &after}) {
+      auto previous = key(*items, 0);
+      for (uint32_t i = 0; i < items->size(); ++i) {
+        const auto next = key(*items, i);
+        if (!ordered(previous, next)) return std::nullopt;
+        previous = next;
+      }
     }
-    return keys;
-  }
-
-  // Pair elements with equal keys. Duplicates pair in order.
-  static std::optional<detail::Alignment> alignKeys(const Sequence& before,
-                                                    const Sequence& after) {
-    const auto* field = keyField(before);
-    if (!field || !after.size) return std::nullopt;
-    const auto a = sortedKeys(before, *field);
-    const auto b = a ? sortedKeys(after, *field) : std::nullopt;
-    if (!b) return std::nullopt;
     detail::Alignment pairs;
-    size_t i = 0;
-    size_t j = 0;
-    while (i < a->size() && j < b->size()) {
-      const auto notAfter = ordered((*a)[i], (*b)[j]);
-      const auto notBefore = ordered((*b)[j], (*a)[i]);
-      if (notAfter && notBefore)
-        pairs.emplace_back(static_cast<uint32_t>(i), static_cast<uint32_t>(j));
+    uint32_t i = 0;
+    uint32_t j = 0;
+    while (i < before.size() && j < after.size()) {
+      const auto a = key(before, i);
+      const auto b = key(after, j);
+      const auto notAfter = ordered(a, b);
+      const auto notBefore = ordered(b, a);
+      if (notAfter && notBefore) pairs.emplace_back(i, j);
       if (notAfter) ++i;
       if (notBefore) ++j;
     }
@@ -781,6 +873,7 @@ class Differ {
   }
 
   static bool sameKey(const ReadResult& a, const ReadResult& b) {
+    if (a.value.index() != b.value.index()) return false;
     return std::visit(
         [&](const auto& left) {
           using T = std::decay_t<decltype(left)>;
@@ -797,6 +890,10 @@ class Differ {
   }
 
   static bool ordered(const ReadResult& a, const ReadResult& b) {
+    // A schema can leave a string key optional. A missing one has no order.
+    if (a.value.index() != b.value.index()
+        || std::holds_alternative<std::monostate>(a.value))
+      return false;
     return std::visit(
         [&](const auto& left) {
           using T = std::decay_t<decltype(left)>;
@@ -824,6 +921,12 @@ class Differ {
   const Limits& limits_;
   Limits remaining_;
   Comparison compare_;
+  bool byElement_ = true;
+  bool triedElements_ = false;
+  // Set while a vector may use more than the usual number of operations.
+  bool forced_ = false;
+  uint32_t elementEdits_ = kMaxTotalElementEdits;
+  size_t payloadLeft_ = 0;
   std::vector<uint32_t> path_;
   std::vector<wire::OperationUnion> updates_;
   std::unordered_map<const reflection::Object*,

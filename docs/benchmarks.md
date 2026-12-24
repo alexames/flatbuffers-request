@@ -495,4 +495,5 @@ Element edits make far smaller requests. Past the first few changes to
 strings or tables they are slower to apply, because each operation rebuilds
 the document. The limit of 32 operations for each vector caps that cost at
 about 11 times a replacement in these runs. With 64 changes, the delta is
-the replacement.
+the replacement. A document with several changed vectors can use up to 128
+operations, for about four times that cost.

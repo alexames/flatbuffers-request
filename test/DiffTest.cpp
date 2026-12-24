@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <memory>
@@ -22,6 +23,8 @@ constexpr auto kSchema = R"(
   table Leaf { n:int = 3; text:string; }
   table Keyed { id:int (key); value:string; }
   table Strict { name:string (required); note:string; }
+  table Named { name:string (key); n:int; }
+  struct Tag { hash:[ubyte:2] (key); n:int; }
   union Choice { Leaf, Shape, Text:string, Other:Leaf }
   table Root {
     n:int = 7; maybe:int = null; ok:bool; big:ulong; f:float; d:double;
@@ -30,6 +33,7 @@ constexpr auto kSchema = R"(
     numbers:[int]; reals:[float]; flags:[bool]; names:[string];
     shapes:[Shape]; polygons:[Polygon]; leaves:[Leaf]; keyed:[Keyed];
     wide:[ulong] (vector64); far:string (offset64); child:Root;
+    named:[Named]; tags:[Tag]; children:[Root];
   }
   root_type Root;
   file_identifier "DIFF";
@@ -287,6 +291,137 @@ TEST_F(DiffTest, EditsUnionVectors) {
   roundTrip("{}", "{us_type:[],us:[]}");
 }
 
+TEST_F(DiffTest, AlignsAroundSeveralChanges) {
+  const auto names = [](bool changed) {
+    std::string out = changed ? "{names:[\"new\"," : "{names:[";
+    for (int i = 0; i < 500; ++i)
+      out += "\"" + std::string(changed && i % 25 == 10 ? "other " : "name ")
+             + std::to_string(i) + "\",";
+    return out + "]}";
+  };
+  // One insertion and twenty changes.
+  const auto text = roundTrip(names(false), names(true));
+  EXPECT_TRUE(
+      text.starts_with("patch {insert names[0] \"new\"; "
+                       "put names[11] \"other 10\"; "));
+  EXPECT_EQ(std::ranges::count(text, ';'), 20);
+}
+
+TEST_F(DiffTest, MatchesKeysItCannotOrderByContent) {
+  const auto tags = [&](int first) {
+    std::string out = "{tags:[";
+    for (int i = first; i < 60; ++i)
+      out +=
+          "{hash:[1," + std::to_string(i) + "],n:" + std::to_string(i) + "},";
+    // The parser does not sort these keys by content.
+    return unsortedDocument(out + "]}");
+  };
+  EXPECT_EQ(roundTrip(tags(0), tags(1)), "patch {delete tags[0]}");
+  EXPECT_EQ(roundTrip(tags(1), tags(0)),
+            "patch {insert tags[0] {\"hash\":[1,0],\"n\":0}}");
+}
+
+TEST_F(DiffTest, ReadsKeysThatAreMissing) {
+  // A schema can be edited to leave a string key optional.
+  auto bytes = schemaBytes_;
+  const auto& schema = *reflection::GetSchema(bytes.data());
+  const auto* key =
+      schema.objects()->LookupByKey("Named")->fields()->LookupByKey("name");
+  ASSERT_TRUE(const_cast<flatbuffers::Table*>(
+                  reinterpret_cast<const flatbuffers::Table*>(key))
+                  ->SetField<uint8_t>(reflection::Field::VT_REQUIRED, 0, 0));
+  for (auto* object : parser_->structs_.vec) {
+    object->has_key = false;
+    for (auto* field : object->fields.vec)
+      field->presence = flatbuffers::FieldDef::kDefault;
+  }
+  const auto a = document("{named:[{name:\"a\",n:1},{name:\"b\",n:2}]}");
+  const auto b = document("{named:[{name:\"a\",n:1},{n:5}]}");
+  const auto delta = diff(schema, a, b);
+  ASSERT_FALSE(delta);
+  EXPECT_EQ(delta.error().code, ErrorCode::Refused);
+  EXPECT_EQ(delta.error().path, "named");
+}
+
+TEST_F(DiffTest, ReplacesAVectorWhenShiftsWouldBeRefused) {
+  // Unsorted keys are accepted only at the path they already have. Every
+  // index keeps the same keys here, but an inserted element would not.
+  const auto items = [&](int first) {
+    std::string out = "{name:\"" + std::string(9000, 'x') + "\",children:[";
+    for (int i = first; i < first + 3; ++i)
+      out += "{n:" + std::to_string(i) + ",name:\"" + std::string(90, 'y')
+             + "\",keyed:[{id:2},{id:1}]},";
+    return unsortedDocument(out + "]}");
+  };
+  const auto text = roundTrip(items(1), items(0));
+  EXPECT_TRUE(text.starts_with("patch {put children [")) << text;
+}
+
+TEST_F(DiffTest, EditsMoreElementsWhenNothingSmallerFits) {
+  // The vector is too long to replace within the external limits.
+  const auto numbers = [&](int changed) {
+    std::string out = "{numbers:[";
+    for (int i = 0; i < 40000; ++i)
+      out += std::to_string(i % 500 == 0 && i / 500 < changed ? 1 : 100000 + i)
+             + ",";
+    return document(out + "]}");
+  };
+  const DiffOptions external{.limits = Limits::external()};
+  EXPECT_TRUE(diff(*schema_, numbers(0), numbers(60), external));
+  const auto failed = diff(*schema_, numbers(0), numbers(70), external);
+  ASSERT_FALSE(failed);
+  EXPECT_EQ(failed.error().code, ErrorCode::ResourceLimit);
+
+  // Only edits can build a union vector.
+  std::string types;
+  std::string values;
+  for (int i = 0; i < 40; ++i) {
+    types += "\"Leaf\",";
+    values += "{n:1},";
+  }
+  EXPECT_TRUE(
+      roundTrip("{}", "{us_type:[" + types + "],us:[" + values + "]}")
+          .starts_with("patch {put us[0].Leaf {\"n\":1}; put us[1].Leaf "));
+}
+
+TEST_F(DiffTest, LimitsEditsAcrossVectors) {
+  // Tables ten levels deep, each with a vector.
+  const auto rows = [](int changed) {
+    std::string out;
+    for (int level = 0; level < 10; ++level) {
+      out += level ? ",child:{ok:true,numbers:[" : "{ok:true,numbers:[";
+      for (int i = 0; i < 1000; ++i)
+        out += std::to_string(i < changed ? 5000 + i : 1000 + i) + ",";
+      out += "]";
+    }
+    return out + std::string(10, '}');
+  };
+  const auto text = roundTrip(rows(0), rows(30));
+  // Four vectors use 120 operations. The rest are replaced.
+  EXPECT_EQ(std::ranges::count(text, ';'), 125);
+  EXPECT_TRUE(text.contains("numbers[29] 5029"));
+  EXPECT_TRUE(text.contains("numbers [5000,"));
+}
+
+TEST_F(DiffTest, ChargesSharedValuesBeforeCopyingThem) {
+  flatbuffers::FlatBufferBuilder builder;
+  const auto shared = builder.CreateString(std::string(1 << 20, 'x'));
+  const auto names = builder.CreateVector(
+      std::vector<flatbuffers::Offset<flatbuffers::String>>(60000, shared));
+  const auto root = builder.StartTable();
+  builder.AddOffset(
+      schema_->root_table()->fields()->LookupByKey("names")->offset(), names);
+  builder.Finish(
+      flatbuffers::Offset<flatbuffers::Table>(builder.EndTable(root)));
+  const ByteBuffer after(builder.GetBufferPointer(),
+                         builder.GetBufferPointer() + builder.GetSize());
+  // Expanding this would take 60 GB.
+  const auto delta =
+      diff(*schema_, document("{}"), after, {.limits = Limits::external()});
+  ASSERT_FALSE(delta);
+  EXPECT_EQ(delta.error().code, ErrorCode::ResourceLimit);
+}
+
 TEST_F(DiffTest, ReplacesAVectorWithManyChanges) {
   const auto numbers = [](int changed) {
     std::string out = "{numbers:[";
@@ -483,8 +618,10 @@ TEST_F(DiffTest, ChecksSchemasSourcesAndLimits) {
 // at any depth while most of their contents match.
 class Generator {
  public:
-  Generator(const reflection::Schema& schema, uint32_t seed, bool revised)
-      : schema_(schema), seed_(seed), revised_(revised) {}
+  // `editable` leaves out fields whose changes replace an enclosing table.
+  Generator(const reflection::Schema& schema, uint32_t seed, bool revised,
+            bool editable = false)
+      : schema_(schema), seed_(seed), revised_(revised), editable_(editable) {}
 
   std::string table(const reflection::Object& type, const std::string& path,
                     int depth) const {
@@ -494,13 +631,17 @@ class Generator {
       const auto element = field->type()->element();
       if (kind == reflection::UType || element == reflection::UType) continue;
       const auto name = field->name()->str();
+      if (editable_
+          && (kind == reflection::Union || element == reflection::Union
+              || name == "wide" || name.starts_with("polygon")))
+        continue;
       auto at = path;
       at.append(".").append(name);
       if (!type.is_struct() && !field->required() && pick(at + "?", 5) > 1)
         continue;
       if (depth <= 0
           && (kind == reflection::Union || element == reflection::Union
-              || name == "child"))
+              || name.starts_with("child")))
         continue;
       if (kind == reflection::Union) {
         const auto member = pick(at + "#", 4);
@@ -522,7 +663,8 @@ class Generator {
           for (uint32_t i = 0; i < field->type()->fixed_length(); ++i)
             paths.push_back(at + "[" + std::to_string(i) + "]");
         else
-          paths = items(at, pick(at + "#", 12));
+          // Nested documents multiply, so keep their number small.
+          paths = items(at, pick(at + "#", name == "children" ? 3 : 12));
         out += name + ":[";
         for (const auto& item : paths)
           out += value(element, *field->type(), item, depth) + ",";
@@ -596,6 +738,7 @@ class Generator {
   const reflection::Schema& schema_;
   uint32_t seed_;
   bool revised_;
+  bool editable_;
 };
 
 TEST_F(DiffTest, RandomPairsRoundTrip) {
@@ -615,6 +758,36 @@ TEST_F(DiffTest, RandomPairsRoundTrip) {
   // Guard against a generator that stops producing useful pairs.
   EXPECT_GT(changed, 500);
   EXPECT_GT(changed - replacedRoot, 200);
+}
+
+// Applying a wrong edit makes diff fall back to replacing the root, so a round
+// trip alone would hide it. These documents never need that.
+TEST_F(DiffTest, RandomEditsNeverReplaceTheRoot) {
+  int nested = 0;
+  int inserted = 0;
+  int deleted = 0;
+  for (uint32_t seed = 0; seed < 300; ++seed) {
+    const auto& root = *schema_->root_table();
+    const auto a = Generator(*schema_, seed, false, true).table(root, "", 2);
+    const auto b = Generator(*schema_, seed, true, true).table(root, "", 2);
+    const auto text = roundTrip(a, b);
+    ASSERT_FALSE(HasFailure()) << "seed " << seed;
+    ASSERT_NE(text, "no text") << "seed " << seed;
+    inserted += text.contains("insert ");
+    deleted += text.contains("; delete ") && text.contains("];");
+    // A step through one element that ends at another.
+    for (auto at = text.find("children["); at != std::string::npos;
+         at = text.find("children[", at + 1)) {
+      const auto path = text.substr(at, text.find(' ', at) - at);
+      if (std::ranges::count(path, '[') > 1) {
+        ++nested;
+        break;
+      }
+    }
+  }
+  EXPECT_GT(inserted, 20);
+  EXPECT_GT(deleted, 20);
+  EXPECT_GT(nested, 5);
 }
 }  // namespace
 }  // namespace fbrequest

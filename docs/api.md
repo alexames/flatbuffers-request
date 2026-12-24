@@ -958,16 +958,21 @@ smaller request:
   by position.
 - A matched table is edited in place, so `put rows[3].score 5` can be the
   whole delta. An element that moved becomes a delete and an insert.
-- A vector that needs more than 32 operations is replaced whole.
+- A vector that needs more than 32 operations is replaced whole. So are
+  further vectors once a delta holds 128 operations inside vectors.
+- A union vector cannot be put whole. It is always edited by element, with up
+  to 256 operations. This also applies to a vector that is too large to
+  replace within the limits. Past that, or for a new union vector with no
+  elements, the delta replaces the enclosing table.
 
 Deltas can contain `insert`, which readers older than 0.7 refuse. Appending
 uses `put` instead.
 
 Some changes have to repeat values that did not change:
 
-- Requests cannot write a string or struct member of a union, an empty union
-  in a vector, a `vector64` or an array of structs on its own. When one of
-  these changes, the delta replaces the nearest table that contains it.
+- Requests cannot write a string or struct member of a union, a `vector64`
+  or an array of structs on its own. When one of these changes, the delta
+  replaces the nearest table that contains it.
 - When edits exceed a limit, such as the operation count, the delta replaces
   a larger part of the document instead.
 
@@ -976,8 +981,8 @@ path. It is valid, but it has no text form, so `describe` gives `InvalidPath`.
 
 ### When a diff fails
 
-`diff` applies the request to `before` and compares the result with `after`
-before returning it. It returns an error instead of a delta that gives
+`diff` applies any operations to `before` and compares the result with
+`after` before returning. It returns an error instead of a delta that gives
 anything else.
 
 - `Refused`: either document stores content that a faithful copy refuses, such
