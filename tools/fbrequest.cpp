@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
@@ -19,15 +18,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
+#include "ReadJson.hpp"
 #include "ReplaceFile.hpp"
 #include "cxxopts.hpp"
 #include "fbrequest/FlatbufferRequest.hpp"
-#include "flatbuffers/util.h"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -161,68 +158,30 @@ void setBinaryStdio() {
 #endif
 }
 
-// Stage a complete line so an invalid string never leaves partial JSON.
-bool appendValue(const fbrequest::ReadResult& result, reflection::BaseType type,
-                 std::string& out) {
-  return std::visit(
-      [&]<typename T>(T value) {
-        if constexpr (std::is_same_v<T, std::monostate>)
-          out += "null";
-        else if constexpr (std::is_same_v<T, bool>)
-          out += value ? "true" : "false";
-        else if constexpr (std::is_same_v<T, double>) {
-          if (!std::isfinite(value)) {
-            out += std::isnan(value) ? "\"nan\""
-                   : value < 0       ? "\"-inf\""
-                                     : "\"inf\"";
-          } else {
-            char buf[64];
-            const auto end = type == reflection::Float
-                                 ? std::to_chars(buf, buf + sizeof(buf),
-                                                 static_cast<float>(value),
-                                                 std::chars_format::general)
-                                 : std::to_chars(buf, buf + sizeof(buf), value,
-                                                 std::chars_format::general);
-            if (end.ec != std::errc{}) return false;
-            out.append(buf, end.ptr);
-          }
-        } else if constexpr (std::is_same_v<T, std::string_view>) {
-          return flatbuffers::EscapeString(value.data(), value.size(), &out,
-                                           false, false);
-        } else if constexpr (std::is_same_v<T, fbrequest::Sequence>) {
-          out += "{\"size\":" + std::to_string(value.size) + "}";
-        } else if constexpr (std::is_same_v<T, fbrequest::Object>) {
-          out += "{\"object\":\"" + value.definition->name()->str() + "\"}";
-        } else
-          out += std::to_string(value);
-        return true;
-      },
-      result.value);
-}
-
 int inspect(const reflection::Schema& schema, const Bytes& input,
-            std::string_view path, bool presenceOnly) {
+            std::string_view path, bool presenceOnly, size_t limit) {
+  const auto fail = [](const fbrequest::Error& error) {
+    report(error);
+    return kRuntimeError;
+  };
   auto resolved = fbrequest::resolvePath(schema, path);
-  if (!resolved) {
-    std::cerr << "fbrequest: " << fbrequest::toString(resolved.error()) << '\n';
-    return kRuntimeError;
-  }
+  if (!resolved) return fail(resolved.error());
   auto result = fbrequest::get(*resolved, input);
-  if (!result) {
-    std::cerr << "fbrequest: " << fbrequest::toString(result.error()) << '\n';
-    return kRuntimeError;
-  }
+  if (!result) return fail(result.error());
   std::string line = result->stored ? "true" : "false";
   if (!presenceOnly) {
-    line = "{\"stored\":" + line + ",\"value\":";
-    if (!appendValue(*result, resolved->type(), line)) {
-      std::cerr << "fbrequest: cannot represent value as JSON\n";
-      return kRuntimeError;
-    }
+    // Stage a complete line so a failure never leaves partial JSON.
+    fbrequest::cli::ReadJson json(limit);
+    auto tail = std::string("}");
     if (result->activeMember)
-      line +=
-          ",\"activeMember\":\"" + result->activeMember->name()->str() + "\"";
-    line += '}';
+      tail =
+          ",\"activeMember\":\"" + result->activeMember->name()->str() + "\"}";
+    auto status =
+        json.append("{\"stored\":" + line + ",\"value\":")
+            .and_then([&] { return json.append(*result, resolved->type()); })
+            .and_then([&] { return json.append(tail); });
+    if (!status) return fail(status.error());
+    line = json.text();
   }
   std::cout << line << '\n' << std::flush;
   if (!std::cout) {
@@ -246,7 +205,7 @@ int main(int argc, char** argv) {
     ("max-file-bytes", "Limit each file read, including the schema", cxxopts::value<std::string>(), "N")
     ("max-document-bytes", "Limit document bytes from stdin or file", cxxopts::value<std::string>(), "N")
     ("max-request-bytes", "Limit text and serialized request bytes", cxxopts::value<std::string>(), "N")
-    ("max-description-bytes", "Limit formatted description bytes before the newline", cxxopts::value<std::string>(), "N")
+    ("max-description-bytes", "Limit --describe text or --get JSON bytes before the newline", cxxopts::value<std::string>(), "N")
     ("max-output-bytes", "Limit binary output, including passthrough", cxxopts::value<std::string>(), "N")
     ("max-builder-bytes", "Limit live builder and offset storage for edits and descriptions", cxxopts::value<std::string>(), "N")
     ("bind", "Save a text request as a binary envelope with this schema ID",
@@ -361,7 +320,7 @@ int main(int argc, char** argv) {
   const auto budget = budgets(args);
   if (!budget || ((get || exists || describe) && args.count("max-output-bytes"))
       || ((get || exists || bind) && args.count("max-builder-bytes"))
-      || (!describe && args.count("max-description-bytes"))
+      || (!describe && !get && args.count("max-description-bytes"))
       || ((get || exists) && args.count("max-request-bytes"))
       || (requestOnly && args.count("max-document-bytes"))) {
     std::cerr << "fbrequest: invalid, repeated or inapplicable limit option\n";
@@ -398,7 +357,9 @@ int main(int argc, char** argv) {
       return kRuntimeError;
     }
     input = std::move(*read);
-    if (get || exists) return inspect(owner->schema(), *input, request, exists);
+    if (get || exists)
+      return inspect(owner->schema(), *input, request, exists,
+                     budget->limits.maxDescriptionBytes);
   }
 
   const auto parsed =

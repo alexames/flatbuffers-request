@@ -80,6 +80,10 @@ ordinal need not equal its position. The example uses an unsigned
 byte enum and checks the width before converting to the lookup key.
 An editor that permits unnamed ordinals can display the number itself.
 
+A row read from the list is itself a view. Call `get` on it to read its
+fields without composing a path for every cell, as `matchingRows` does. Compose
+a path when you need to edit.
+
 Keep the parent path when descending into a row. Append the member
 name, check ancestry, and reuse that parent for the breadcrumb and the
 patch scope. Use the document's schema and pass the resolved child to

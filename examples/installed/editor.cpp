@@ -42,11 +42,9 @@ std::optional<std::vector<std::string_view>> storedFields(DocumentView document,
     if (field->type()->base_type() == reflection::UType
         || field->type()->element() == reflection::UType)
       continue;
-    auto path = parent.append(field->name()->string_view());
-    if (!path) return {};
-    auto present = document.exists(*path);
-    if (!present) return {};
-    if (*present) names.push_back(field->name()->string_view());
+    auto value = object->get(*field);
+    if (!value) return {};
+    if (value->stored) names.push_back(field->name()->string_view());
   }
   return names;
 }
@@ -67,10 +65,11 @@ std::optional<std::vector<uint32_t>> matchingRows(DocumentView document,
     if (!field->key()) continue;
     std::vector<uint32_t> matches;
     for (uint32_t i = 0; i < sequence->size; ++i) {
-      auto path =
-          list.append("[" + std::to_string(i) + "]." + field->name()->str());
-      if (!path) return {};
-      auto item = document.get(*path);
+      // Read through the row instead of resolving a path for each one.
+      auto element = sequence->get(i);
+      auto* object = std::get_if<Object>(&element.value);
+      if (!object) return {};
+      auto item = object->get(*field);
       if (!item) return {};
       // An omitted integer key still has its declared default.
       auto* value = std::get_if<int64_t>(&item->value);

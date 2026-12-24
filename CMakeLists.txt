@@ -134,6 +134,7 @@ cpp_library(
             Request.cpp
             RequestApply.hpp
             Inspect.cpp
+            Reader.hpp
             SchemaBuffer.cpp
             SchemaPath.cpp
             SchemaPath.hpp
@@ -209,6 +210,7 @@ if(FBREQUEST_BUILD_TOOLS)
       SOURCE_DIR "tools"
       SOURCES
           "fbrequest.cpp"
+          "ReadJson.hpp"
           "ReplaceFile.hpp"
       DEPENDENCIES
           PRIVATE
@@ -243,7 +245,9 @@ if(FBREQUEST_BUILD_TESTS)
   )
 
   if(FBREQUEST_BUILD_TOOLS)
-    set(FBREQUEST_CLI_TEST_SOURCES tools/ReplaceFile.hpp test/ReplaceFileTest.cpp)
+    set(FBREQUEST_CLI_TEST_SOURCES
+        tools/ReadJson.hpp tools/ReplaceFile.hpp
+        test/ReadJsonTest.cpp test/ReplaceFileTest.cpp)
   endif()
 
   cpp_test(
