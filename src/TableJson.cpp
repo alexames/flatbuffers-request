@@ -198,34 +198,43 @@ bool loadSchema(flatbuffers::Parser& parser, const reflection::Schema& schema) {
   if (!end) return parser.Deserialize(&schema);
 
   // Placeholders satisfy the bounds check. They come first and shift the real
-  // enums, so every index has to be resolved again afterwards. No name in a
-  // schema or a request can match theirs.
+  // enums, so every index has to be resolved again afterwards. No compiled
+  // schema has names like theirs. A duplicate would be freed twice.
+  constexpr char kPlaceholder = '#';
   const auto added = end > enums ? end - enums : 0;
+  for (const auto* declared : *schema.enums())
+    if (declared->name()->string_view().starts_with(kPlaceholder)) return false;
   for (flatbuffers::uoffset_t i = 0; i < added; ++i)
-    parser.enums_.Add("#" + std::to_string(i), new flatbuffers::EnumDef);
+    parser.enums_.Add(kPlaceholder + std::to_string(i),
+                      new flatbuffers::EnumDef);
   if (!parser.Deserialize(&schema)) return false;
+
+  // False if the index is out of range.
+  const auto resolve = [&](const reflection::Type& type,
+                           flatbuffers::Type& loaded) {
+    if (type.index() < 0) return true;
+    const auto index = static_cast<flatbuffers::uoffset_t>(type.index());
+    const auto base = type.base_type();
+    const auto series = base == reflection::Vector
+                        || base == reflection::Vector64
+                        || base == reflection::Array;
+    const auto object = (series ? type.element() : base) == reflection::Obj;
+    if (index >= (object ? objects : enums)) return false;
+    loaded.struct_def = object ? parser.structs_.vec[index] : nullptr;
+    loaded.enum_def = object ? nullptr : parser.enums_.vec[added + index];
+    return true;
+  };
   for (flatbuffers::uoffset_t i = 0; i < objects; ++i) {
     const auto& fields = parser.structs_.vec[i]->fields;
-    for (const auto* field : *schema.objects()->Get(i)->fields()) {
-      const auto& type = *field->type();
-      if (type.index() < 0) continue;
-      const auto index = static_cast<size_t>(type.index());
-      auto& loaded = fields.Lookup(field->name()->str())->value.type;
-      if (type.base_type() == reflection::Obj
-          || type.element() == reflection::Obj) {
-        loaded.struct_def = parser.structs_.vec[index];
-        loaded.enum_def = nullptr;
-      } else {
-        loaded.enum_def = parser.enums_.vec[added + index];
-      }
-    }
+    for (const auto* field : *schema.objects()->Get(i)->fields())
+      if (!resolve(*field->type(),
+                   fields.Lookup(field->name()->str())->value.type))
+        return false;
   }
-  for (flatbuffers::uoffset_t i = 0; i < enums; ++i) {
-    const auto index = schema.enums()->Get(i)->underlying_type()->index();
-    if (index >= 0)
-      parser.enums_.vec[added + i]->underlying_type.enum_def =
-          parser.enums_.vec[added + static_cast<size_t>(index)];
-  }
+  for (flatbuffers::uoffset_t i = 0; i < enums; ++i)
+    if (!resolve(*schema.enums()->Get(i)->underlying_type(),
+                 parser.enums_.vec[added + i]->underlying_type))
+      return false;
   return true;
 }
 
@@ -239,7 +248,8 @@ void alignWideVector(flatbuffers::FieldDef& field) {
     align = new flatbuffers::Value;
     field.attributes.Add("force_align", align);
   }
-  if (flatbuffers::StringToInt(align->constant.c_str()) < kLengthSize)
+  // Base 0 accepts the hexadecimal values that the parser does.
+  if (flatbuffers::StringToInt(align->constant.c_str(), 0) < kLengthSize)
     align->constant = std::to_string(kLengthSize);
 }
 

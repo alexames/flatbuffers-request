@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -3977,10 +3978,29 @@ TEST(TableValues, WriteVectorsWithWideLengths) {
       empty.assign(builder.GetBufferPointer(),
                    builder.GetBufferPointer() + builder.GetSize());
     }
+    const auto joined = [](std::initializer_list<std::string_view> parts) {
+      std::string out;
+      for (const auto part : parts) out += part;
+      return out;
+    };
+    // A list of elements, numbered from 1 in place of each '#'.
+    const auto list = [](int size, std::string_view element) {
+      std::string out = "[";
+      for (int n = 1; n <= size; ++n) {
+        if (n > 1) out += ',';
+        for (const char c : element) {
+          if (c == '#')
+            out += std::to_string(n);
+          else
+            out += c;
+        }
+      }
+      return out + "]";
+    };
     // Write a value, read it back, and format it.
     const auto expectKept = [&](const std::string& path,
                                 const std::string& value) {
-      const auto line = "put " + path + " " + value;
+      const auto line = joined({"put ", path, " ", value});
       SCOPED_TRACE(line);
       const auto request = parse(schema, line);
       ASSERT_TRUE(request) << toString(request.error());
@@ -4006,34 +4026,22 @@ TEST(TableValues, WriteVectorsWithWideLengths) {
     expectKept("leaf", R"({"n":1,"color":4})");
     expectKept("item", R"({"text":"a","leaf":{"n":2,"color":0},"color":0,)"
                        R"("u_type":"Pair","u":{"x":1,"y":2}})");
-    for (const auto* field : {"bytes", "shorts", "longs", "lined"}) {
-      std::string elements;
-      for (int size = 0; size <= 17; ++size) {
-        if (size) elements += (size > 1 ? "," : "") + std::to_string(size);
-        expectKept("item", "{\"" + std::string(field) + "\":[" + elements
-                               + "],\"text\":\"b\"}");
-      }
-    }
+    for (int size = 0; size <= 17; ++size)
+      for (const auto* field : {"bytes", "shorts", "longs", "lined"})
+        expectKept("item", joined({"{\"", field, "\":", list(size, "#"),
+                                   ",\"text\":\"b\"}"}));
     expectKept("item", R"({"flags":[true,false,true]})");
     expectKept("item", R"({"floats":[0.5,-1.5,2.5]})");
-    std::string bytes;
-    std::string pairs;
-    std::string threes;
-    std::string blocks;
     for (int size = 0; size <= 9; ++size) {
-      const auto n = std::to_string(size);
-      if (size) {
-        const std::string comma = size > 1 ? "," : "";
-        bytes += comma + "{\"a\":" + n + "}";
-        pairs += comma + "{\"x\":" + n + ",\"y\":-" + n + "}";
-        threes += comma + "{\"color\":4,\"a\":" + n + ",\"b\":9}";
-        blocks += comma + "{\"v\":" + n + "}";
-      }
-      expectKept("item", "{\"single\":[" + bytes + "]}");
-      expectKept("item", "{\"pairs\":[" + pairs + "]}");
-      expectKept("item", "{\"blocks\":[" + blocks + "]}");
-      expectKept("items", "[{\"text\":\"c\"},{\"bytes\":[1],\"pairs\":[" + pairs
-                              + "],\"threes\":[" + threes + "]}]");
+      const auto pairs = list(size, R"({"x":#,"y":-#})");
+      const auto threes = list(size, R"({"color":4,"a":#,"b":9})");
+      expectKept("item",
+                 joined({"{\"single\":", list(size, R"({"a":#})"), "}"}));
+      expectKept("item", joined({"{\"pairs\":", pairs, "}"}));
+      expectKept("item",
+                 joined({"{\"blocks\":", list(size, R"({"v":#})"), "}"}));
+      expectKept("items", joined({R"([{"text":"c"},{"bytes":[1],"pairs":)",
+                                  pairs, ",\"threes\":", threes, "}]"}));
     }
     // Names still resolve to the right enum.
     EXPECT_TRUE(
@@ -4042,4 +4050,64 @@ TEST(TableValues, WriteVectorsWithWideLengths) {
     EXPECT_FALSE(parse(schema, "put item {pairs:[{z:1}]}"));
     EXPECT_FALSE(parse(schema, "put item {pairs:[1]}"));
   }
+}
+
+// Table values resolve type references in a schema with a vector64 of structs.
+// These references pass the checks in SchemaBuffer.
+TEST(TableValues, CheckTypeReferences) {
+  flatbuffers::Parser parser;
+  ASSERT_TRUE(parser.Parse(R"(
+    enum A0:byte { A } enum Color:byte { Red, Green = 4 }
+    struct First { a:int; } struct Pair { x:short; y:int; }
+    struct Zed { x:short; }
+    table Leaf { n:int = 3; }
+    table Root {
+      leaf:Leaf; ratio:float; color:Color; zeds:[Zed] (vector64); child:Root;
+    }
+    root_type Root;
+  )")) << parser.error_;
+  const auto serialized = [&] {
+    parser.Serialize();
+    return ByteBuffer(
+        parser.builder_.GetBufferPointer(),
+        parser.builder_.GetBufferPointer() + parser.builder_.GetSize());
+  };
+  const auto accepts = [](const ByteBuffer& bytes, const char* text) {
+    const auto schema = SchemaBuffer::fromBytes(bytes);
+    EXPECT_TRUE(schema) << toString(schema.error());
+    return schema && parse(schema->schema(), text).has_value();
+  };
+  constexpr auto kLeaf = "put leaf {n:1}";
+  constexpr auto kColor = "put child {color:Green}";
+  const auto original = serialized();
+  EXPECT_TRUE(accepts(original, kLeaf));
+  EXPECT_TRUE(accepts(original, kColor));
+
+  // A name that a placeholder could have.
+  auto bytes = original;
+  const auto* name =
+      reflection::GetSchema(bytes.data())->enums()->Get(0)->name();
+  ASSERT_EQ(name->string_view(), "A0");
+  *const_cast<char*>(name->c_str()) = '#';
+  EXPECT_FALSE(accepts(bytes, kLeaf));
+
+  // An element type means nothing on a scalar. Its index is still an enum's.
+  auto& fields = parser.structs_.Lookup("Root")->fields;
+  auto& color = fields.Lookup("color")->value.type;
+  color.element = flatbuffers::BASE_TYPE_STRUCT;
+  EXPECT_TRUE(accepts(serialized(), kColor));
+  color.element = flatbuffers::BASE_TYPE_NONE;
+
+  // An index past the enums, but within the placeholders that Zed's needs.
+  fields.Lookup("ratio")->value.type.enum_def = parser.enums_.vec[0];
+  bytes = serialized();
+  const auto* type = reflection::GetSchema(bytes.data())
+                         ->root_table()
+                         ->fields()
+                         ->LookupByKey("ratio")
+                         ->type();
+  ASSERT_TRUE(
+      reinterpret_cast<flatbuffers::Table*>(const_cast<reflection::Type*>(type))
+          ->SetField<int32_t>(reflection::Type::VT_INDEX, 3, -1));
+  EXPECT_FALSE(accepts(bytes, kLeaf));
 }
