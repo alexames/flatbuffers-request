@@ -24,7 +24,7 @@ endif()
 unset(_fbrequest_top_level)
 
 project(FlatbuffersRequest
-  VERSION 0.7.0
+  VERSION 0.8.0
   DESCRIPTION "Reflection-driven put/patch/delete requests for FlatBuffers"
   HOMEPAGE_URL "https://github.com/alexames/flatbuffers-request"
   LANGUAGES CXX)

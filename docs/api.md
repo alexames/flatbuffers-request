@@ -1001,6 +1001,13 @@ An edit can rebuild the document for each operation. A delta with hundreds of
 scattered changes to a large document is therefore slow to build and apply.
 Set `maxOperations` to get a replacement instead.
 
+## Migrating from 0.7
+
+Rebuild dependents and request version 0.8 in CMake. `Object` and `Sequence`
+can no longer be constructed by callers. `fbrequest --get` prints the contents
+of tables, structs, vectors and arrays instead of their type or size. The
+serialized request and replay envelope formats are unchanged.
+
 ## Migrating from 0.6
 
 Version 0.7 changes C++ interfaces. Rebuild dependents and request version
