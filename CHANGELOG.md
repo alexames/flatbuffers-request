@@ -14,8 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   table. See [the API guide](docs/api.md#read-tables-structs-and-vectors).
 
 - `diff(before, after)` builds a request that turns one document into another
-  of the same schema. See
-  [the API guide](docs/api.md#diffing-two-documents).
+  of the same schema. Vectors are edited by element where that is smaller.
+  See [the API guide](docs/api.md#diffing-two-documents).
 
 - `copyBuffer(object)` copies any table into its own finished buffer.
 

@@ -947,14 +947,27 @@ with no operations.
 ### What a delta contains
 
 Tables are compared field by field, and a changed struct writes only its
-changed members. A changed vector is replaced whole. A table below the root
-is also replaced whole if everything it stores changed.
+changed members. A table below the root is replaced whole if everything it
+stores changed.
+
+A changed vector is edited by element or replaced whole, whichever makes the
+smaller request:
+
+- Elements of a sorted keyed vector are matched by key. Equal keys match in
+  order. Other vectors are matched by content, and elements between matches
+  by position.
+- A matched table is edited in place, so `put rows[3].score 5` can be the
+  whole delta. An element that moved becomes a delete and an insert.
+- A vector that needs more than 32 operations is replaced whole.
+
+Deltas can contain `insert`, which readers older than 0.7 refuse. Appending
+uses `put` instead.
 
 Some changes have to repeat values that did not change:
 
-- Requests cannot write a string or struct member of a union, a `vector64`
-  or an array of structs on its own. When one of these changes, the delta
-  replaces the nearest table that contains it.
+- Requests cannot write a string or struct member of a union, an empty union
+  in a vector, a `vector64` or an array of structs on its own. When one of
+  these changes, the delta replaces the nearest table that contains it.
 - When edits exceed a limit, such as the operation count, the delta replaces
   a larger part of the document instead.
 

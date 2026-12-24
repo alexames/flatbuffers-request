@@ -27,6 +27,10 @@ struct DiffOptions {
 // 0.0 differs from -0.0. NaNs compare by sign and payload, but a signaling
 // float32 NaN equals its quiet form.
 //
+// A vector is edited by element where that makes a smaller request than
+// replacing it. The request can then contain Insert, which readers older than
+// 0.7 refuse.
+//
 // The request is applied to `before` and compared with `after` before it is
 // returned. An edit can rebuild the document once per operation, so many small
 // changes to a large document are slow. Failures:

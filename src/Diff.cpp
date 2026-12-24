@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -14,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "Alignment.hpp"
 #include "PatchRequest.hpp"
 #include "PayloadPolicy.hpp"
 #include "Reader.hpp"
@@ -64,12 +66,56 @@ class Comparison {
     });
   }
 
+  // A digest of the contents, equal for values that compare equal. Charged
+  // like a comparison.
+  uint64_t digest(const ReadResult& value) {
+    uint64_t hash = value.activeMember
+                        ? static_cast<uint64_t>(value.activeMember->value())
+                        : 0;
+    if (!value.stored) {
+      charge(1);
+      return hash;
+    }
+    std::visit(
+        [&](const auto& item) {
+          using T = std::decay_t<decltype(item)>;
+          if constexpr (std::is_same_v<T, Object>) {
+            if (!chargeTable(*item.definition)) return;
+            for (const auto* field : *item.definition->fields()) {
+              if (isDiscriminant(field)) continue;
+              const auto member = Reader::field(item, *field);
+              if (!member.stored) continue;
+              mix(hash, field->offset());
+              mix(hash, digest(member));
+            }
+          } else if constexpr (std::is_same_v<T, Sequence>) {
+            mix(hash, item.size);
+            for (uint64_t i = 0; i < item.size && !exceeded_; ++i)
+              mix(hash, digest(item.get(i)));
+          } else if constexpr (std::is_same_v<T, std::string_view>) {
+            if (charge(item.size() + 1))
+              mix(hash, std::hash<std::string_view>{}(item));
+          } else if constexpr (std::is_same_v<T, double>) {
+            if (charge(1)) mix(hash, std::bit_cast<uint64_t>(item));
+          } else if constexpr (std::is_integral_v<T>) {
+            if (charge(1)) mix(hash, static_cast<uint64_t>(item));
+          }
+        },
+        value.value);
+    return hash;
+  }
+
   // Visiting a table costs at least its stored vtable offset.
   bool chargeTable(const reflection::Object& type) {
     return type.is_struct() || charge(sizeof(flatbuffers::soffset_t));
   }
 
  private:
+  static void mix(uint64_t& hash, uint64_t value) {
+    hash = (hash ^ value) * 0x9e3779b97f4a7c15U;
+    hash ^= hash >> 32U;
+  }
+
   bool charge(size_t bytes) {
     exceeded_ |= bytes > remaining_;
     if (exceeded_) return false;
@@ -106,13 +152,23 @@ class Comparison {
   bool exceeded_ = false;
 };
 
+// The most operations to spend on one vector. Applying an operation can
+// rebuild the document, so more would cost far more than a replacement.
+constexpr uint32_t kMaxElementEdits = 32;
+
+// Editing by element compares nested vectors again at every level, and
+// aligning them reads them once more.
+constexpr size_t kElementWork = 8;
+
 class Differ {
  public:
   Differ(const reflection::Schema& schema, const Limits& limits)
       : schema_(schema),
         limits_(limits),
         remaining_(limits),
-        compare_(limits.maxOutputBytes) {}
+        compare_(limits.maxOutputBytes <= SIZE_MAX / kElementWork
+                     ? limits.maxOutputBytes * kElementWork
+                     : SIZE_MAX) {}
 
   std::expected<Request, Error> run(DocumentView before, DocumentView after) {
     if (auto error = detail::chargeOperation(remaining_, 0, 1, 0))
@@ -130,8 +186,6 @@ class Differ {
       return std::unexpected(std::move(error));
     }
     const auto changed = table(old, root);
-    if (!changed && compare_.exceeded())
-      return std::unexpected(changed.error());
     std::optional<Error> failure;
     if (!changed) {
       failure = changed.error();
@@ -140,12 +194,12 @@ class Differ {
           updates_.empty()
               ? detail::finishPatch({}, updates_, limits_.maxRequestBytes)
               : finish(before, after);
-      if (request || request.error().code != ErrorCode::ResourceLimit)
-        return request;
+      if (request) return request;
       failure = std::move(request.error());
     }
     // Replacing the root takes a single operation, so it can fit in limits
-    // that the edits exceed.
+    // that the edits exceed. It also keeps every element at its own path,
+    // which lets an edit accept unsorted keys that did not change.
     updates_.clear();
     remaining_ = limits_;
     --remaining_.maxOperations;
@@ -210,9 +264,10 @@ class Differ {
     return add(std::move(update), 0);
   }
 
+  template <class Write = wire::PutT>
   Status put(ByteBuffer payload) {
     const auto size = payload.size();
-    wire::PutT operation;
+    Write operation;
     operation.offsets = path_;
     operation.payload = std::move(payload);
     wire::OperationUnion update;
@@ -227,10 +282,11 @@ class Differ {
   }
 
   // Put a whole table. An empty path replaces the root.
+  template <class Write = wire::PutT>
   Status replace(const Object& object) {
     auto bytes = copy(object);
     if (!bytes) return std::unexpected(std::move(bytes.error()));
-    return put(std::move(*bytes));
+    return put<Write>(std::move(*bytes));
   }
 
   // Encode a value for a put. With `old`, encode only the struct members that
@@ -299,8 +355,11 @@ class Differ {
   }
 
   // Put a value other than a table or union.
+  template <class Write = wire::PutT>
   Status putValue(const ReadResult& value, const ReadResult* old) {
-    const auto destination = target(Operation::Put);
+    constexpr auto inserting = std::is_same_v<Write, wire::InsertT>;
+    const auto destination =
+        target(inserting ? Operation::Insert : Operation::Put);
     if (!destination) return Change::Unsupported;
     flexbuffers::Builder flex;
     const auto encoded = encode(flex, value, old);
@@ -310,9 +369,9 @@ class Differ {
     const auto root = detail::verifiedFlex(flex.GetBuffer());
     if (!root
         || (destination->payloadKind() == detail::PayloadKind::Flex
-            && !detail::valueFits(schema_, *destination, *root, false)))
+            && !detail::valueFits(schema_, *destination, *root, inserting)))
       return Change::Unsupported;
-    return put(flex.GetBuffer());
+    return put<Write>(flex.GetBuffer());
   }
 
   // Record the changed fields of a table. Leaves no updates unless it returns
@@ -372,6 +431,8 @@ class Differ {
     if (same) return Change::None;
     // Requests can name only the table members of a union.
     if (after.activeMember) return Change::Unsupported;
+    if (std::holds_alternative<Sequence>(after.value))
+      return changeVector(before, after);
     auto status = putValue(after, before.stored ? &before : nullptr);
     // A changed struct can keep some members.
     if (status && *status == Change::Whole && object && before.stored)
@@ -396,16 +457,206 @@ class Differ {
     }
     if (!target(Operation::Put)) return edited;
     const auto left = std::exchange(remaining_, budget);
-    const auto tail = updates_.begin() + static_cast<std::ptrdiff_t>(first);
-    std::vector<wire::OperationUnion> edits(
-        std::make_move_iterator(tail), std::make_move_iterator(updates_.end()));
-    updates_.resize(first);
+    auto edits = takeUpdates(first);
     auto replaced = replace(after);
     if (replaced || (before && !edited)) return replaced ? replaced : edited;
     if (edits.empty()) return replaced;
     std::ranges::move(edits, std::back_inserter(updates_));
     remaining_ = left;
     return edited;
+  }
+
+  // Record how a vector changes, by element or whole, whichever is smaller.
+  Status changeVector(const ReadResult& before, const ReadResult& after) {
+    const auto& items = std::get<Sequence>(after.value);
+    const auto* old = std::get_if<Sequence>(&before.value);
+    if (items.type().base_type() == reflection::Array)
+      return Change::Unsupported;
+    // A vector that is new or becomes empty has no elements to keep. Requests
+    // can still build a union vector only by element.
+    const auto unions = items.type().element() == reflection::Union;
+    if (unions ? !old && !items.size : !old || !old->size || !items.size)
+      return putValue(after, nullptr);
+
+    const auto first = updates_.size();
+    const auto budget = remaining_;
+    // Leave operations for the fields that follow.
+    remaining_.maxOperations =
+        std::min<size_t>(kMaxElementEdits, budget.maxOperations / 2);
+    const auto edited = elements(old, items);
+    if (compare_.exceeded())
+      return fail({ErrorCode::ResourceLimit, kCompareLimit});
+    auto left = std::exchange(remaining_, budget);
+    auto edits = takeUpdates(first);
+    left.maxOperations = budget.maxOperations - edits.size();
+    const auto size = wireSize(edits);
+    if (!edited || *edited == Change::Unsupported)
+      return putValue(after, nullptr);
+    // A list needs at least a byte per element, so a shorter edit always wins.
+    if (size > items.size) {
+      auto whole = putValue(after, nullptr);
+      if (whole && *whole == Change::Whole
+          && wireSize(std::span(updates_).subspan(first)) <= size)
+        return whole;
+      updates_.resize(first);
+    }
+    std::ranges::move(edits, std::back_inserter(updates_));
+    remaining_ = left;
+    return Change::Part;
+  }
+
+  // Removes and returns the updates added since there were `first`.
+  std::vector<wire::OperationUnion> takeUpdates(size_t first) {
+    const auto tail = updates_.begin() + static_cast<std::ptrdiff_t>(first);
+    std::vector<wire::OperationUnion> result(
+        std::make_move_iterator(tail), std::make_move_iterator(updates_.end()));
+    updates_.resize(first);
+    return result;
+  }
+
+  // Roughly what the operations add to a request.
+  static size_t wireSize(std::span<const wire::OperationUnion> updates) {
+    constexpr size_t kTables = 24;
+    size_t size = 0;
+    for (const auto& update : updates) {
+      size += kTables;
+      const auto write = [&](const auto* operation) {
+        if (operation)
+          size += operation->payload.size() + operation->offsets.size() * 4;
+      };
+      write(update.AsPut());
+      write(update.AsInsert());
+      if (const auto* removed = update.AsDelete())
+        size += removed->offsets.size() * 4;
+    }
+    return size;
+  }
+
+  // Edit a vector from front to back. Everything before the current index is
+  // already final, so indices into the new vector are also the ones each
+  // operation sees.
+  Status elements(const Sequence* before, const Sequence& after) {
+    const auto oldSize = before ? before->size : 0;
+    if (oldSize > UINT32_MAX || after.size > UINT32_MAX)
+      return Change::Unsupported;
+    const auto count = static_cast<uint32_t>(oldSize);
+    const auto newCount = static_cast<uint32_t>(after.size);
+    detail::Alignment pairs;
+    if (before) pairs = align(*before, after);
+    if (compare_.exceeded()
+        || uint64_t{count} + newCount - 2 * pairs.size() > kMaxElementEdits)
+      return Change::Unsupported;
+    pairs.emplace_back(count, newCount);
+    uint32_t i = 0;
+    uint32_t j = 0;
+    for (const auto& [oldIndex, newIndex] : pairs) {
+      for (; i < oldIndex; ++i) {
+        auto status = at(j, [&] { return remove(); });
+        if (!status || *status == Change::Unsupported) return status;
+      }
+      for (; j < newIndex; ++j) {
+        auto status = at(j, [&] { return add(after.get(j), i < count); });
+        if (!status || *status == Change::Unsupported) return status;
+      }
+      if (i == count || j == newCount) break;
+      auto status =
+          at(j, [&] { return element(before->get(i), after.get(j)); });
+      if (!status || *status == Change::Unsupported) return status;
+      ++i;
+      ++j;
+    }
+    return Change::Part;
+  }
+
+  Status element(const ReadResult& before, const ReadResult& after) {
+    // Requests cannot clear an element of a union vector.
+    if (!after.stored)
+      return !before.stored && before.activeMember == after.activeMember
+                 ? Change::None
+                 : Change::Unsupported;
+    return change(before, after);
+  }
+
+  // Add an element. At the end, a put does the same as an insert and works
+  // with older readers.
+  Status add(const ReadResult& value, bool shifts) {
+    if (!value.stored) return Change::Unsupported;
+    const auto* object = std::get_if<Object>(&value.value);
+    const auto table = object && !object->definition->is_struct();
+    if (value.activeMember) {
+      if (!table) return Change::Unsupported;
+      path_.push_back(static_cast<uint32_t>(value.activeMember->value()));
+    }
+    auto status = [&]() -> Status {
+      if (!table)
+        return shifts ? putValue<wire::InsertT>(value, nullptr)
+                      : putValue(value, nullptr);
+      if (!target(shifts ? Operation::Insert : Operation::Put))
+        return Change::Unsupported;
+      return shifts ? replace<wire::InsertT>(*object) : replace(*object);
+    }();
+    if (value.activeMember) path_.pop_back();
+    return status;
+  }
+
+  detail::Alignment align(const Sequence& before, const Sequence& after) {
+    if (auto keyed = alignKeys(before, after)) return std::move(*keyed);
+    const auto digests = [&](const Sequence& items) {
+      std::vector<uint64_t> result;
+      result.reserve(items.size);
+      for (uint64_t i = 0; i < items.size && !compare_.exceeded(); ++i)
+        result.push_back(compare_.digest(items.get(i)));
+      return result;
+    };
+    const auto a = digests(before);
+    const auto b = digests(after);
+    if (compare_.exceeded()) return {};
+    return detail::alignSequences(a, b, kMaxElementEdits);
+  }
+
+  static const reflection::Field* keyField(const Sequence& items) {
+    const auto first = items.get(0);
+    const auto* object = std::get_if<Object>(&first.value);
+    if (!object || first.activeMember) return nullptr;
+    for (const auto* field : *object->definition->fields())
+      if (field->key()) return field;
+    return nullptr;
+  }
+
+  // The keys of a vector, or nothing if they are out of order.
+  static std::optional<std::vector<ReadResult>> sortedKeys(
+      const Sequence& items, const reflection::Field& field) {
+    std::vector<ReadResult> keys;
+    keys.reserve(items.size);
+    for (uint64_t i = 0; i < items.size; ++i) {
+      const auto item = items.get(i);
+      auto key = Reader::field(std::get<Object>(item.value), field);
+      if (!ordered(keys.empty() ? key : keys.back(), key)) return std::nullopt;
+      keys.push_back(key);
+    }
+    return keys;
+  }
+
+  // Pair elements with equal keys. Duplicates pair in order.
+  static std::optional<detail::Alignment> alignKeys(const Sequence& before,
+                                                    const Sequence& after) {
+    const auto* field = keyField(before);
+    if (!field || !after.size) return std::nullopt;
+    const auto a = sortedKeys(before, *field);
+    const auto b = a ? sortedKeys(after, *field) : std::nullopt;
+    if (!b) return std::nullopt;
+    detail::Alignment pairs;
+    size_t i = 0;
+    size_t j = 0;
+    while (i < a->size() && j < b->size()) {
+      const auto notAfter = ordered((*a)[i], (*b)[j]);
+      const auto notBefore = ordered((*b)[j], (*a)[i]);
+      if (notAfter && notBefore)
+        pairs.emplace_back(static_cast<uint32_t>(i), static_cast<uint32_t>(j));
+      if (notAfter) ++i;
+      if (notBefore) ++j;
+    }
+    return pairs;
   }
 
   // Serialize the updates, and apply them to be certain that they give the

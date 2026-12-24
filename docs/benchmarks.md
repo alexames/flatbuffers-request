@@ -454,3 +454,45 @@ document under the external builder budget.
 | 4 KiB | checked | 5.21 | 2.32 | 12,492 | 0 |
 | 1 MiB | apply | 1,045.89 | 298.66 | 3,145,932 | 0 |
 | 1 MiB | checked | 1,311.26 | 615.16 | 3,145,932 | 0 |
+
+## Diffing vectors
+
+`DiffBenchmark` compares editing a vector by element with replacing it.
+Build it as described under [Patch benchmark](#patch-benchmark). Each vector
+has 10,000 elements: integers, short strings or keyed three-field tables.
+Changes are spread evenly. These are medians of 5 to 101 runs on Windows x64,
+MSVC 19.44 Release. Sizes are in bytes and times in milliseconds. A diff
+includes one trial edit and the comparison with the result.
+
+| Vector | Elements | Delta | Replacement | Diff | Apply delta | Apply replacement |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| numbers | 1 changed | 112 | 50,112 | 1.50 | 0.05 | 0.50 |
+| numbers | 8 changed | 372 | 50,112 | 1.35 | 0.04 | 0.48 |
+| numbers | 32 changed | 1,280 | 50,112 | 1.36 | 0.03 | 0.46 |
+| numbers | 64 changed | 50,112 | 50,112 | 2.33 | 0.40 | 0.43 |
+| numbers | 1 inserted | 112 | 50,120 | 1.26 | 0.01 | 0.52 |
+| numbers | 8 inserted | 372 | 50,152 | 1.20 | 0.03 | 0.40 |
+| numbers | 32 inserted | 1,280 | 50,272 | 1.37 | 0.20 | 0.47 |
+| numbers | 64 inserted | 50,432 | 50,432 | 1.89 | 0.40 | 0.40 |
+| names | 1 changed | 124 | 167,336 | 2.69 | 0.51 | 1.24 |
+| names | 8 changed | 464 | 167,336 | 4.31 | 2.28 | 1.28 |
+| names | 32 changed | 1,640 | 167,336 | 9.97 | 7.79 | 1.32 |
+| names | 64 changed | 167,336 | 167,336 | 4.47 | 1.24 | 1.30 |
+| names | 1 inserted | 124 | 167,356 | 2.45 | 0.48 | 1.13 |
+| names | 8 inserted | 464 | 167,468 | 4.08 | 2.23 | 1.29 |
+| names | 32 inserted | 1,640 | 167,872 | 9.33 | 7.64 | 1.22 |
+| names | 64 inserted | 168,404 | 168,404 | 3.70 | 1.19 | 1.17 |
+| rows | 1 changed | 116 | 700,104 | 13.09 | 5.94 | 7.96 |
+| rows | 8 changed | 404 | 700,104 | 29.79 | 24.60 | 7.13 |
+| rows | 32 changed | 1,408 | 700,104 | 92.90 | 86.11 | 7.99 |
+| rows | 64 changed | 700,104 | 700,104 | 19.65 | 7.44 | 7.44 |
+| rows | 1 inserted | 172 | 700,180 | 12.24 | 6.01 | 7.58 |
+| rows | 8 inserted | 848 | 700,664 | 31.51 | 25.04 | 7.77 |
+| rows | 32 inserted | 3,176 | 702,344 | 92.36 | 83.35 | 7.82 |
+| rows | 64 inserted | 704,584 | 704,584 | 17.31 | 8.43 | 7.67 |
+
+Element edits make far smaller requests. Past the first few changes to
+strings or tables they are slower to apply, because each operation rebuilds
+the document. The limit of 32 operations for each vector caps that cost at
+about 11 times a replacement in these runs. With 64 changes, the delta is
+the replacement.

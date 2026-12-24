@@ -198,6 +198,138 @@ TEST_F(DiffTest, ReplacesTheNearestTableWhenNoFieldEditExists) {
             "patch {put polygon {\"id\":2}}");
 }
 
+TEST_F(DiffTest, EditsVectorsByElement) {
+  const auto change = [&](const std::string& from, const std::string& to) {
+    // Extra elements make a replacement larger than any of these edits.
+    std::string rest;
+    for (int i = 0; i < 100; ++i) rest += "," + std::to_string(100000 + i);
+    return roundTrip("{numbers:[" + from + rest + "]}",
+                     "{numbers:[" + to + rest + "]}");
+  };
+  EXPECT_EQ(change("1,2,3", "1,9,3"), "patch {put numbers[1] 9}");
+  EXPECT_EQ(change("1,2,3", "1,3"), "patch {delete numbers[1]}");
+  EXPECT_EQ(change("1,3", "1,2,3"), "patch {insert numbers[1] 2}");
+  // Later indices count the earlier insertion and deletion. A move is a
+  // deletion and an insertion.
+  EXPECT_EQ(change("1,2,3,4,5", "9,1,3,4,6"),
+            "patch {insert numbers[0] 9; delete numbers[2]; "
+            "put numbers[4] 6}");
+  EXPECT_EQ(change("1,2,3,4", "2,3,4,1"),
+            "patch {delete numbers[0]; insert numbers[3] 1}");
+  // Appending does not need insert, which older readers lack.
+  const std::string many(200, 'x');
+  EXPECT_EQ(roundTrip("{names:[\"" + many + "\"]}",
+                      "{names:[\"" + many + "\",\"a\",\"b\"]}"),
+            "patch {put names[1] \"a\"; put names[2] \"b\"}");
+  // The smaller form wins.
+  EXPECT_EQ(roundTrip("{numbers:[1,2]}", "{numbers:[3,4]}"),
+            "patch {put numbers [3,4]}");
+  EXPECT_EQ(roundTrip("{numbers:[1,2]}", "{numbers:[]}"),
+            "patch {put numbers []}");
+}
+
+TEST_F(DiffTest, EditsInsideElements) {
+  const std::string text(200, 'x');
+  const auto leaves = [&](const std::string& n) {
+    return "{leaves:[{n:1,text:\"" + text + "\"},{n:" + n + ",text:\"" + text
+           + "\"}]}";
+  };
+  EXPECT_EQ(roundTrip(leaves("4"), leaves("5")), "patch {put leaves[1].n 5}");
+  const auto shapes = [](const std::string& y) {
+    std::string out = "{shapes:[";
+    for (int i = 0; i < 9; ++i)
+      out += "{at:{x:" + std::to_string(i) + ",y:2},ids:[1,2,3]},";
+    return out + "{at:{x:9,y:" + y + "},ids:[1,2,3]}]}";
+  };
+  EXPECT_EQ(roundTrip(shapes("4"), shapes("5")),
+            "patch {put shapes[9] {\"at\":{\"y\":5}}}");
+}
+
+TEST_F(DiffTest, MatchesKeyedElementsByKey) {
+  const std::string text(100, 'x');
+  const auto row = [&](int id, const std::string& value) {
+    return "{id:" + std::to_string(id) + ",value:\"" + value + "\"},";
+  };
+  const auto table = [](const std::string& rows) {
+    return "{keyed:[" + rows + "]}";
+  };
+  // Every value changes too, so only keys identify the elements.
+  EXPECT_EQ(
+      roundTrip(table(row(1, text) + row(2, "a") + row(4, "b") + row(5, text)),
+                table(row(1, text) + row(3, "") + row(4, "c") + row(5, text))),
+      "patch {delete keyed[1]; insert keyed[1] "
+      "{\"id\":3,\"value\":\"\"}; put keyed[2].value \"c\"}");
+  // Equal keys pair in order. Parsing could reorder them.
+  EXPECT_EQ(roundTrip(unsortedDocument(
+                          table(row(1, text) + row(1, "a") + row(1, "b"))),
+                      unsortedDocument(table(row(1, text) + row(1, "c")))),
+            "patch {put keyed[1].value \"c\"; delete keyed[2]}");
+  // An omitted key reads as its default.
+  roundTrip(table("{value:\"" + text + "\"}," + row(2, text)),
+            table("{value:\"" + text + "\"}," + row(1, "a") + row(2, text)));
+}
+
+TEST_F(DiffTest, EditsUnionVectors) {
+  EXPECT_EQ(roundTrip("{us_type:[\"Leaf\",\"Text\",\"Leaf\"],"
+                      "us:[{n:1},\"a\",{n:2}]}",
+                      "{us_type:[\"Leaf\",\"Text\",\"Other\"],"
+                      "us:[{n:5},\"a\",{n:2}]}"),
+            "patch {put us[0].Leaf.n 5; put us[2].Other {\"n\":2}}");
+  EXPECT_EQ(roundTrip("{us_type:[\"Text\",\"Leaf\"],us:[\"a\",{n:1}]}",
+                      "{us_type:[\"Other\",\"Leaf\"],us:[{n:4},{n:1}]}"),
+            "patch {put us[0].Other {\"n\":4}}");
+  EXPECT_EQ(roundTrip("{us_type:[\"Leaf\",\"Text\"],us:[{n:1},\"a\"]}",
+                      "{us_type:[\"Text\"],us:[\"a\"]}"),
+            "patch {delete us[0]}");
+  EXPECT_EQ(roundTrip("{}", "{us_type:[\"Leaf\"],us:[{n:1}]}"),
+            "patch {put us[0].Leaf {\"n\":1}}");
+  roundTrip("{us_type:[\"Text\"],us:[\"a\"]}", "{us_type:[],us:[]}");
+  roundTrip("{}", "{us_type:[],us:[]}");
+}
+
+TEST_F(DiffTest, ReplacesAVectorWithManyChanges) {
+  const auto numbers = [](int changed) {
+    std::string out = "{numbers:[";
+    for (int i = 0; i < 1000; ++i)
+      out += std::to_string((i % 20 == 0 && i / 20 < changed ? 2000 : 1000) + i)
+             + ",";
+    return out + "]}";
+  };
+  EXPECT_TRUE(roundTrip(numbers(0), numbers(32))
+                  .starts_with("patch {put numbers[0] 2000; "));
+  EXPECT_TRUE(roundTrip(numbers(0), numbers(33))
+                  .starts_with("patch {put numbers [2000,1001,"));
+}
+
+TEST_F(DiffTest, FallsBackToReplacementAtLimits) {
+  std::string before;
+  std::string after;
+  for (int i = 0; i < 400; ++i) {
+    before += std::to_string(1000 + i) + ",";
+    after += std::to_string((i % 2 ? 1000 : 2000) + i) + ",";
+  }
+  const auto a = document("{n:1,numbers:[" + before + "]}");
+  const auto b = document("{n:2,numbers:[" + after + "]}");
+  DiffOptions options;
+  options.limits.maxOperations = 3;
+  const auto delta = diff(*schema_, a, b, options);
+  ASSERT_TRUE(delta);
+  EXPECT_TRUE(edit(*schema_, a, delta->view()));
+  // Reaching a limit in one vector leaves operations for the next field.
+  options.limits.maxOperations = 40;
+  const auto full = diff(*schema_, a, b, options);
+  ASSERT_TRUE(full);
+  EXPECT_TRUE(describe(*schema_, full->view())
+                  ->format()
+                  .starts_with("patch {put n 2; put numbers [2000,"));
+  // A path to an element is longer than one to its vector.
+  const auto c = document("{names:[\"" + std::string(200, 'x') + "\",\"a\"]}");
+  const auto d = document("{names:[\"" + std::string(200, 'x') + "\",\"b\"]}");
+  options = {};
+  options.limits.maxPathDepth = 1;
+  EXPECT_TRUE(diff(*schema_, c, d, options));
+}
+
 TEST_F(DiffTest, KeepsRequiredFieldsAtEveryStep) {
   EXPECT_EQ(roundTrip("{}", "{strict:{name:\"a\"}}"),
             "patch {put strict {\"name\":\"a\"}}");
@@ -377,8 +509,7 @@ class Generator {
       } else if (element == reflection::Union) {
         std::string types;
         std::string values;
-        for (uint32_t i = 0; i < pick(at + "#", 4); ++i) {
-          const auto item = at + "[" + std::to_string(i) + "]";
+        for (const auto& item : items(at, pick(at + "#", 4))) {
           const auto member = pick(item + "#", 4);
           types += std::string("\"") + kMembers[member] + "\",";
           values += unionValue(member, item, depth) + ",";
@@ -386,14 +517,15 @@ class Generator {
         out.append(name).append("_type:[").append(types).append("],");
         out.append(name).append(":[").append(values).append("],");
       } else if (element != reflection::None) {
-        const auto size = kind == reflection::Array
-                              ? uint32_t{field->type()->fixed_length()}
-                              : pick(at + "#", 5);
+        std::vector<std::string> paths;
+        if (kind == reflection::Array)
+          for (uint32_t i = 0; i < field->type()->fixed_length(); ++i)
+            paths.push_back(at + "[" + std::to_string(i) + "]");
+        else
+          paths = items(at, pick(at + "#", 12));
         out += name + ":[";
-        for (uint32_t i = 0; i < size; ++i)
-          out += value(element, *field->type(),
-                       at + "[" + std::to_string(i) + "]", depth)
-                 + ",";
+        for (const auto& item : paths)
+          out += value(element, *field->type(), item, depth) + ",";
         out += "],";
       } else {
         out += name + ":" + value(kind, *field->type(), at, depth) + ",";
@@ -404,6 +536,22 @@ class Generator {
   }
 
  private:
+  // A path for each element. A revision keeps an element's path when it
+  // removes, adds or moves others, so most of its contents stay the same.
+  std::vector<std::string> items(const std::string& path, uint32_t size) const {
+    std::vector<std::string> result;
+    for (uint32_t i = 0; i < size; ++i) {
+      const auto item = path + "[" + std::to_string(i) + "]";
+      const auto change = revised_ ? pick(item + "!", 12) : 11;
+      if (change == 0) continue;
+      if (change == 1) result.push_back(item + "+");
+      result.push_back(item);
+      if (change == 2 && result.size() > 1)
+        std::swap(result.back(), result[result.size() - 2]);
+    }
+    return result;
+  }
+
   static constexpr const char* kMembers[] = {"Leaf", "Shape", "Text", "Other"};
 
   uint32_t pick(const std::string& path, uint32_t count) const {
