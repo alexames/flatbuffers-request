@@ -177,8 +177,8 @@ cmake --build build --config Debug --parallel
 cmake --build build --config Release --target targets_audit
 ```
 
-**Test.** Run the whole suite in both configurations. Run the GoogleTest binary directly,
-since CMake 3.31.0 can register its tests twice, and the CLI cases through CTest.
+**Test.** Run the whole suite in both configurations. The GoogleTest binary runs all of its
+tests at once, and CTest runs the CLI cases.
 
 ```sh
 ./build/_tests/FlatbufferRequestTest/Release/FlatbufferRequestTest.exe --gtest_brief=1

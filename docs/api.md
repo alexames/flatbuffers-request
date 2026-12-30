@@ -35,7 +35,7 @@ schema alive throughout all operations and borrows.
 The supported CMake targets are static archives. Link
 `FlatbuffersRequest::FlatbuffersRequest` to receive the generated request
 schema and FlatBuffers dependencies. The manifest requires FlatBuffers
-25.12.19 or later and Targets 0.15 or later. Use matching `flatc` and
+25.12.19 or later and Targets 0.16.1 or later. Use matching `flatc` and
 FlatBuffers headers. Generated wire types appear in public signatures.
 Rebuild consumers with compatible compiler, standard library and generated
 headers when upgrading. Wire compatibility is a separate contract.

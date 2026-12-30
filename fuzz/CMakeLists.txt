@@ -9,17 +9,17 @@ endif()
 
 foreach(target fbrequest_fuzz_parse fbrequest_fuzz_apply)
   string(REPLACE "fbrequest_fuzz_" "fuzz_" source "${target}")
-  set(schema_definition)
+  set(schema_definition "")
   if(target STREQUAL "fbrequest_fuzz_apply")
-    set(schema_definition DEFINITIONS PRIVATE
+    set(schema_definition
         FBREQUEST_FUZZ_SCHEMA="${PROJECT_SOURCE_DIR}/test/test_schema.fbs")
   endif()
   cpp_binary(
       TARGET ${target}
       SOURCES "${source}.cpp"
-      ${schema_definition}
-      DEPENDENCIES PRIVATE FlatbuffersRequest RequestSchemas flatbuffers::flatbuffers
-      COPTS PRIVATE -fsanitize=fuzzer
-      LINKOPTS PRIVATE -fsanitize=fuzzer
+      DEFINITIONS ${schema_definition}
+      DEPENDENCIES FlatbuffersRequest RequestSchemas flatbuffers::flatbuffers
+      COPTS -fsanitize=fuzzer
+      LINKOPTS -fsanitize=fuzzer
   )
 endforeach()

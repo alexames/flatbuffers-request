@@ -39,26 +39,14 @@ option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL}
 # ---------------------------------------------------------------------------
 # Build helpers (Bazel-style targets library) + dependencies
 # ---------------------------------------------------------------------------
-# Targets 0.15 enables IDE folders globally when loading its C++ rules.
-if(NOT PROJECT_IS_TOP_LEVEL)
-  get_property(_fbrequest_parent_folders GLOBAL PROPERTY USE_FOLDERS)
-endif()
-find_package(Targets 0.15.0 CONFIG REQUIRED)
-include(Targets)
-
-set(_fbrequest_defaults CXX_STANDARD 23)
-if(PROJECT_IS_TOP_LEVEL)
-  list(APPEND _fbrequest_defaults IDE_FOLDERS COMPILE_COMMANDS)
-else()
-  set_property(GLOBAL PROPERTY USE_FOLDERS ${_fbrequest_parent_folders})
-endif()
-if(FBREQUEST_BUILD_TESTS)
-  list(APPEND _fbrequest_defaults TESTING TEST_DISCOVERY PRE_TEST)
-endif()
-targets_configure(${_fbrequest_defaults})
-unset(_fbrequest_defaults)
-
-find_package(flatbuffers CONFIG REQUIRED)
+find_package(Targets 0.16.1 CONFIG REQUIRED)
+targets_configure(
+    CXX_STANDARD 23
+    COMPILE_COMMANDS ${PROJECT_IS_TOP_LEVEL}
+    TESTING ${FBREQUEST_BUILD_TESTS}
+    TEST_DISCOVERY PRE_TEST
+    DEPENDENCIES "flatbuffers CONFIG"
+)
 
 # ---------------------------------------------------------------------------
 # Schema -> generated C++ (fbrequest::wire::Request and friends)
@@ -78,15 +66,15 @@ flatbuffer_cpp_library(
 # ---------------------------------------------------------------------------
 # Library
 # ---------------------------------------------------------------------------
-set(_fbrequest_instrumentation)
+set(_fbrequest_instrumentation "")
 if(FBREQUEST_BUILD_BENCHMARKS)
-  set(_fbrequest_instrumentation DEFINITIONS PRIVATE
+  set(_fbrequest_instrumentation
       FBREQUEST_MEASURE_VERIFICATION FBREQUEST_MEASURE_PATCH_BYTES)
 endif()
 cpp_library(
     TARGET FlatbuffersRequest
     COMPILE_FEATURES PUBLIC cxx_std_23
-    ${_fbrequest_instrumentation}
+    DEFINITIONS PRIVATE ${_fbrequest_instrumentation}
     SOURCE_DIR "src"
     HEADER_DIR "include"
     SOURCES
@@ -168,9 +156,8 @@ if(FBREQUEST_BUILD_BENCHMARKS)
       SOURCES
           "DocumentBenchmark.cpp"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              flatbuffers::flatbuffers
+          FlatbuffersRequest
+          flatbuffers::flatbuffers
   )
   cpp_binary(
       TARGET InPlaceBenchmark
@@ -178,9 +165,8 @@ if(FBREQUEST_BUILD_BENCHMARKS)
       SOURCES
           "InPlaceBenchmark.cpp"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              flatbuffers::flatbuffers
+          FlatbuffersRequest
+          flatbuffers::flatbuffers
   )
   cpp_binary(
       TARGET SubtreeBenchmark
@@ -190,9 +176,8 @@ if(FBREQUEST_BUILD_BENCHMARKS)
           "BenchmarkMemory.cpp"
           "BenchmarkMemory.hpp"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              flatbuffers::flatbuffers
+          FlatbuffersRequest
+          flatbuffers::flatbuffers
   )
   cpp_binary(
       TARGET DiffBenchmark
@@ -200,9 +185,8 @@ if(FBREQUEST_BUILD_BENCHMARKS)
       SOURCES
           "DiffBenchmark.cpp"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              flatbuffers::flatbuffers
+          FlatbuffersRequest
+          flatbuffers::flatbuffers
   )
   cpp_binary(
       TARGET PatchBenchmark
@@ -212,9 +196,8 @@ if(FBREQUEST_BUILD_BENCHMARKS)
           "BenchmarkMemory.cpp"
           "BenchmarkMemory.hpp"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              flatbuffers::flatbuffers
+          FlatbuffersRequest
+          flatbuffers::flatbuffers
   )
 endif()
 
@@ -228,10 +211,9 @@ if(FBREQUEST_BUILD_TOOLS)
           "ReadJson.hpp"
           "ReplaceFile.hpp"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              flatbuffers::flatbuffers
-              cxxopts::cxxopts
+          FlatbuffersRequest
+          flatbuffers::flatbuffers
+          cxxopts::cxxopts
   )
 endif()
 
@@ -239,12 +221,6 @@ endif()
 # Tests
 # ---------------------------------------------------------------------------
 if(FBREQUEST_BUILD_TESTS)
-  if(CMAKE_VERSION VERSION_EQUAL "3.31.0")
-    message(WARNING "CMake 3.31.0 can register GoogleTests more than once. "
-                    "Use a patched release such as 3.31.10 or run the "
-                    "test executable directly. See CONTRIBUTING.md.")
-  endif()
-
   set(FBREQUEST_BFBS_DIR "${PROJECT_BINARY_DIR}/flatbuffers")
 
   # The reflection schema the tests load at run time (as a stand-in user
@@ -259,6 +235,7 @@ if(FBREQUEST_BUILD_TESTS)
           "${FBREQUEST_BFBS_DIR}"
   )
 
+  set(FBREQUEST_CLI_TEST_SOURCES "")
   if(FBREQUEST_BUILD_TOOLS)
     set(FBREQUEST_CLI_TEST_SOURCES tools/ReplaceFile.hpp test/ReplaceFileTest.cpp)
   endif()
@@ -267,7 +244,7 @@ if(FBREQUEST_BUILD_TESTS)
       TARGET FlatbufferRequestTest
       FRAMEWORK gtest
       NO_MAIN
-      DEFINITIONS PRIVATE
+      DEFINITIONS
           FBREQUEST_TEST_SCHEMA_PATH="${FBREQUEST_BFBS_DIR}/test_schema.bfbs"
       SOURCES
           # Share only the declaration for the growth-limit test.
@@ -300,21 +277,17 @@ if(FBREQUEST_BUILD_TESTS)
           test/matchers/testing/FlexbufferMatcher.hpp
           test/matchers/testing/MatcherInternal.hpp
       INCLUDES
-          PRIVATE
-              "${CMAKE_CURRENT_SOURCE_DIR}/test/matchers"
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/matchers"
       DEPENDENCIES
-          PRIVATE
-              FlatbuffersRequest
-              RequestSchemas
-              TestSchemas
-              flatbuffers::flatbuffers
-              GTest::gmock_main
+          FlatbuffersRequest
+          RequestSchemas
+          TestSchemas
+          flatbuffers::flatbuffers
+          GTest::gmock_main
+      COPTS
+          # Debug template instantiations exceed the default COFF section limit.
+          "$<$<CXX_COMPILER_ID:MSVC>:/bigobj>"
   )
-
-  # Debug template instantiations exceed the default COFF section limit.
-  if(MSVC)
-    target_compile_options(FlatbufferRequestTest PRIVATE /bigobj)
-  endif()
 
   # Compile private headers in isolation, as for the installed examples.
   file(GLOB private_headers CONFIGURE_DEPENDS
@@ -361,17 +334,15 @@ endif()
 # Keep the source .fbs available separately for downstream code generation.
 if(FBREQUEST_INSTALL)
   include(GNUInstallDirs)
-  set(_fbrequest_tools)
+  set(_fbrequest_tools "")
   if(FBREQUEST_BUILD_TOOLS)
-    set(_fbrequest_tools BINARIES fbrequest)
+    set(_fbrequest_tools fbrequest)
   endif()
   targets_package(
       NAME FlatbuffersRequest
-      VERSION "${PROJECT_VERSION}"
-      COMPATIBILITY SameMinorVersion
       LIBRARIES FlatbuffersRequest RequestSchemas
-      ${_fbrequest_tools}
-      DEPENDENCIES "flatbuffers CONFIG"
+      BINARIES ${_fbrequest_tools}
+      LICENSE LICENSE
   )
   targets_package_files(
       PACKAGE FlatbuffersRequest
