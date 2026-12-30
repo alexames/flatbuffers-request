@@ -13,7 +13,7 @@ cmake --build build --target targets_audit
 ctest --test-dir build --output-on-failure
 ```
 
-Targets 0.15 checks declared inputs and dependencies. Register new source
+Targets checks declared inputs and dependencies. Register new source
 and header files on their owning rule. Public headers and generated schema
 headers install from those declarations. The audit also runs in CI.
 Use `FBREQUEST_BUILD_TESTS=OFF` or `BUILD_TESTING=OFF` to omit tests.
@@ -35,14 +35,7 @@ The test executable loads `test_schema.bfbs` from the configured build tree,
 so you can run it from any working directory. Rebuild the `TestSchemas`
 target if the fixture is missing.
 
-**CMake 3.31.0 can duplicate CTest entries.** Its GoogleTestAddTests
-module can write a buffered chunk twice when the generated test script
-crosses 50,000 characters. This also affects non-parameterized tests.
-Use a patched CMake such as 3.31.10 and reconfigure and relink the test
-executable to refresh discovery. Alternatively, run the binary directly
-and run the CLI cases with `ctest -R fbrequest_cli_golden`.
-
-To audit discovery, compare the executable's `--gtest_list_tests` with
+To audit test discovery, compare the executable's `--gtest_list_tests` with
 `ctest --show-only=json-v1` for the same configuration. Each GoogleTest
 case should have exactly one matching `--gtest_filter=` command. The
 three CLI tests are separate when tools are enabled.
@@ -56,9 +49,9 @@ a one-line `TestArgs(...)`.
 
 The source manifest and example port both declare Targets for the **target**
 triplet. Its CMake modules run on the host, but `find_package(Targets CONFIG)`
-looks under the target's package prefix. With Targets 0.15.0, changing just
-that dependency to `"host": true` made configuration fail to find
-`TargetsConfig.cmake` in the cross-build below.
+looks under the target's package prefix. Changing just that dependency to
+`"host": true` makes configuration fail to find `TargetsConfig.cmake` in the
+cross-build below.
 
 Python and `flatc` must run on the
 host. For a source build, put Python 3 on PATH or set `TARGETS_PYTHON` to the
