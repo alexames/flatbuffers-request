@@ -1001,6 +1001,11 @@ An edit can rebuild the document for each operation. A delta with hundreds of
 scattered changes to a large document is therefore slow to build and apply.
 Set `maxOperations` to get a replacement instead.
 
+## Migrating from 0.8
+
+Request version 0.9 in CMake. The C++ interfaces and the serialized formats are
+unchanged. Building the library needs Targets 0.16.1.
+
 ## Migrating from 0.7
 
 Rebuild dependents and request version 0.8 in CMake. `Object` and `Sequence`
