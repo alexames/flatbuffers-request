@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Build with Targets 0.16.0. CTest registers each GoogleTest case once with
+- Build with Targets 0.16.1. CTest registers each GoogleTest case once with
   CMake 3.31.0, too.
 - The installed package includes the license, in `share/FlatbuffersRequest`.
 

@@ -39,7 +39,7 @@ option(FBREQUEST_INSTALL "Generate install/export rules" ${PROJECT_IS_TOP_LEVEL}
 # ---------------------------------------------------------------------------
 # Build helpers (Bazel-style targets library) + dependencies
 # ---------------------------------------------------------------------------
-find_package(Targets 0.16.0 CONFIG REQUIRED)
+find_package(Targets 0.16.1 CONFIG REQUIRED)
 targets_configure(
     CXX_STANDARD 23
     COMPILE_COMMANDS ${PROJECT_IS_TOP_LEVEL}

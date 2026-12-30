@@ -4,7 +4,8 @@ Thanks for your interest in `flatbuffers-request`.
 
 ## Building and testing
 
-Requires a C++23 compiler, CMake ≥ 3.21, and vcpkg (with `VCPKG_ROOT` set).
+Requires a C++23 compiler, CMake ≥ 3.21, Python 3.8 or newer, and vcpkg (with
+`VCPKG_ROOT` set).
 
 ```bash
 cmake --preset default
@@ -54,8 +55,8 @@ looks under the target's package prefix. Changing just that dependency to
 cross-build below.
 
 Python and `flatc` must run on the
-host. For a source build, put Python 3 on PATH or set `TARGETS_PYTHON` to the
-interpreter path. The port acquires Python through vcpkg.
+host. For a source build, install Python 3.8 or newer or set `TARGETS_PYTHON` to
+the interpreter path. The port acquires Python through vcpkg.
 
 To reproduce the tested x64 Windows host and x86 Windows target, run this
 in a PowerShell session configured for the MSVC x86 compiler and Ninja.
@@ -76,9 +77,9 @@ a temporary copy of the portfile with `set(SOURCE_PATH "C:/path/to/checkout")`.
 The checked-in release hash is a placeholder.
 
 In both builds, check `Targets_DIR` and `TARGETS_PYTHON` in the project's
-`CMakeCache.txt` and the schema generation command in `build.ninja`. Targets
-should resolve under `x86-windows/share/targets` and the schema compiler
-under `x64-windows/tools/flatbuffers`.
+`CMakeCache.txt` and `flatc` among the inputs of the schema rules in
+`build.ninja`. Targets should resolve under `x86-windows/share/targets` and
+the schema compiler under `x64-windows/tools/flatbuffers`.
 
 ## Style
 
